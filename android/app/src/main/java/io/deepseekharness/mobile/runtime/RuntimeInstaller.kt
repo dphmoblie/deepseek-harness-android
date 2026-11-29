@@ -212,29 +212,40 @@ class RuntimeInstaller(
     fun resetWorkspace() = RuntimeSharedInbox.withLock {
         if (!installLock.tryLock()) throw RuntimeFailure("INSTALL_IN_PROGRESS", "安装期间不能重置运行时")
         try {
-            cleanTransientWorkspaces()
-            // 与更新一致：在删除旧根目录之前先把白名单用户数据（/root）与终端插件暂存到 preserve-*，
-            // 并保留此前未回填的暂存目录与终端插件备份，待后续重装或数据恢复接管。
-            stageUserDataBeforeRemoval(writeEmptyReport = false)
-            // 删除失败被改名挪到一边的 stale-* 残留仍在这里一次性收回。
-            // 它们和 current/previous 一样是整份 rootfs（约 960 MB 一份），仅仅删不掉而已，
-            // 「重置环境」必须真的把盘上这些空间交还回来。
-            retireStaleResidue()
-            cleanResumeFilesExcept(null)
-            cleanupIfPresent(store.backupManifest)
-            cleanupIfPresent(store.backupRoot)
-            cleanupIfPresent(store.retainedManifest)
-            cleanupIfPresent(store.retainedRoot)
-            cleanupIfPresent(store.currentManifest)
-            cleanupIfPresent(store.currentRoot)
-            Files.deleteIfExists(promotionJournal.toPath())
-            store.updateInstalledManifest(null)
-            store.invalidateRetainedManifest()
-            status.refreshIdle()
-            recordRuntimeInventory("reset")
+            if (!RuntimeFiles.isDirectoryNoFollow(store.runtimeParent)) {
+                ensureDirectory(store.runtimeParent, createParents = true, message = "无法准备运行时目录")
+            }
+            val pending = if (hasInterruptedPromotion()) runCatching { readPromotionJournal() }.getOrNull() else null
+            val nonce = if (pending?.step == RESET_STEP) {
+                pending.nonce
+            } else {
+                // An explicit reset can proceed even when the previous promotion cannot be recovered.
+                // Its preserve and terminal backup directories remain available for reinstallation.
+                UUID.randomUUID().toString().also { recordPromotion(it, RESET_STEP) }
+            }
+            finishReset(nonce)
         } finally {
             installLock.unlock()
         }
+    }
+
+    private fun finishReset(nonce: String) {
+        // The same staging directory is reused if the process stopped after moving user data.
+        stageUserDataBeforeRemoval(writeEmptyReport = false, nonce = nonce)
+        cleanTransientWorkspaces()
+        retireStaleResidue()
+        cleanResumeFilesExcept(null)
+        cleanupIfPresent(store.backupManifest)
+        cleanupIfPresent(store.backupRoot)
+        cleanupIfPresent(store.retainedManifest)
+        cleanupIfPresent(store.retainedRoot)
+        cleanupIfPresent(store.currentManifest)
+        cleanupIfPresent(store.currentRoot)
+        store.updateInstalledManifest(null)
+        store.invalidateRetainedManifest()
+        status.refreshIdle()
+        Files.deleteIfExists(promotionJournal.toPath())
+        recordRuntimeInventory("reset")
     }
 
     /**
@@ -280,6 +291,9 @@ class RuntimeInstaller(
     fun deleteRetained() {
         if (!installLock.tryLock()) throw RuntimeFailure("INSTALL_IN_PROGRESS", "安装期间不能删除运行时版本")
         try {
+            if (hasInterruptedPromotion()) {
+                throw RuntimeFailure("RUNTIME_RECOVERY_FAILED", "请先完成运行时恢复，再删除上一版本")
+            }
             val hasRoot = RuntimeFiles.existsNoFollow(store.retainedRoot)
             val hasManifest = RuntimeFiles.existsNoFollow(store.retainedManifest)
             if (!hasRoot && !hasManifest) {
@@ -317,31 +331,37 @@ class RuntimeInstaller(
         try {
             return RuntimeSharedInbox.withLock {
                 if (!hasInterruptedPromotion()) return@withLock false
-                val (nonce, sourceManifest) = readPromotionJournal()
+                val (nonce, step) = readPromotionJournal()
+                if (step == RESET_STEP) {
+                    finishReset(nonce)
+                    return@withLock true
+                }
+                if (step == RETAIN_STEP) {
+                    if (!finishRetainingPreviousRoot()) return@withLock false
+                    return@withLock true
+                }
                 val preservedRoot = File(store.runtimeParent, RuntimePreservePolicy.preserveDirectoryName(nonce))
                 val terminalBackup = RuntimeTerminalPluginBackup.handle(store.runtimeParent, nonce)
-                recoverRuntimePair(sourceManifest)
+                recoverRuntimePair(File(store.runtimeParent, step))
                 if (store.installedManifest() != null) {
                     if (RuntimeFiles.isDirectoryNoFollow(preservedRoot)) restorePreservedWorkspaces(listOf(preservedRoot))
-                    RuntimeTerminalPluginBackup.restore(terminalBackup, store.currentRoot, strict = true, resuming = true)
+                    RuntimeTerminalPluginBackup.restore(terminalBackup, store.currentRoot, strict = true)
                 }
-                Files.delete(promotionJournal.toPath())
-                if (RuntimeFiles.existsNoFollow(store.backupRoot) && RuntimeFiles.existsNoFollow(store.backupManifest)) {
-                    retainPreviousRoot()
-                }
-                true
+                retainPreviousRoot(nonce)
             }
         } finally {
             installLock.unlock()
         }
     }
 
-    private fun recordPromotion(nonce: String, sourceManifest: File) {
+    private data class PromotionJournal(val nonce: String, val step: String)
+
+    private fun recordPromotion(nonce: String, step: String) {
         val pending = Files.createTempFile(store.runtimeParent.toPath(), "promotion-", ".tmp")
         try {
             FileChannel.open(pending, StandardOpenOption.WRITE).use { channel ->
                 val output = Channels.newOutputStream(channel)
-                output.write("$nonce\n${sourceManifest.name}\n".toByteArray(Charsets.UTF_8))
+                output.write("$nonce\n$step\n".toByteArray(Charsets.UTF_8))
                 output.flush()
                 channel.force(true)
             }
@@ -351,7 +371,7 @@ class RuntimeInstaller(
         }
     }
 
-    private fun readPromotionJournal(): Pair<String, File> {
+    private fun readPromotionJournal(): PromotionJournal {
         val values = Files.newInputStream(promotionJournal.toPath(), LinkOption.NOFOLLOW_LINKS).use {
             val bytes = ByteArray(256)
             var size = 0
@@ -364,13 +384,14 @@ class RuntimeInstaller(
             bytes.decodeToString(endIndex = size).trimEnd().split('\n')
         }
         val nonce = values.getOrNull(0)
-        val manifest = values.getOrNull(1)
-        if (values.size != 2 || nonce == null || !UUID_SUFFIX.matches(nonce) || manifest == null ||
-            (manifest != store.retainedManifest.name && !STAGING_MANIFEST_NAME.matches(manifest))
+        val step = values.getOrNull(1)
+        if (values.size != 2 || nonce == null || !UUID_SUFFIX.matches(nonce) || step == null ||
+            (step != RESET_STEP && step != RETAIN_STEP &&
+                step != store.retainedManifest.name && !STAGING_MANIFEST_NAME.matches(step))
         ) {
             throw RuntimeFailure("RUNTIME_RECOVERY_FAILED", "运行时更新恢复记录无效")
         }
-        return nonce to File(store.runtimeParent, manifest)
+        return PromotionJournal(nonce, step)
     }
 
     private fun loadManifest(source: RuntimeSource): RuntimeManifest {
@@ -512,6 +533,9 @@ class RuntimeInstaller(
         }
         currentStep = "recovery"
         recoverPendingPromotion()
+        if (hasInterruptedPromotion()) {
+            throw RuntimeFailure("RUNTIME_RECOVERY_FAILED", "上一版本尚未整理完成，请稍后重试")
+        }
         recoverInterruptedPromotion()
         prepareSharedInbox()
         currentStep = "transient_cleanup"
@@ -569,7 +593,16 @@ class RuntimeInstaller(
                 }
                 RuntimePreservePolicy.PairRecovery.RESTORE_PAIR -> {
                     currentStep = "recovery_adopt_backup"
-                    if (currentRoot) retireIfPresent(store.currentRoot, "current_root")
+                    if (currentRoot) {
+                        if (promotedManifest == store.retainedManifest &&
+                            !RuntimeFiles.existsNoFollow(store.retainedRoot) &&
+                            RuntimeFiles.existsNoFollow(store.retainedManifest)
+                        ) {
+                            Os.rename(store.currentRoot.absolutePath, store.retainedRoot.absolutePath)
+                        } else {
+                            retireIfPresent(store.currentRoot, "current_root")
+                        }
+                    }
                     Os.rename(store.backupRoot.absolutePath, store.currentRoot.absolutePath)
                     Os.rename(store.backupManifest.absolutePath, store.currentManifest.absolutePath)
                 }
@@ -650,7 +683,7 @@ class RuntimeInstaller(
      */
     private fun promoteRuntime(sourceRoot: File, sourceManifest: File) = RuntimeSharedInbox.withLock {
         val nonce = UUID.randomUUID().toString()
-        recordPromotion(nonce, sourceManifest)
+        recordPromotion(nonce, sourceManifest.name)
         val staged = stageUserDataBeforeRemoval(writeEmptyReport = true, nonce = nonce)
         val preservedRoot = staged.preservedRoot
         val moved = staged.moved
@@ -672,7 +705,7 @@ class RuntimeInstaller(
             Os.rename(sourceManifest.absolutePath, store.currentManifest.absolutePath)
             progress.manifestPromoted = true
         } catch (error: Throwable) {
-            rollbackPromotion(progress, preservedRoot, moved, terminalBackup)
+            rollbackPromotion(progress, sourceRoot, preservedRoot, moved, terminalBackup)
             throw error as? RuntimeFailure
                 ?: RuntimeFailure("RUNTIME_PROMOTION_FAILED", "无法启用新运行时", error)
         }
@@ -686,7 +719,6 @@ class RuntimeInstaller(
         if (unplaced.isNotEmpty()) {
             throw RuntimeFailure("RUNTIME_PRESERVE_FAILED", unpreservedMessage(unplaced))
         }
-        Files.delete(promotionJournal.toPath())
         restorePendingTerminalPlugins(skipDirectory = terminalBackup?.directory)
         // 中断遗留、且恢复流程当时没有可回填根目录的暂存目录，由新根目录一并接手。
         for (leftover in preservedWorkspaces()) {
@@ -696,7 +728,7 @@ class RuntimeInstaller(
         if (unplaced.isNotEmpty()) {
             throw RuntimeFailure("RUNTIME_PRESERVE_FAILED", unpreservedMessage(unplaced))
         }
-        retainPreviousRoot()
+        retainPreviousRoot(nonce)
         prepareSharedInbox()
     }
 
@@ -713,29 +745,61 @@ class RuntimeInstaller(
      * 这就是「安装成功后旧版本不再被删掉」的位置：安装或切换成功时保留一份可回退的副本，
      * 代价是一份根目录的磁盘占用（约数百 MB），由界面上的「删除上一版本」交还给用户决定。
      *
-     * 旋转失败**不算**安装失败：丢一个回滚点比让新运行时用不上轻得多。此时把 `retained*`
-     * 清理干净，把 `previous*` 留给下次启动的中断恢复流程收拾（见 [recoverInterruptedPromotion]）。
+     * 根目录和清单分别转移。记录保留到两个文件都就位，重试从磁盘上尚未完成的步骤继续。
      */
-    private fun retainPreviousRoot() {
-        try {
-            cleanupIfPresent(store.retainedManifest)
-            cleanupIfPresent(store.retainedRoot)
-            if (RuntimeFiles.existsNoFollow(store.backupRoot)) {
-                Os.rename(store.backupRoot.absolutePath, store.retainedRoot.absolutePath)
-            }
-            if (RuntimeFiles.existsNoFollow(store.backupManifest)) {
-                Os.rename(store.backupManifest.absolutePath, store.retainedManifest.absolutePath)
-            }
-        } catch (_: Exception) {
+    private fun retainPreviousRoot(nonce: String): Boolean {
+        val hasBackup = RuntimeFiles.existsNoFollow(store.backupRoot) && RuntimeFiles.existsNoFollow(store.backupManifest)
+        if (hasBackup) {
             try {
-                cleanupIfPresent(store.retainedManifest)
-                cleanupIfPresent(store.retainedRoot)
-            } catch (_: Exception) {
-                // 清理失败也继续：残留的 retained* 在下次中断恢复时按「清单缺失」被丢弃。
+                recordPromotion(nonce, RETAIN_STEP)
+            } catch (error: Exception) {
+                recordRetainedFailure(error)
+                return false
             }
+            return finishRetainingPreviousRoot()
+        }
+        Files.deleteIfExists(promotionJournal.toPath())
+        return true
+    }
+
+    private fun finishRetainingPreviousRoot(): Boolean {
+        try {
+            when (RuntimePreservePolicy.retainedRecovery(
+                RuntimeFiles.isDirectoryNoFollow(store.backupRoot),
+                RuntimeFiles.existsNoFollow(store.backupManifest),
+                RuntimeFiles.isDirectoryNoFollow(store.retainedRoot),
+                RuntimeFiles.existsNoFollow(store.retainedManifest),
+            )) {
+                RuntimePreservePolicy.RetainedRecovery.REPLACE -> {
+                    cleanupIfPresent(store.retainedManifest)
+                    cleanupIfPresent(store.retainedRoot)
+                    Os.rename(store.backupRoot.absolutePath, store.retainedRoot.absolutePath)
+                    Os.rename(store.backupManifest.absolutePath, store.retainedManifest.absolutePath)
+                }
+                RuntimePreservePolicy.RetainedRecovery.FINISH_MANIFEST -> {
+                    Os.rename(store.backupManifest.absolutePath, store.retainedManifest.absolutePath)
+                }
+                RuntimePreservePolicy.RetainedRecovery.COMPLETE -> Unit
+                RuntimePreservePolicy.RetainedRecovery.INCOMPLETE -> {
+                    throw RuntimeFailure("RUNTIME_RECOVERY_FAILED", "上一版本根目录或清单缺失")
+                }
+            }
+            Files.deleteIfExists(promotionJournal.toPath())
+            return true
+        } catch (error: Exception) {
+            recordRetainedFailure(error)
+            return false
         } finally {
             store.invalidateRetainedManifest()
         }
+    }
+
+    private fun recordRetainedFailure(error: Exception) {
+        store.diagnostics.record(
+            DiagnosticLevel.WARN,
+            DiagnosticEvent.RUNTIME_PHASE,
+            mapOf("phase" to "cleanup", "reason" to "retained_slot", "code" to RuntimeRetireTokens.of(error)),
+        )
     }
 
     /**
@@ -748,13 +812,20 @@ class RuntimeInstaller(
      */
     private fun rollbackPromotion(
         progress: RuntimePreservePolicy.PromotionProgress,
+        sourceRoot: File,
         preservedRoot: File,
         moved: List<String>,
         terminalBackup: RuntimeTerminalPluginBackup.Handle?,
     ) {
         val plan = RuntimePreservePolicy.rollbackPlan(progress, moved.size)
         try {
-            if (plan.removePromotedRoot) cleanupIfPresent(store.currentRoot)
+            if (plan.removePromotedRoot) {
+                if (sourceRoot == store.retainedRoot) {
+                    Os.rename(store.currentRoot.absolutePath, store.retainedRoot.absolutePath)
+                } else {
+                    cleanupIfPresent(store.currentRoot)
+                }
+            }
             if (plan.removePromotedManifest) cleanupIfPresent(store.currentManifest)
         } catch (_: Exception) {
             // 清理刚提升上来的新运行时失败：仍然继续尝试恢复旧运行时。
@@ -1406,6 +1477,8 @@ class RuntimeInstaller(
     companion object {
         private val UUID_SUFFIX = Regex("^[a-f0-9-]{36}$")
         private val STAGING_MANIFEST_NAME = Regex("^manifest-[a-f0-9-]{36}\\.json$")
+        private const val RESET_STEP = "reset"
+        private const val RETAIN_STEP = "retain"
 
         /** 断点续传留下的分片文件；占用盘点归类时也要认得它（见 [RuntimeResidueInventory]）。 */
         internal val RESUME_FILE = Regex("^rootfs-[a-f0-9]{64}\\.part$")

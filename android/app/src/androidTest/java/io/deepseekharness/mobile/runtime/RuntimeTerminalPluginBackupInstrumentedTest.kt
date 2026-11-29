@@ -16,6 +16,49 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RuntimeTerminalPluginBackupInstrumentedTest {
     @Test
+    fun resumesBackupAndRestoreWithFilesAlreadyMoved() {
+        val root = Files.createTempDirectory(
+            InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.toPath(),
+            "terminal-plugin-replay-test-",
+        ).toFile()
+        try {
+            val runtimeParent = File(root, "runtime-parent").apply { mkdir() }
+            val sourceRoot = File(root, "old-runtime").apply { mkdir() }
+            val targetRoot = File(root, "new-runtime").apply { mkdir() }
+            val modules = "root/.dsh/profiles/web/node_modules"
+            val alreadyMoved = "$modules/first-plugin"
+            val stillAtSource = "$modules/second-plugin"
+            val handle = RuntimeTerminalPluginBackup.handle(runtimeParent, "123e4567-e89b-12d3-a456-426614174000")
+            File(handle.directory, alreadyMoved).apply { mkdirs() }
+            File(sourceRoot, stillAtSource).apply { mkdirs() }
+            File(handle.directory, "profile.json").writeText(
+                """
+                {"entries":[
+                  {"name":"first-plugin","relative":"$alreadyMoved"},
+                  {"name":"second-plugin","relative":"$stillAtSource"}
+                ],"bundles":["first-plugin","second-plugin"]}
+                """.trimIndent(),
+            )
+
+            assertEquals(handle, RuntimeTerminalPluginBackup.backup(
+                runtimeParent, sourceRoot, "123e4567-e89b-12d3-a456-426614174000",
+            ))
+            val restored = File(targetRoot, alreadyMoved)
+            restored.parentFile?.mkdirs()
+            Files.move(File(handle.directory, alreadyMoved).toPath(), restored.toPath())
+
+            assertEquals(2, RuntimeTerminalPluginBackup.restore(handle, targetRoot, strict = true))
+            assertTrue(restored.isDirectory)
+            assertTrue(File(targetRoot, stillAtSource).isDirectory)
+            assertFalse(handle.directory.exists())
+            val profile = JSONObject(File(targetRoot, "root/.dsh/profiles/web/package.json").readText())
+            assertEquals("first-plugin", profile.getJSONObject("dsh").getJSONObject("profile").getJSONArray("bundles").getString(0))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun backupWritesRecoveryJournalWithThirdPartyPlugin() {
         val root = Files.createTempDirectory(
             InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.toPath(),

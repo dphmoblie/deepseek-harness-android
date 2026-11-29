@@ -129,7 +129,7 @@ describe('投递区', () => {
   it('可在投递区根目录间切换、进入子目录并创建分类文件夹', async () => {
     bridge.getMailboxState.mockResolvedValue({ ...availableMailbox })
     bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
-    bridge.getMailboxDirectory.mockImplementation((root: 'inbox' | 'outbox', path?: string) => ({
+    bridge.getMailboxDirectory.mockImplementation((root: 'inbox' | 'outbox', path?: string) => Promise.resolve({
       root,
       path,
       entries: path === undefined

@@ -2393,7 +2393,8 @@ export function validateRuntimeSessionSnapshotState(value: unknown): RuntimeSess
     if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) {
       throw new Error('运行时会话快照创建时间格式无效')
     }
-    const bytes = boundedPositiveInteger(entry.bytes, maxBytes, '运行时会话快照大小格式无效')
+    const bytes = byteCount(entry.bytes, '运行时会话快照大小')
+    if (bytes > maxBytes) throw new Error('运行时会话快照大小格式无效')
     const fileCount = byteCount(entry.fileCount, '运行时会话快照文件数格式无效')
     const runtimeVersion = optionalIdentifier(entry.runtimeVersion, '运行时会话快照运行时版本')
     const dshVersion = optionalIdentifier(entry.dshVersion, '运行时会话快照内置 dsh 版本')

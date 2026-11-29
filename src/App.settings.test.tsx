@@ -3,7 +3,7 @@ import { Capacitor } from '@capacitor/core'
 import { arriveAtSettingsHome } from './__tests__/appTestHarness'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { beforeEachAppTest, bridge, chooseProvider, FOREGROUND_SERVICE_SETTLE_MS, notInstalledState, openSettingsPage, readyState, settings } from './__tests__/appTestHarness'
-import type { ModelCatalogResult, OverlayBallState, RuntimeSettings } from './platform/types'
+import type { ModelCatalogResult, OverlayBallState, RuntimeSettings, SettingsHarnessRestart } from './platform/types'
 
 vi.mock('./platform/native', () => ({ runtimeBridge: bridge }))
 vi.mock('./components/TerminalPanel', () => ({
@@ -359,6 +359,25 @@ describe('悬浮球设置', () => {
     await pressSave()
     expect(await screen.findByText('设置已保存，但 Harness 重启失败（HARNESS_START_FAILED）')).toBeVisible()
     expect(screen.getByRole('slider', { name: /字号/ })).toHaveValue('20')
+  })
+
+  it('落盘后立即确认保存，慢重启的失败另行提示', async () => {
+    let finishRestart!: (result: SettingsHarnessRestart) => void
+    bridge.addSettingsHarnessRestartListener.mockImplementationOnce((listener: (result: SettingsHarnessRestart) => void) => {
+      finishRestart = listener
+      return Promise.resolve({ remove: vi.fn().mockResolvedValue(undefined) })
+    })
+    bridge.saveSettings.mockResolvedValueOnce({ ...settings, terminalFontSize: 20, restartPending: true })
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('外观与显示', '显示与配色')
+    fireEvent.change(screen.getByRole('slider', { name: /字号/ }), { target: { value: '20' } })
+    await pressSave()
+    expect(await screen.findByText('设置已保存')).toBeVisible()
+    expect(screen.getByRole('slider', { name: /字号/ })).toHaveValue('20')
+
+    act(() => finishRestart({ state: { ...readyState, phase: 'error' }, errorCode: 'HARNESS_START_TIMEOUT' }))
+    expect(await screen.findByText('设置已保存，但 Harness 重启失败（HARNESS_START_TIMEOUT）')).toBeVisible()
   })
 
   it('主题页的字号落到整个壳子的根字号上', async () => {

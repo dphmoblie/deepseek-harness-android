@@ -4195,6 +4195,7 @@ export function App() {
   const filesRootRef = useRef(filesRoot)
   const [storageDirectory, setStorageDirectory] = useState<StorageDirectoryState | null>(null)
   const [storageDirectoryReadFailed, setStorageDirectoryReadFailed] = useState(false)
+  const [failedFilesDirectoryPath, setFailedFilesDirectoryPath] = useState<string>()
   const mailboxReadRevision = useRef(0)
   const mailboxDirectoryReadRevision = useRef(0)
   const storageDirectoryReadRevision = useRef(0)
@@ -4479,7 +4480,7 @@ export function App() {
   const readMailboxDirectory = useCallback(async (root: MailboxRoot, subdirectory?: string, isCurrent?: () => boolean): Promise<MailboxDirectoryState> => {
     const revision = ++mailboxDirectoryReadRevision.current
     try {
-      const next = await runtimeBridge.getMailboxDirectory(root, subdirectory)
+      const next = await withBridgeTimeout(runtimeBridge.getMailboxDirectory(root, subdirectory), BOOT_STATE_TIMEOUT_MS)
       if (next.root !== root || next.path !== subdirectory) throw new Error('投递区目录响应与请求不一致')
       const selected = filesRootRef.current
       if (revision === mailboxDirectoryReadRevision.current && selected.kind === 'mailbox' && selected.root === root && (isCurrent?.() ?? true)) {
@@ -4488,9 +4489,11 @@ export function App() {
       }
       return next
     } catch (error) {
-      if (revision === mailboxDirectoryReadRevision.current && (isCurrent?.() ?? true)) {
+      const selected = filesRootRef.current
+      if (revision === mailboxDirectoryReadRevision.current && selected.kind === 'mailbox' && selected.root === root && (isCurrent?.() ?? true)) {
         setMailboxDirectory(null)
         setMailboxDirectoryReadFailed(true)
+        setFailedFilesDirectoryPath(subdirectory)
       }
       throw error
     }
@@ -4505,7 +4508,7 @@ export function App() {
   const readStorageDirectory = useCallback(async (guestPath: string, subdirectory?: string, isCurrent?: () => boolean): Promise<StorageDirectoryState> => {
     const revision = ++storageDirectoryReadRevision.current
     try {
-      const next = await runtimeBridge.getStorageDirectory(guestPath, subdirectory)
+      const next = await withBridgeTimeout(runtimeBridge.getStorageDirectory(guestPath, subdirectory), BOOT_STATE_TIMEOUT_MS)
       if (next.guestPath !== guestPath || next.path !== subdirectory) throw new Error('共享目录响应与请求不一致')
       const selected = filesRootRef.current
       const selectedEntry = selected.kind === 'storage'
@@ -4517,9 +4520,11 @@ export function App() {
       }
       return next
     } catch (error) {
-      if (revision === storageDirectoryReadRevision.current && (isCurrent?.() ?? true)) {
+      const selected = filesRootRef.current
+      if (revision === storageDirectoryReadRevision.current && selected.kind === 'storage' && selected.guestPath === guestPath && (isCurrent?.() ?? true)) {
         setStorageDirectory(null)
         setStorageDirectoryReadFailed(true)
+        setFailedFilesDirectoryPath(subdirectory)
       }
       throw error
     }
@@ -4745,6 +4750,7 @@ export function App() {
   useEffect(() => {
     let cancelled = false
     let removeProgress: (() => Promise<void>) | undefined
+    let removeSettingsRestart: (() => Promise<void>) | undefined
     let progressRevision = 0
     let latestProgress: RuntimeProgress | undefined
 
@@ -4765,20 +4771,46 @@ export function App() {
         if (!cancelled) notify(errorMessage(error), 'error')
       })
 
+    void runtimeBridge.addSettingsHarnessRestartListener(({ state, errorCode }) => {
+      if (cancelled) return
+      runtimeStateRevision.current += 1
+      noteLivePhase(state.phase)
+      setRuntime(state)
+      if (errorCode !== undefined) notify(t("设置已保存，但 Harness 重启失败（{0}）", errorCode), 'error')
+      void runtimeBridge.getKeepAliveState()
+        .then(next => { if (!cancelled) setKeepAlive(next) })
+        .catch(() => {})
+    }).then(handle => {
+      if (cancelled) return handle.remove()
+      removeSettingsRestart = handle.remove
+    }).catch(() => {})
+
     void (async () => {
       const revisionBeforeSnapshot = progressRevision
-      try {
-        // 门屏的唯一出口就是这一读：卡住就等于把用户锁在一个没有按钮的加载页上。
-        const nextRuntime = await withBridgeTimeout(runtimeBridge.getState(), BOOT_STATE_TIMEOUT_MS)
+      const applySnapshot = (nextRuntime: RuntimeState) => {
         if (cancelled) return
-        const initialRuntime = progressRevision === revisionBeforeSnapshot || latestProgress === undefined
+        setRuntime(progressRevision === revisionBeforeSnapshot || latestProgress === undefined
           ? nextRuntime
-          : mergeRuntimeProgress(nextRuntime, latestProgress)
-        setRuntime(initialRuntime)
+          : mergeRuntimeProgress(nextRuntime, latestProgress))
+      }
+      const initialSnapshot = runtimeBridge.getState()
+      try {
+        applySnapshot(await withBridgeTimeout(initialSnapshot, BOOT_STATE_TIMEOUT_MS))
       } catch (error) {
         if (!cancelled) {
           setRuntime(current => ({ ...current, phase: 'error', errorCode: 'STATE_UNAVAILABLE' }))
           notify(errorMessage(error), 'error')
+          // 旧控制器收尾可能超过门屏上限。等待原请求完成，但只替换这次初始化留下的错误。
+          const revision = runtimeStateRevision.current
+          const action = busyToken.current
+          if (bridgedRuntimeCode(error) === 'BRIDGE_TIMEOUT') {
+            void initialSnapshot.then(next => {
+              if (cancelled || busyToken.current !== action) return
+              setRuntime(current => current.errorCode === 'STATE_UNAVAILABLE' && runtimeStateRevision.current === revision
+                ? next
+                : current)
+            }).catch(() => {})
+          }
         }
       } finally {
         if (!cancelled) setBooting(false)
@@ -4851,6 +4883,7 @@ export function App() {
     return () => {
       cancelled = true
       if (removeProgress !== undefined) void removeProgress()
+      if (removeSettingsRestart !== undefined) void removeSettingsRestart()
       void progressHandlePromise
     }
   }, [noteLivePhase, notify, readMailbox, readMailboxDirectory, readOverlayBall])
@@ -5687,7 +5720,7 @@ export function App() {
     }
     let savedSuccessfully = false
     await run(background ? AUTOSAVE_BUSY_ID : 'save-settings', async isCurrent => {
-      const { restartErrorCode, ...saved } = await runtimeBridge.saveSettings(payload)
+      const { restartPending, restartErrorCode, ...saved } = await runtimeBridge.saveSettings(payload)
       if (!isCurrent()) return
       savedSuccessfully = true
       setSettings(saved)
@@ -5723,6 +5756,10 @@ export function App() {
         resyncSettingsDraft(saved)
       }
       triggerHaptic('success')
+      if (restartPending === true) {
+        notify(t("设置已保存"), 'success')
+        return
+      }
       if (restartErrorCode !== undefined) {
         notify(t("设置已保存，但 Harness 重启失败（{0}）", restartErrorCode), 'error')
       }
@@ -6002,9 +6039,9 @@ export function App() {
   const importMailbox = useCallback(() => {
     if (filesRoot.kind === 'storage') {
       const entry = storageDirs?.entries.find(item => item.guestPath === filesRoot.guestPath && item.path === filesRoot.path)
-      if (!entry?.available) return
+      if (!entry?.available || storageDirectoryReadFailed || storageDirectory?.guestPath !== entry.guestPath) return
       const guestPath = filesRoot.guestPath
-      const sourceDirectory = storageDirectory?.guestPath === guestPath ? storageDirectory.path : undefined
+      const sourceDirectory = storageDirectory.path
       void run('mailbox-import', async isCurrent => {
         const result = await runtimeBridge.importMailbox({
           guestPath,
@@ -6018,9 +6055,9 @@ export function App() {
       }, t("归档已导入工作区"))
       return
     }
-    if (mailbox?.available !== true) return
     const root = filesRoot.root
-    const sourceDirectory = mailboxDirectory?.root === root ? mailboxDirectory.path : undefined
+    if (mailbox?.available !== true || mailboxDirectoryReadFailed || mailboxDirectory?.root !== root) return
+    const sourceDirectory = mailboxDirectory.path
     void run('mailbox-import', async isCurrent => {
       const result = root === 'inbox' && sourceDirectory === undefined
         ? await runtimeBridge.importMailbox()
@@ -6034,7 +6071,7 @@ export function App() {
         // 搬运已成功；状态重读失败不影响结果展示。
       })
     }, t("投递区已导入工作区"))
-  }, [filesRoot, mailbox, mailboxDirectory, readMailbox, run, storageDirectory, storageDirs])
+  }, [filesRoot, mailbox, mailboxDirectory, mailboxDirectoryReadFailed, readMailbox, run, storageDirectory, storageDirectoryReadFailed, storageDirs])
 
   /**
    * 一键导出：工作区 → 当前目录（outbox 或已授权共享目录）的 tar + manifest + sha256；
@@ -6043,9 +6080,9 @@ export function App() {
   const exportMailbox = useCallback(() => {
     if (filesRoot.kind === 'storage') {
       const entry = storageDirs?.entries.find(item => item.guestPath === filesRoot.guestPath && item.path === filesRoot.path)
-      if (!entry?.available) return
+      if (!entry?.available || storageDirectoryReadFailed || storageDirectory?.guestPath !== entry.guestPath) return
       const guestPath = filesRoot.guestPath
-      const destinationDirectory = storageDirectory?.guestPath === guestPath ? storageDirectory.path : undefined
+      const destinationDirectory = storageDirectory.path
       void run('mailbox-export', async isCurrent => {
         const result = await runtimeBridge.exportMailbox(undefined, destinationDirectory, { guestPath })
         if (!isCurrent()) return
@@ -6061,9 +6098,9 @@ export function App() {
       }, t("工作区已导出到当前目录"))
       return
     }
-    if (mailbox?.available !== true) return
     const root = filesRoot.root
-    const destinationDirectory = root === 'outbox' && mailboxDirectory?.root === root ? mailboxDirectory.path : undefined
+    if (mailbox?.available !== true || mailboxDirectoryReadFailed || mailboxDirectory?.root !== root) return
+    const destinationDirectory = root === 'outbox' ? mailboxDirectory.path : undefined
     void run('mailbox-export', async isCurrent => {
       const result = await runtimeBridge.exportMailbox(undefined, destinationDirectory)
       if (!isCurrent()) return
@@ -6075,7 +6112,7 @@ export function App() {
         // 产物已导出；列表重读失败可由用户手动刷新。
       })
     }, t("投递区已导出到 outbox"))
-  }, [filesRoot, mailbox, mailboxDirectory, readMailbox, readMailboxDirectory, readStorageDirectory, run, storageDirectory, storageDirs])
+  }, [filesRoot, mailbox, mailboxDirectory, mailboxDirectoryReadFailed, readMailbox, readMailboxDirectory, readStorageDirectory, run, storageDirectory, storageDirectoryReadFailed, storageDirs])
 
   /** 重新检查文件与挂载目录可用性：用户在系统设置里授权后手动触发，避免反复进出页面。 */
   const refreshMailbox = useCallback(() => {
@@ -6084,12 +6121,14 @@ export function App() {
       if (!isCurrent()) return
       const root = filesRootRef.current
       if (root.kind === 'mailbox' && next.available) {
-        await readMailboxDirectory(root.root, mailboxDirectory?.root === root.root ? mailboxDirectory.path : undefined, isCurrent).catch(() => {})
+        const path = mailboxDirectoryReadFailed ? failedFilesDirectoryPath : mailboxDirectory?.path
+        await readMailboxDirectory(root.root, path, isCurrent).catch(() => {})
       } else if (root.kind === 'storage') {
-        await readStorageDirectory(root.guestPath, storageDirectory?.guestPath === root.guestPath ? storageDirectory.path : undefined, isCurrent).catch(() => {})
+        const path = storageDirectoryReadFailed ? failedFilesDirectoryPath : storageDirectory?.path
+        await readStorageDirectory(root.guestPath, path, isCurrent).catch(() => {})
       }
     })
-  }, [mailboxDirectory, readMailbox, readMailboxDirectory, readStorageDirectory, run, storageDirectory])
+  }, [failedFilesDirectoryPath, mailboxDirectory, mailboxDirectoryReadFailed, readMailbox, readMailboxDirectory, readStorageDirectory, run, storageDirectory, storageDirectoryReadFailed])
 
   /**
    * 切换「文件管理」页浏览的根。
@@ -6308,7 +6347,7 @@ export function App() {
         />
       )
       case 'files':
-        return <FilesScreen busy={busy} filesRoot={filesRoot} lastMailboxExport={lastMailboxExport} lastMailboxImport={lastMailboxImport} mailbox={mailbox} mailboxDirectory={mailboxDirectory} mailboxDirectoryReadFailed={mailboxDirectoryReadFailed} mailboxReadFailed={mailboxReadFailed} storageAccess={storageAccess} storageDirectory={storageDirectory} storageDirectoryReadFailed={storageDirectoryReadFailed} storageDirs={storageDirs} storageDirsReadFailed={storageDirsReadFailed} onAddStorageDirectory={addStorageDirectory} onBack={() => backToView('settings')} onCreateFilesFolder={createFilesFolder} onExternalFileAction={externalFileAction} onExportMailbox={exportMailbox} onImportMailbox={importMailbox} onOpenAllFilesAccess={openAllFilesAccessSettings} onOpenFilesDirectory={openFilesDirectory} onRefreshMailbox={refreshMailbox} onRemoveStorageDirectory={removeStorageDirectory} onSelectFilesRoot={selectFilesRoot} />
+        return <FilesScreen busy={busy} failedDirectoryPath={failedFilesDirectoryPath} filesRoot={filesRoot} lastMailboxExport={lastMailboxExport} lastMailboxImport={lastMailboxImport} mailbox={mailbox} mailboxDirectory={mailboxDirectory} mailboxDirectoryReadFailed={mailboxDirectoryReadFailed} mailboxReadFailed={mailboxReadFailed} storageAccess={storageAccess} storageDirectory={storageDirectory} storageDirectoryReadFailed={storageDirectoryReadFailed} storageDirs={storageDirs} storageDirsReadFailed={storageDirsReadFailed} onAddStorageDirectory={addStorageDirectory} onBack={() => backToView('settings')} onCreateFilesFolder={createFilesFolder} onExternalFileAction={externalFileAction} onExportMailbox={exportMailbox} onImportMailbox={importMailbox} onOpenAllFilesAccess={openAllFilesAccessSettings} onOpenFilesDirectory={openFilesDirectory} onRefreshMailbox={refreshMailbox} onRemoveStorageDirectory={removeStorageDirectory} onSelectFilesRoot={selectFilesRoot} />
       case 'settings':
         return <SettingsHomeScreen busy={busy} launchBlocked={versionOperationBusy} diagnostic={diagnostic} keepAlive={keepAlive} runtime={runtime} shizuku={shizuku} onLaunch={() => launchHarness()} onOpenPage={openSettings} onOpenView={setActiveView} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenDisclaimer={openDisclaimerViewer} />
       default: {

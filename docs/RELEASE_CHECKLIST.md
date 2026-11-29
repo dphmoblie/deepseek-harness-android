@@ -183,7 +183,7 @@ or otherwise distributing them.
   执行顺序与上传中断等失败路径由 `scripts/release-lifecycle.test.mjs` 执行工作流脚本验证。
 - **标签与构建提交一致**：公开前读取远端标签，比较解引用后的提交。缺少标签时按本次构建提交创建，
   并重新读取确认。公开后立即复核一次，发现标签变化则将本次发布转回草稿。发布失败时新建标签留待人工处理。
-- **版本清单随包发布**：`scripts/release-manifest.py` 在 checksums 之前生成
+- **版本清单随包发布**：从 APK 读取实际 `versionName`，核对与本次标签一致后，由 `scripts/release-manifest.py` 在 checksums 之前生成
   `/tmp/release-manifest.json`（`schemaVersion`、应用版本、发布标签与类型、提交号，
   以及 APK / rootfs.bundle / runtime-manifest.json / corresponding-source.tar.gz
   四者的 SHA-256 与字节数）。

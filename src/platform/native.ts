@@ -30,6 +30,7 @@ import type {
   RuntimeSettingsUpdate,
   RuntimeSource,
   RuntimeState,
+  SettingsHarnessRestart,
   ShizukuState,
   TerminalChunk,
   TerminalExit,
@@ -331,6 +332,7 @@ interface NativeRuntimePlugin {
   }): Promise<void>
   clearDiagnosticLog(): Promise<DiagnosticLogState>
   addListener(eventName: 'runtimeProgress', listener: (event: RuntimeProgress) => void): Promise<PluginListenerHandle>
+  addListener(eventName: 'settingsHarnessRestart', listener: (event: SettingsHarnessRestart) => void): Promise<PluginListenerHandle>
   addListener(eventName: 'appUpdateProgress', listener: (event: AppUpdateProgress) => void): Promise<PluginListenerHandle>
   addListener(eventName: 'terminalOutput', listener: (event: TerminalChunk) => void): Promise<PluginListenerHandle>
   addListener(eventName: 'terminalExit', listener: (event: TerminalExit) => void): Promise<PluginListenerHandle>
@@ -392,6 +394,7 @@ function createNativeBridge(): RuntimeBridge {
     getSettings: () => NativeRuntime.getSettings().then(validateStoredSettings),
     saveSettings: settings => NativeRuntime.saveSettings(validateSettingsUpdate(settings)).then(result => ({
       ...validateSettings(result),
+      ...(result.restartPending === true ? { restartPending: true } : {}),
       ...(result.restartErrorCode === undefined ? {} : {
         restartErrorCode: /^[A-Z][A-Z0-9_]{0,63}$/.test(result.restartErrorCode) ? result.restartErrorCode : 'INTERNAL_ERROR',
       }),
@@ -805,6 +808,18 @@ function createNativeBridge(): RuntimeBridge {
     },
     clearDiagnosticLog: () => NativeRuntime.clearDiagnosticLog().then(validateDiagnosticLogState),
     addRuntimeProgressListener: listener => NativeRuntime.addListener('runtimeProgress', validatedListener(validateRuntimeProgress, listener)),
+    addSettingsHarnessRestartListener: listener => NativeRuntime.addListener('settingsHarnessRestart', validatedListener(
+      event => {
+        if (event === null || typeof event !== 'object' || !('state' in event)) throw new Error('Harness 重启结果格式无效')
+        return {
+          state: validateRuntimeState(event.state),
+          ...('errorCode' in event && typeof event.errorCode === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(event.errorCode)
+            ? { errorCode: event.errorCode }
+            : {}),
+        }
+      },
+      listener,
+    )),
   addHarnessProgressListener: listener => NativeRuntime.addListener('harnessProgress', validatedListener(validateHarnessProgress, listener)),
     addAppUpdateProgressListener: listener => NativeRuntime.addListener('appUpdateProgress', validatedListener(validateAppUpdateProgress, listener)),
     addTerminalOutputListener: listener => NativeRuntime.addListener('terminalOutput', validatedListener(validateTerminalChunk, listener)),

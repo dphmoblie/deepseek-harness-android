@@ -6,12 +6,18 @@ import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.DataInputStream
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
 import java.util.UUID
 
 /**
@@ -623,6 +629,8 @@ internal class MailboxTransferEngine(
         if (!MailboxTree.isRealDirectory(sourceDirectory.toPath()) || !sourceDirectory.canRead()) {
             throw RuntimeFailure(MailboxCodes.UNAVAILABLE, "导入源目录不可读或已不存在")
         }
+        val parent = stagingParent.toPath().toAbsolutePath().normalize()
+        synchronized(importStagingLock) { cleanInterruptedImports(parent) }
         val input = MailboxInputSelection.select(sourceDirectory)
         val destination = File(target, RuntimeMailboxLayout.IMPORT_DIRECTORY)
         // 规划阶段不写任何文件：越界、绝对符号链接、超限、重复条目都在这里被拒绝，
@@ -643,12 +651,21 @@ internal class MailboxTransferEngine(
             }
         }
 
-        val staging = File(stagingParent, STAGING_PREFIX + UUID.randomUUID())
+        val staging = parent.resolve(STAGING_PREFIX + UUID.randomUUID())
         try {
-            MailboxArchiveExtractor().extract(input.tar, plan, staging.toPath())
-            MailboxTree.replaceDirectory(staging.toPath(), destination.toPath(), exchangeImport)
+            synchronized(importStagingLock) {
+                Files.createDirectory(staging)
+                activeImports.add(staging)
+            }
+        } catch (error: IOException) {
+            throw RuntimeFailure(MailboxCodes.FILESYSTEM_ERROR, "无法创建投递暂存目录", error)
+        }
+        try {
+            MailboxArchiveExtractor().extract(input.tar, plan, staging)
+            MailboxTree.replaceDirectory(staging, destination.toPath(), exchangeImport)
         } finally {
-            MailboxTree.deleteTreeQuietly(staging.toPath())
+            MailboxTree.deleteTreeQuietly(staging)
+            synchronized(importStagingLock) { activeImports.remove(staging) }
         }
         recordOutcome(
             DiagnosticEvent.MAILBOX,
@@ -676,6 +693,23 @@ internal class MailboxTransferEngine(
         )
     }
 
+    private fun cleanInterruptedImports(parent: Path) {
+        if (!MailboxTree.isRealDirectory(parent)) return
+        try {
+            Files.newDirectoryStream(parent, "$STAGING_PREFIX*").use { entries ->
+                for (staging in entries) {
+                    val id = staging.fileName.toString().removePrefix(STAGING_PREFIX)
+                    // 这个应用私有槽在交换前装半成品，交换后装上一份落点。
+                    if (EXPORT_ID.matches(id) && staging !in activeImports && MailboxTree.isRealDirectory(staging)) {
+                        MailboxTree.deleteTreeQuietly(staging)
+                    }
+                }
+            }
+        } catch (_: IOException) {
+            // 下次导入时重试清理。
+        }
+    }
+
     fun exportWorkspaceToDirectory(
         subdirectory: String?,
         outputDirectory: File,
@@ -684,7 +718,8 @@ internal class MailboxTransferEngine(
         val target = requireWorkspace()
         val normalized = RuntimeMailboxPolicy.normalizeSubdirectory(subdirectory)
         val normalizedDestination = RuntimeMailboxPolicy.normalizeSubdirectory(destinationDirectory)
-        val bundleName = "dsh-workspace-${UUID.randomUUID()}"
+        val exportId = UUID.randomUUID().toString()
+        val bundleName = EXPORT_BUNDLE_PREFIX + exportId
         // 目录浏览和文件分享使用同一个相对路径上限，发布前校验最长的产物路径。
         RuntimeMailboxPolicy.normalizeEntryName(
             listOfNotNull(normalizedDestination, bundleName, RuntimeMailboxLayout.EXPORT_MANIFEST_NAME).joinToString("/"),
@@ -693,19 +728,21 @@ internal class MailboxTransferEngine(
         if (!MailboxTree.isRealDirectory(outputDirectory.toPath()) || !writeProbe(outputDirectory)) {
             throw RuntimeFailure(MailboxCodes.UNAVAILABLE, "导出目标目录不可写")
         }
+        val outputPath = outputDirectory.toPath().toRealPath()
+        val exportRecords = exportRecords(outputPath)
+        synchronized(exportLock) { cleanInterruptedExports(outputPath, exportRecords) }
         val plan = MailboxWorkspaceScanner().scan(target.toPath(), normalized)
         // 导出起点：整个工作区，或用户指定的子目录。tar 条目名以子目录名为前缀，
         // 因此写盘时必须以导出起点（而不是工作区）为基准解析源文件。
         val exportRoot = normalized?.let { File(target, it) } ?: target
 
-        val outputPath = outputDirectory.toPath()
-        val staging = try {
-            Files.createTempDirectory(outputPath, ".dsh-export-")
-        } catch (error: IOException) {
-            throw RuntimeFailure(MailboxCodes.FILESYSTEM_ERROR, "无法建立导出暂存目录", error)
-        }
-        var published = false
+        val staging = outputPath.resolve(EXPORT_STAGING_PREFIX + exportId)
+        val published = outputPath.resolve(bundleName)
+        val record = exportRecords.resolve(exportId)
+        val marker = UUID.randomUUID().toString()
+        synchronized(exportLock) { activeExports.add(exportId) }
         try {
+            prepareExportStaging(staging, record, marker)
             val tarTemp = staging.resolve(RuntimeMailboxLayout.EXPORT_TAR_NAME).toFile()
             MailboxArchiveWriter().write(exportRoot.toPath(), plan, tarTemp)
             val (tarBytes, tarSha256) = MailboxDigest.bytesAndSha256(tarTemp)
@@ -729,11 +766,10 @@ internal class MailboxTransferEngine(
             )
             // 同一目录下的一次原子改名会同时发布归档、清单和摘要。
             try {
-                Files.move(staging, outputPath.resolve(bundleName), StandardCopyOption.ATOMIC_MOVE)
+                Files.move(staging, published, StandardCopyOption.ATOMIC_MOVE)
             } catch (error: IOException) {
                 throw RuntimeFailure(MailboxCodes.FILESYSTEM_ERROR, "无法发布导出目录", error)
             }
-            published = true
             recordOutcome(
                 DiagnosticEvent.MAILBOX,
                 mapOf(
@@ -758,7 +794,87 @@ internal class MailboxTransferEngine(
                 skippedSpecial = plan.skippedSpecial,
             )
         } finally {
-            if (!published) MailboxTree.deleteTreeQuietly(staging)
+            synchronized(exportLock) {
+                activeExports.remove(exportId)
+                finishExportRecord(outputPath, record)
+            }
+        }
+    }
+
+    private fun exportRecords(output: Path): Path {
+        val hash = MailboxDigest.hex(MessageDigest.getInstance("SHA-256").digest(output.toString().toByteArray(Charsets.UTF_8)))
+        return stagingParent.toPath().resolve("mailbox-exports").resolve(hash)
+    }
+
+    private fun prepareExportStaging(staging: Path, record: Path, marker: String) {
+        try {
+            Files.createDirectories(record.parent)
+            FileChannel.open(record, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { channel ->
+                val bytes = ByteBuffer.wrap(marker.toByteArray(Charsets.UTF_8))
+                while (bytes.hasRemaining()) channel.write(bytes)
+                channel.force(true)
+            }
+            Files.createDirectory(staging)
+            try {
+                writeTextAtomic(staging.resolve(EXPORT_OWNER_FILE).toFile(), marker)
+            } catch (failure: RuntimeFailure) {
+                MailboxTree.deleteQuietly(staging.resolve(EXPORT_OWNER_FILE))
+                MailboxTree.deleteQuietly(staging)
+                throw failure
+            }
+        } catch (error: IOException) {
+            throw RuntimeFailure(MailboxCodes.FILESYSTEM_ERROR, "无法建立导出暂存目录", error)
+        }
+    }
+
+    private fun cleanInterruptedExports(output: Path, records: Path) {
+        if (!MailboxTree.isRealDirectory(records)) return
+        try {
+            Files.newDirectoryStream(records).use { entries ->
+                entries.filter { record ->
+                    val id = record.fileName.toString()
+                    EXPORT_ID.matches(id) && id !in activeExports
+                }.forEach { finishExportRecord(output, it) }
+            }
+        } catch (_: IOException) {
+            // 下次进入同一目标时可重试清理。
+        }
+    }
+
+    private fun finishExportRecord(output: Path, record: Path) {
+        try {
+            val token = readExportOwner(record) ?: return
+            val id = record.fileName.toString()
+            val staging = output.resolve(EXPORT_STAGING_PREFIX + id)
+            val published = output.resolve(EXPORT_BUNDLE_PREFIX + id)
+            if (MailboxTree.isRealDirectory(staging) && readExportOwner(staging.resolve(EXPORT_OWNER_FILE)) == token) {
+                Files.newDirectoryStream(staging).use { entries ->
+                    if (entries.any { it.fileName.toString() !in EXPORT_STAGING_FILES || !MailboxTree.isRealRegularFile(it) }) return
+                }
+                // 先清理归档产物，再清理所有权文件。删除失败时保留记录供下次重试。
+                EXPORT_ARTIFACTS.forEach { Files.deleteIfExists(staging.resolve(it)) }
+                Files.deleteIfExists(staging.resolve(EXPORT_OWNER_FILE))
+                Files.deleteIfExists(staging)
+            }
+            if (MailboxTree.isRealDirectory(published) && readExportOwner(published.resolve(EXPORT_OWNER_FILE)) == token) {
+                Files.deleteIfExists(published.resolve(EXPORT_OWNER_FILE))
+            }
+            Files.deleteIfExists(record)
+        } catch (_: IOException) {
+            // 清理失败不影响本次发布结果。
+        }
+    }
+
+    private fun readExportOwner(file: Path): String? {
+        if (!MailboxTree.isRealRegularFile(file)) return null
+        val token = ByteArray(36)
+        return try {
+            DataInputStream(Files.newInputStream(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)).use { input ->
+                input.readFully(token)
+                if (input.read() == -1) token.toString(Charsets.UTF_8).takeIf(EXPORT_ID::matches) else null
+            }
+        } catch (_: EOFException) {
+            null
         }
     }
 
@@ -813,6 +929,20 @@ internal class MailboxTransferEngine(
 
     private companion object {
         const val STAGING_PREFIX = "mailbox-staging-"
+        const val EXPORT_STAGING_PREFIX = ".dsh-export-"
+        const val EXPORT_BUNDLE_PREFIX = "dsh-workspace-"
+        const val EXPORT_OWNER_FILE = ".dsh-export-owner"
+        val EXPORT_ID = Regex("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+        val EXPORT_ARTIFACTS = setOf(
+            RuntimeMailboxLayout.EXPORT_TAR_NAME,
+            RuntimeMailboxLayout.EXPORT_MANIFEST_NAME,
+            RuntimeMailboxLayout.EXPORT_SHA256_NAME,
+        )
+        val EXPORT_STAGING_FILES = EXPORT_ARTIFACTS + EXPORT_OWNER_FILE
+        val importStagingLock = Any()
+        val activeImports = mutableSetOf<Path>()
+        val exportLock = Any()
+        val activeExports = mutableSetOf<String>()
         val PROBE_BYTES = byteArrayOf('1'.code.toByte())
     }
 }

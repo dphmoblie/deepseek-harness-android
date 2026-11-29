@@ -19,10 +19,10 @@ import org.junit.Test
 class RuntimeInstallerResetResidueTest {
     @Test
     fun `显式重置环境会调用残留清扫器`() {
-        val reset = bodyOf("fun resetWorkspace()")
+        val reset = bodyOf("private fun finishReset(")
 
         assertTrue(
-            "resetWorkspace() 没有调用 retireStaleResidue()，stale-* 残留又会删不掉：\n$reset",
+            "finishReset() 必须调用 retireStaleResidue()：\n$reset",
             reset.contains("retireStaleResidue()"),
         )
         // 清理完还要留一条盘点记录，让「重置之后盘上还剩什么」在诊断页里看得见。
@@ -31,7 +31,7 @@ class RuntimeInstallerResetResidueTest {
 
     @Test
     fun `显式重置按更新流程先暂存用户数据再清理且不删历史暂存`() {
-        val reset = bodyOf("fun resetWorkspace()")
+        val reset = bodyOf("private fun finishReset(")
         val stageIndex = reset.indexOf("stageUserDataBeforeRemoval(")
         val wipeIndex = reset.indexOf("cleanupIfPresent(store.currentRoot)")
 

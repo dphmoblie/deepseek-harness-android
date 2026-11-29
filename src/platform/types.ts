@@ -673,7 +673,13 @@ export interface RuntimeSettings extends RuntimeSource {
 }
 
 export interface RuntimeSettingsSaveResult extends RuntimeSettings {
+  restartPending?: boolean
   restartErrorCode?: string
+}
+
+export interface SettingsHarnessRestart {
+  state: RuntimeState
+  errorCode?: string
 }
 
 export interface RuntimeSettingsUpdate extends RuntimeSettings {
@@ -2437,6 +2443,7 @@ export interface RuntimeBridge {
    */
   openAppUpdateInstallSettings: () => Promise<void>
   addRuntimeProgressListener: (listener: (event: RuntimeProgress) => void) => Promise<ListenerHandle>
+  addSettingsHarnessRestartListener: (listener: (event: SettingsHarnessRestart) => void) => Promise<ListenerHandle>
   /**
    * 应用更新包下载进度：只在 [RuntimeBridge.downloadAppUpdate] 进行中推送。
    *

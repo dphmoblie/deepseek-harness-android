@@ -39,18 +39,26 @@ internal object RuntimeTerminalPluginBackup {
 
     fun backup(runtimeParent: File, sourceRoot: File, nonce: String = UUID.randomUUID().toString()): Handle? {
         if (!RuntimeFiles.isDirectoryNoFollow(sourceRoot)) return null
-        val candidates = mutableListOf<PackageEntry>()
-        collectCandidates(sourceRoot, WEB_MODULES, candidates)
-        collectCandidates(sourceRoot, FALLBACK_MODULES, candidates)
-        if (candidates.isEmpty()) return null
-
         val backup = handle(runtimeParent, nonce)
         val directory = backup.directory
+        val snapshot = File(directory, SNAPSHOT)
+        val candidates = if (RuntimeFiles.existsNoFollow(snapshot)) {
+            listBackupPackages(directory).also {
+                if (it.isEmpty()) throw failure("无法读取终端插件备份计划")
+            }
+        } else {
+            mutableListOf<PackageEntry>().also {
+                collectCandidates(sourceRoot, WEB_MODULES, it)
+                collectCandidates(sourceRoot, FALLBACK_MODULES, it)
+            }
+        }
+        if (candidates.isEmpty()) return null
+
         ensureDirectory(directory, runtimeParent)
         val moved = mutableListOf<PackageEntry>()
         val movedTargets = mutableSetOf<String>()
         try {
-            writeSnapshot(directory, sourceRoot, candidates)
+            if (!RuntimeFiles.existsNoFollow(snapshot)) writeSnapshot(directory, sourceRoot, candidates)
             for (entry in candidates) {
                 val source = File(sourceRoot, entry.relative)
                 val target = File(directory, entry.relative)
@@ -63,9 +71,11 @@ internal object RuntimeTerminalPluginBackup {
                         val targetBackup = File(directory, targetRelative)
                         ensureInside(sourceRoot, targetSource)
                         ensureInside(directory, targetBackup)
-                        if (!RuntimeFiles.isDirectoryNoFollow(targetSource)) throw failure("终端插件目标路径无效")
-                        ensureDirectory(targetBackup.parentFile ?: throw failure("插件备份目录无效"), directory)
-                        Os.rename(targetSource.absolutePath, targetBackup.absolutePath)
+                        if (!RuntimeFiles.isDirectoryNoFollow(targetBackup)) {
+                            if (!RuntimeFiles.isDirectoryNoFollow(targetSource)) throw failure("终端插件目标路径无效")
+                            ensureDirectory(targetBackup.parentFile ?: throw failure("插件备份目录无效"), directory)
+                            Os.rename(targetSource.absolutePath, targetBackup.absolutePath)
+                        }
                     }
                     // Record before moving the link itself: if the second rename fails, the
                     // target directory still needs to be rolled back.
@@ -105,7 +115,7 @@ internal object RuntimeTerminalPluginBackup {
     }
 
     /** Restores one backup.  A conflict is reported without replacing the new runtime's files. */
-    fun restore(handle: Handle, targetRoot: File, strict: Boolean, resuming: Boolean = false): Int {
+    fun restore(handle: Handle, targetRoot: File, strict: Boolean): Int {
         val directory = handle.directory
         if (!isBackupDirectoryName(directory.name) || !RuntimeFiles.isDirectoryNoFollow(directory)) return 0
         // 新根目录尚未就位时保留备份，交给下一次恢复流程；不要在别处创建回填目录。
@@ -114,11 +124,11 @@ internal object RuntimeTerminalPluginBackup {
         if (entries.isEmpty()) {
             // New backups journal their plan before the first move. Keep legacy orphaned data
             // if an older APK stopped before saving its journal.
-            if (directory.list().orEmpty().all { it.startsWith(".profile.json.") }) removeQuietly(directory)
+            if (directory.list()?.all { it.startsWith(".profile.json.") } == true) removeQuietly(directory)
             return 0
         }
-        val moved = mutableListOf<PackageEntry>()
-        val movedTargets = mutableSetOf<String>()
+        val moved = mutableListOf<Pair<File, File>>()
+        val restoredTargets = mutableSetOf<String>()
         val restoredNames = mutableSetOf<String>()
         try {
             for (entry in entries) {
@@ -127,49 +137,41 @@ internal object RuntimeTerminalPluginBackup {
                 ensureInside(directory, source)
                 ensureInside(targetRoot, target)
                 val hasSource = RuntimeFiles.existsNoFollow(source)
-                if ((!resuming || hasSource) && RuntimeFiles.existsNoFollow(target)) {
+                if (hasSource && RuntimeFiles.existsNoFollow(target)) {
                     throw failure("终端插件与新运行时冲突：${entry.name}")
                 }
                 entry.targetRelative?.let { targetRelative ->
-                    if (movedTargets.add(targetRelative)) {
+                    if (restoredTargets.add(targetRelative)) {
                         val targetSource = File(directory, targetRelative)
                         val targetRestore = File(targetRoot, targetRelative)
                         ensureInside(directory, targetSource)
                         ensureInside(targetRoot, targetRestore)
-                        if (!resuming || RuntimeFiles.existsNoFollow(targetSource)) {
+                        if (RuntimeFiles.existsNoFollow(targetSource)) {
                             if (RuntimeFiles.existsNoFollow(targetRestore)) throw failure("终端插件依赖与新运行时冲突：${entry.name}")
                             ensureDirectory(targetRestore.parentFile ?: throw failure("插件回填路径无效"), targetRoot)
                             Os.rename(targetSource.absolutePath, targetRestore.absolutePath)
-                            moved += entry
+                            moved += targetSource to targetRestore
+                        } else if (hasSource && !RuntimeFiles.isDirectoryNoFollow(targetRestore)) {
+                            throw failure("终端插件依赖缺失：${entry.name}")
                         }
                     }
                 }
-                if (!resuming || hasSource) {
+                if (hasSource) {
                     ensureDirectory(target.parentFile ?: throw failure("插件回填路径无效"), targetRoot)
                     Os.rename(source.absolutePath, target.absolutePath)
-                    if (moved.lastOrNull() != entry) moved += entry
+                    moved += source to target
                 }
                 if (RuntimeFiles.existsNoFollow(target)) restoredNames.add(entry.name)
             }
-            mergeProfile(directory, targetRoot, restoredNames.toList())
+            if (restoredNames.isNotEmpty()) mergeProfile(directory, targetRoot, restoredNames.toList())
             removeQuietly(directory)
-            return moved.size
+            return restoredNames.size
         } catch (error: Throwable) {
-            moved.asReversed().forEach { entry ->
+            moved.asReversed().forEach { (backupPath, restoredPath) ->
                 runCatching {
-                    val source = File(targetRoot, entry.relative)
-                    val target = File(directory, entry.relative)
-                    if (RuntimeFiles.existsNoFollow(source) && !RuntimeFiles.existsNoFollow(target)) {
-                        ensureDirectory(target.parentFile ?: return@runCatching, directory)
-                        Os.rename(source.absolutePath, target.absolutePath)
-                    }
-                    entry.targetRelative?.let { targetRelative ->
-                        val targetSource = File(targetRoot, targetRelative)
-                        val targetBackup = File(directory, targetRelative)
-                        if (RuntimeFiles.existsNoFollow(targetSource) && !RuntimeFiles.existsNoFollow(targetBackup)) {
-                            ensureDirectory(targetBackup.parentFile ?: return@runCatching, directory)
-                            Os.rename(targetSource.absolutePath, targetBackup.absolutePath)
-                        }
+                    if (RuntimeFiles.existsNoFollow(restoredPath) && !RuntimeFiles.existsNoFollow(backupPath)) {
+                        ensureDirectory(backupPath.parentFile ?: return@runCatching, directory)
+                        Os.rename(restoredPath.absolutePath, backupPath.absolutePath)
                     }
                 }
             }

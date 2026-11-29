@@ -32,18 +32,20 @@ internal class RuntimeSnapshotCipher(
     private val keyProvider: (createIfMissing: Boolean) -> SecretKey = ::androidKeyStoreSecretKey,
 ) : SnapshotCipher {
 
-    override fun encrypt(source: File, destination: File) {
+    override fun encrypt(source: File, destination: File, maxBytes: Long): Long {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         val key = keyProvider(true)
         val fileId = ByteArray(FILE_ID_BYTES).also(random::nextBytes)
         val block = ByteArray(BLOCK_BYTES)
-        Files.newInputStream(source.toPath()).use { input ->
+        return Files.newInputStream(source.toPath()).use { input ->
             BufferedOutputStream(Files.newOutputStream(destination.toPath())).use { output ->
                 output.write(CHUNKED_MAGIC)
                 output.write(fileId)
                 var index = 0
+                var written = 0L
                 while (true) {
                     val count = readUpTo(input, block)
+                    requireSnapshotCapacity(count, maxBytes - written)
                     val last = count < BLOCK_BYTES
                     cipher.init(Cipher.ENCRYPT_MODE, key)
                     val iv = cipher.iv
@@ -51,8 +53,10 @@ internal class RuntimeSnapshotCipher(
                     cipher.updateAAD(chunkContext(fileId, index++, last))
                     output.write(iv)
                     output.write(cipher.doFinal(block, 0, count))
+                    written += count
                     if (last) break
                 }
+                written
             }
         }
     }

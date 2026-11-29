@@ -15,7 +15,7 @@ const bash = process.platform === 'win32'
 
 // Execute the real workflow shell steps in order; only network/build tools are mocked.
 // In particular, command failures must exercise Bash's real set -e / pipefail behavior.
-function releaseSteps(workflow) {
+function releaseSteps(workflow, releaseType) {
   const job = workflow.split('  publish-release:\n')[1]?.split('  gates:\n')[0]
   assert.ok(job, 'publish-release job is required')
   return [...job.matchAll(/^      - name: (.+)\n([\s\S]*?)(?=^      - |$(?![\s\S]))/gmu)]
@@ -27,7 +27,7 @@ function releaseSteps(workflow) {
         onFailure: /^        if: failure\(\)(?: \|\| cancelled\(\))?$/mu.test(body),
         script: script.split('\n').map(line => line.replace(/^          /u, '')).join('\n')
           .replace(/\$\{\{ github\.repository \}\}/gu, 'example/release-fixture')
-          .replace(/\$\{\{ github\.event\.inputs\.release_type \}\}/gu, 'stable')
+          .replace(/\$\{\{ github\.event\.inputs\.release_type \}\}/gu, releaseType)
           .replace(/\$\{\{ github\.run_number \}\}/gu, '1')
           .replaceAll('/tmp/', '${DSH_RELEASE_TEST_TMP}/'),
       }]
@@ -35,6 +35,11 @@ function releaseSteps(workflow) {
 }
 
 const mocks = String.raw`
+aapt2() {
+  [ "$1 $2" = 'dump badging' ] && [ -f "$3" ] || return 96
+  if [ "$DSH_RELEASE_SCENARIO" = apk-unreadable ]; then return 1; fi
+  printf "package: name='io.deepseekharness.mobile' versionCode='54' versionName='%s'\n" "$DSH_APK_VERSION"
+}
 git() {
   if [ "$1" = log ]; then printf '%s\n' '- fixture change'; fi
   if [ "$1" = ls-remote ]; then
@@ -93,7 +98,7 @@ curl() {
   elif [[ "$url" = */releases/123/assets?name=* && "$method" = POST ]]; then
     # The ID/tag must survive even failure of the first upload, not just the last one.
     grep -qx 'RELEASE_ID=123' "$GITHUB_ENV" || return 90
-    grep -qx 'RELEASE_TAG=v0.0.0' "$GITHUB_ENV" || return 91
+    grep -qx "RELEASE_TAG=v$DSH_APK_VERSION" "$GITHUB_ENV" || return 91
     [ "$(<"$DSH_RELEASE_STATE")" = true ] || return 92
     printf 'upload:%s\n' "$(printf '%s' "$url" | cut -d= -f2)" >> "$DSH_RELEASE_EVENTS"
     if [ "$DSH_RELEASE_SCENARIO" = upload ]; then return 22; fi
@@ -139,6 +144,8 @@ gh() {
 python3() {
   if [[ "$1" = *release-manifest.py ]]; then
     shift
+    [ "$1" = --version ] && [ "$2" = "$DSH_APK_VERSION" ] || return 96
+    printf 'manifest-version:%s\n' "$2" >> "$DSH_RELEASE_EVENTS"
     while [ "$#" -gt 0 ]; do
       if [ "$1" = --out ]; then printf '{}\n' > "$2"; return; fi
       shift
@@ -163,7 +170,7 @@ python3() {
 }
 `
 
-async function runLifecycle(t, scenario) {
+async function runLifecycle(t, scenario, { releaseType = 'stable', apkVersion = '0.0.0', stopAfterDraft = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-release-lifecycle-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   // Git Bash parses the workflow's POSIX paths. Keep the fixture path in that
@@ -186,15 +193,17 @@ async function runLifecycle(t, scenario) {
     ...process.env,
     APP_VERSION: '0.0.0', GH_TOKEN: '', GITHUB_SHA: 'a'.repeat(40),
     GITHUB_WORKSPACE: dir.replaceAll('\\', '/'), GITHUB_ENV: envPath.replaceAll('\\', '/'),
+    ANDROID_HOME: bashDir,
     TMPDIR: bashDir,
     DSH_RELEASE_TEST_TMP: bashDir,
     DSH_RELEASE_EVENTS: eventsPath.replaceAll('\\', '/'),
     DSH_RELEASE_STATE: statePath.replaceAll('\\', '/'),
     DSH_RELEASE_TAG_STATE: join(dir, 'tag').replaceAll('\\', '/'),
     DSH_RELEASE_SCENARIO: scenario,
+    DSH_APK_VERSION: apkVersion,
   }
   const workflow = (await readFile(resolve(appRoot, '.github/workflows/android-build.yml'), 'utf8')).replaceAll('\r\n', '\n')
-  const steps = releaseSteps(workflow)
+  const steps = releaseSteps(workflow, releaseType)
   assert.equal(steps.length, 4, 'execute create/upload, verify, publish, failure cleanup')
   let failed = false
   const executed = []
@@ -211,6 +220,7 @@ async function runLifecycle(t, scenario) {
       const split = line.indexOf('=')
       env[line.slice(0, split)] = line.slice(split + 1)
     }
+    if (stopAfterDraft) break
   }
   return {
     failed, executed,
@@ -223,6 +233,7 @@ test('release is public only after every draft upload, download and verification
   const result = await runLifecycle(t, 'success')
   assert.equal(result.failed, false, JSON.stringify(result.executed))
   assert.deepEqual(result.events, [
+    'manifest-version:0.0.0',
     'create:{"draft":true}',
     'upload:app-release.apk', 'upload:rootfs.bundle', 'upload:runtime-manifest.json',
     'upload:corresponding-source.tar.gz',
@@ -235,7 +246,7 @@ test('release is public only after every draft upload, download and verification
 test('interrupted first upload preserves a draft with its persisted ID and never verifies or publishes', async t => {
   const result = await runLifecycle(t, 'upload')
   assert.equal(result.failed, true)
-  assert.deepEqual(result.events, ['create:{"draft":true}', 'upload:app-release.apk', 'patch:{"draft":true}'])
+  assert.deepEqual(result.events, ['manifest-version:0.0.0', 'create:{"draft":true}', 'upload:app-release.apk', 'patch:{"draft":true}'])
   assert.equal(result.draft, 'true')
 })
 
@@ -290,6 +301,23 @@ for (const scenario of ['existing', 'malformed']) {
   test(`creation failure (${scenario}) never looks up or patches another release`, async t => {
     const result = await runLifecycle(t, scenario)
     assert.equal(result.failed, true)
-    assert.deepEqual(result.events, ['create:{"draft":true}'])
+    assert.deepEqual(result.events, ['manifest-version:0.0.0', 'create:{"draft":true}'])
+  })
+}
+
+test('preview records the versionName from the APK including the CI suffix', async t => {
+  const result = await runLifecycle(t, 'preview-version', {
+    releaseType: 'preview', apkVersion: '0.0.0-mobile-1', stopAfterDraft: true,
+  })
+  assert.equal(result.failed, false, JSON.stringify(result.executed))
+  assert.deepEqual(result.events.slice(0, 2), ['manifest-version:0.0.0-mobile-1', 'create:{"draft":true}'])
+})
+
+for (const scenario of ['apk-mismatch', 'apk-unreadable']) {
+  test(`publication stops before creating a draft when the APK version cannot be verified (${scenario})`, async t => {
+    const result = await runLifecycle(t, scenario, { apkVersion: '0.0.1' })
+    assert.equal(result.failed, true)
+    assert.deepEqual(result.events, [])
+    assert.equal(result.draft, undefined)
   })
 }

@@ -1424,7 +1424,7 @@ test('the published version manifest is written before the checksums and shipped
   // 生成逻辑必须来自受测脚本（本地夹具测试真跑它），而不是写得只此一处的 jq 模板。
   for (const fragment of [
     'scripts/release-manifest.py\\',
-    '--version"${APP_VERSION}"',
+    '--version"$APK_VERSION"',
     '--tag"$TAG"',
     '--release-type"$RELEASE_TYPE"',
     '--commit"$GITHUB_SHA"',

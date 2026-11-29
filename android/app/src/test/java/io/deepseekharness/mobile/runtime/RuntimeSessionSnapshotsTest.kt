@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Assert.fail
 import org.junit.Assume.assumeNoException
 import org.junit.Rule
@@ -218,9 +219,10 @@ class RuntimeSessionSnapshotsTest {
         val old = harness.snapshots.create().snapshots.single().id
         var append = "-grows-too-large"
         val cipher = object : SnapshotCipher by PlaintextSnapshotCipher {
-            override fun encrypt(source: File, destination: File) {
+            override fun encrypt(source: File, destination: File, maxBytes: Long): Long {
                 source.appendText(append)
-                PlaintextSnapshotCipher.encrypt(source, destination)
+                assertEquals(8L, maxBytes)
+                return PlaintextSnapshotCipher.encrypt(source, destination, maxBytes)
             }
         }
         val snapshots = RuntimeSessionSnapshots(
@@ -648,6 +650,13 @@ class RuntimeSessionSnapshotsTest {
             File(sessionRoot, "sessions").mkdirs()
             File(sessionRoot, "sessions/chat.jsonl").writeBytes(secretBytes)
             File(sessionRoot, "settings.yaml").writeBytes(ByteArray(0))
+
+            val overflow = File(root, "overflow")
+            val overflowFailure = assertThrows(RuntimeFailure::class.java) {
+                cipher.encrypt(File(sessionRoot, "sessions/chat.jsonl"), overflow, 1024L * 1024)
+            }
+            assertEquals(RuntimeSessionSnapshotCodes.TOO_LARGE, overflowFailure.code)
+            assertTrue(overflow.length() < 1024L * 1024 + 128)
 
             val state = snapshots.create()
             val meta = state.snapshots.single()

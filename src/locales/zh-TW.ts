@@ -418,7 +418,7 @@ export const traditionalChinese: Readonly<Record<string, string>> = {
   "Harness 本机端口已被占用，请停止占用端口的程序后重试。": "Harness 本機埠已被佔用，請停止佔用埠的程式後重試。",
   "Harness 运行模块不完整。": "Harness 執行模組不完整。",
   "Harness 原生模块无法在当前设备运行。": "Harness 原生模組無法在當前裝置執行。",
-  "当前系统 WebView 版本过旧，请使用内置 Harness 或更新系统 WebView。": "系統 WebView 版本過舊，請使用內建 Harness，或更新系統 WebView 後再切換。",
+  "请使用内置 Harness。切换到此版本需要系统 WebView 94 或更高版本。": "請使用內建 Harness。切換至此版本需要系統 WebView 94 或更新版本。",
   "可用更新已变化，请核对最新版本后重试。": "可用更新已變更，請確認最新版本後再試。",
   "Harness 首次启动超时，请重试或先打开 Ubuntu 终端检查环境。": "Harness 首次啟動超時，請重試或先開啟 Ubuntu 終端檢查環境。",
   "Harness 在完成启动前已退出。": "Harness 在完成啟動前已退出。",

@@ -430,7 +430,7 @@ export const english: Readonly<Record<string, string>> = {
   "Harness 本机端口已被占用，请停止占用端口的程序后重试。": "The local Harness port is in use. Stop the program using it and retry.",
   "Harness 运行模块不完整。": "Harness runtime modules are incomplete.",
   "Harness 原生模块无法在当前设备运行。": "Harness native modules cannot run on this device.",
-  "当前系统 WebView 版本过旧，请使用内置 Harness 或更新系统 WebView。": "Use the bundled Harness or update Android System WebView to switch to this version.",
+  "请使用内置 Harness。切换到此版本需要系统 WebView 94 或更高版本。": "Use the bundled Harness. Switching to this version requires Android System WebView 94 or later.",
   "可用更新已变化，请核对最新版本后重试。": "The available update has changed. Review the latest version and try again.",
   "Harness 首次启动超时，请重试或先打开 Ubuntu 终端检查环境。": "Harness startup timed out. Retry or inspect the environment in the Ubuntu terminal.",
   "Harness 在完成启动前已退出。": "Harness exited before startup completed.",
