@@ -46,7 +46,8 @@ class RuntimeHarnessExitRegressionTest {
         val start = source.indexOf("fun authorizeHarnessAccess(")
         assertTrue(start >= 0)
         val body = source.substring(start, source.indexOf("\n    }", start))
-        assertTrue(body.contains("lifecycleLock.withLock"))
+        assertTrue(body.contains("withStartOperationLock"))
+        assertTrue(source.contains("operations.withStartLock(lifecycleLock, block)"))
         assertTrue(body.contains("supervisor.authorizeAccess"))
     }
 
