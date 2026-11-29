@@ -6,6 +6,7 @@ import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.File
@@ -639,13 +640,14 @@ internal class MailboxTransferEngine(
         var verified = false
         var manifestName: String? = null
         input.manifest?.let { manifestFile ->
-            val manifest = MailboxManifestCodec.parse(readTextBounded(manifestFile))
+            val manifest = MailboxManifestCodec.parse(readTextBounded(manifestFile, RuntimeMailboxLimits.MAX_MANIFEST_BYTES))
             MailboxManifestVerifier.verify(manifest, plan)
             verified = true
             manifestName = manifestFile.name
         }
         input.sha256File?.let { shaFile ->
-            val expected = readTextBounded(shaFile).trim().split(Regex("\\s+")).firstOrNull().orEmpty().lowercase()
+            val expected = readTextBounded(shaFile, RuntimeMailboxLimits.MAX_DIGEST_FILE_BYTES)
+                .trim().split(Regex("\\s+")).firstOrNull().orEmpty().lowercase()
             if (!MailboxDigest.isValid(expected) || expected != plan.tarSha256) {
                 throw RuntimeFailure(MailboxCodes.MANIFEST_MISMATCH, "投递归档摘要与 .sha256 文件不一致")
             }
@@ -885,15 +887,25 @@ internal class MailboxTransferEngine(
         return workspace
     }
 
-    private fun readTextBounded(file: File): String {
-        if ((MailboxTree.sizeOrNull(file.toPath()) ?: 0L) > RuntimeMailboxLimits.MAX_MANIFEST_BYTES) {
-            throw RuntimeFailure(MailboxCodes.MANIFEST_INVALID, "manifest 文件超过大小上限")
-        }
+    private fun readTextBounded(file: File, maxBytes: Int): String {
         return try {
             Files.newInputStream(file.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)
-                .use { it.readBytes().toString(Charsets.UTF_8) }
+                .use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        val remaining = maxBytes - output.size()
+                        val count = input.read(buffer, 0, minOf(buffer.size, remaining + 1))
+                        if (count < 0) break
+                        if (count > remaining) {
+                            throw RuntimeFailure(MailboxCodes.MANIFEST_INVALID, "投递区清单或摘要文件超过大小上限")
+                        }
+                        output.write(buffer, 0, count)
+                    }
+                    output.toString(Charsets.UTF_8.name())
+                }
         } catch (error: IOException) {
-            throw RuntimeFailure(MailboxCodes.MANIFEST_INVALID, "无法读取 manifest 文件", error)
+            throw RuntimeFailure(MailboxCodes.MANIFEST_INVALID, "无法读取投递区清单或摘要文件", error)
         }
     }
 

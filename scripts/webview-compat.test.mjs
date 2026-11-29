@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import {
   BASELINES,
   SYNTAX_FEATURES,
@@ -182,26 +183,55 @@ test('降级脚本能把可选链/空值合并/逻辑赋值/static block 都降�
   assert.equal(again.code, lowered.code, '降级必须收敛（判定"降级到位"就靠这一点）')
 })
 
-test('派生页面在模块前加载同一份原生 polyfill，源页面保持原样', () => {
+test('派生页面先加载 polyfill，并为模块及其依赖生成独立缓存地址', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'dsh-webview-'))
   try {
     const source = join(directory, 'source')
     const output = join(directory, 'output')
-    const entry = '<script type="module" src="./entry.js"></script>'
-    const index = `<!doctype html><html><head>${entry}</head></html>`
-    mkdirSync(source)
+    const entry = '<script type="module" src="./assets/entry.js"></script>'
+    const preload = '<link rel="modulepreload" href="/assets/chunks/vendor.js">'
+    const index = `<!doctype html><html><head>${entry}${preload}</head></html>`
+    mkdirSync(join(source, 'assets/chunks'), { recursive: true })
     writeFileSync(join(source, 'index.html'), index)
-    writeFileSync(join(source, 'entry.js'), 'export const first = [].at(0)')
+    writeFileSync(join(source, 'package.json'), '{"type":"module"}')
+    writeFileSync(join(source, 'assets/entry.js'), `
+      import { first } from './chunks/vendor.js'
+      export const preloads = ['./chunks/vendor.js', './chunks/dynamic.js', 'https://example.com/assets/entry.js']
+      export const getValue = () => import('./chunks/dynamic.js').then(module => first + module.value)
+    `)
+    const vendor = join(source, 'assets/chunks/vendor.js')
+    writeFileSync(vendor, 'export const first = [1]?.at(0)')
+    writeFileSync(join(source, 'assets/chunks/dynamic.js'), `
+      export { first as value } from '../chunks/vendor.js'
+    `)
 
-    execFileSync(process.execPath, [
+    const args = [
       resolve(appRoot, 'scripts/downlevel-harness-frontend.mjs'), '--from', source, '--to', output, '--quiet',
-    ])
-
+    ]
+    execFileSync(process.execPath, args)
     const derived = readFileSync(join(output, 'index.html'), 'utf8')
     const bootstrap = derived.indexOf('<script src="./dsh-webview-polyfill.js"></script>')
-    assert.ok(bootstrap >= 0 && bootstrap < derived.indexOf(entry))
+    const entryPath = derived.match(/src="\.\/(assets\/entry-legacy-[a-f0-9]+\.js)"/u)?.[1]
+    const vendorPath = derived.match(/href="\/(assets\/chunks\/vendor-legacy-[a-f0-9]+\.js)"/u)?.[1]
+    assert.ok(entryPath && vendorPath)
+    assert.ok(bootstrap >= 0 && bootstrap < derived.indexOf(entryPath))
+    assert.equal(existsSync(join(output, 'assets/entry.js')), false)
+    assert.equal(existsSync(join(output, 'assets/chunks/vendor.js')), false)
+    const module = await import(pathToFileURL(join(output, entryPath)).href)
+    assert.equal(await module.getValue(), 2)
+    assert.equal(new URL(module.preloads[0], `https://example.com/${entryPath}`).pathname, '/' + vendorPath)
+    const dynamicPath = new URL(module.preloads[1], `https://example.com/${entryPath}`).pathname.slice(1)
+    assert.match(dynamicPath, /assets\/chunks\/dynamic-legacy-[a-f0-9]+\.js/u)
+    assert.equal(existsSync(join(output, dynamicPath)), true)
+    assert.equal(module.preloads[2], 'https://example.com/assets/entry.js')
     assert.equal(readFileSync(join(output, 'dsh-webview-polyfill.js'), 'utf8'), harnessScript)
     assert.equal(readFileSync(join(source, 'index.html'), 'utf8'), index)
+
+    execFileSync(process.execPath, args)
+    assert.equal(readFileSync(join(output, 'index.html'), 'utf8'), derived)
+    writeFileSync(vendor, 'export const first = [2]?.at(0)')
+    execFileSync(process.execPath, args)
+    assert.ok(!readFileSync(join(output, 'index.html'), 'utf8').includes(entryPath))
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

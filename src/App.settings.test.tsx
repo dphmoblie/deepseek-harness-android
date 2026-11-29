@@ -380,6 +380,59 @@ describe('悬浮球设置', () => {
     expect(await screen.findByText('设置已保存，但 Harness 重启失败（HARNESS_START_TIMEOUT）')).toBeVisible()
   })
 
+  it('重启期间保留可编辑草稿，完成后用最新值执行期间触发的保存', async () => {
+    let finishRestart!: (result: SettingsHarnessRestart) => void
+    bridge.addSettingsHarnessRestartListener.mockImplementationOnce((listener: (result: SettingsHarnessRestart) => void) => {
+      finishRestart = listener
+      return Promise.resolve({ remove: vi.fn().mockResolvedValue(undefined) })
+    })
+    bridge.saveSettings.mockResolvedValueOnce({ ...settings, terminalFontSize: 20, restartPending: true })
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('外观与显示', '显示与配色')
+    const slider = screen.getByRole('slider', { name: /字号/ })
+    fireEvent.change(slider, { target: { value: '20' } })
+    await pressSave()
+    expect(await screen.findByText('设置已保存')).toBeVisible()
+
+    expect(slider).toBeEnabled()
+    fireEvent.change(slider, { target: { value: '21' } })
+    await pressSave()
+    fireEvent.change(slider, { target: { value: '22' } })
+    expect(slider).toHaveValue('22')
+    expect(bridge.saveSettings).toHaveBeenCalledTimes(1)
+
+    act(() => finishRestart({ state: { ...readyState, phase: 'running' } }))
+    await waitFor(() => expect(bridge.saveSettings).toHaveBeenCalledTimes(2))
+    expect(bridge.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ terminalFontSize: 22 }))
+  })
+
+  it('重启完成事件先于保存回包时立即恢复后续保存', async () => {
+    let finishRestart!: (result: SettingsHarnessRestart) => void
+    let finishSave!: (result: RuntimeSettings & { restartPending: true }) => void
+    bridge.addSettingsHarnessRestartListener.mockImplementationOnce((listener: (result: SettingsHarnessRestart) => void) => {
+      finishRestart = listener
+      return Promise.resolve({ remove: vi.fn().mockResolvedValue(undefined) })
+    })
+    bridge.saveSettings.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve }))
+
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('外观与显示', '显示与配色')
+    const slider = screen.getByRole('slider', { name: /字号/ })
+    fireEvent.change(slider, { target: { value: '20' } })
+    await pressSave()
+
+    await act(() => {
+      finishRestart({ state: { ...readyState, phase: 'running' } })
+      finishSave({ ...settings, terminalFontSize: 20, restartPending: true })
+      return Promise.resolve()
+    })
+    fireEvent.change(slider, { target: { value: '21' } })
+    await pressSave()
+    expect(bridge.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ terminalFontSize: 21 }))
+  })
+
   it('主题页的字号落到整个壳子的根字号上', async () => {
     document.documentElement.style.removeProperty('--app-font-scale')
     render(<App />)

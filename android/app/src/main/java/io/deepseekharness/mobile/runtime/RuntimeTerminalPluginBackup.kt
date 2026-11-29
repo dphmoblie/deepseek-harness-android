@@ -37,28 +37,34 @@ internal object RuntimeTerminalPluginBackup {
 
     fun handle(runtimeParent: File, nonce: String): Handle = Handle(File(runtimeParent, PREFIX + nonce))
 
+    /** Reject oversized plans before creating or replacing a promotion record. */
+    fun checkNewBackupCapacity(sourceRoot: File) {
+        if (!RuntimeFiles.isDirectoryNoFollow(sourceRoot)) return
+        val candidates = collectCandidates(sourceRoot)
+        if (candidates.isNotEmpty()) snapshotBytes(sourceRoot, candidates)
+    }
+
     fun backup(runtimeParent: File, sourceRoot: File, nonce: String = UUID.randomUUID().toString()): Handle? {
         if (!RuntimeFiles.isDirectoryNoFollow(sourceRoot)) return null
         val backup = handle(runtimeParent, nonce)
         val directory = backup.directory
         val snapshot = File(directory, SNAPSHOT)
-        val candidates = if (RuntimeFiles.existsNoFollow(snapshot)) {
+        val hasSnapshot = RuntimeFiles.existsNoFollow(snapshot)
+        val candidates = if (hasSnapshot) {
             listBackupPackages(directory).also {
                 if (it.isEmpty()) throw failure("无法读取终端插件备份计划")
             }
         } else {
-            mutableListOf<PackageEntry>().also {
-                collectCandidates(sourceRoot, WEB_MODULES, it)
-                collectCandidates(sourceRoot, FALLBACK_MODULES, it)
-            }
+            collectCandidates(sourceRoot)
         }
         if (candidates.isEmpty()) return null
 
+        val newSnapshot = if (hasSnapshot) null else snapshotBytes(sourceRoot, candidates)
         ensureDirectory(directory, runtimeParent)
         val moved = mutableListOf<PackageEntry>()
         val movedTargets = mutableSetOf<String>()
         try {
-            if (!RuntimeFiles.existsNoFollow(snapshot)) writeSnapshot(directory, sourceRoot, candidates)
+            if (newSnapshot != null) writeBytes(snapshot, newSnapshot, directory)
             for (entry in candidates) {
                 val source = File(sourceRoot, entry.relative)
                 val target = File(directory, entry.relative)
@@ -120,7 +126,12 @@ internal object RuntimeTerminalPluginBackup {
         if (!isBackupDirectoryName(directory.name) || !RuntimeFiles.isDirectoryNoFollow(directory)) return 0
         // 新根目录尚未就位时保留备份，交给下一次恢复流程；不要在别处创建回填目录。
         if (!RuntimeFiles.isDirectoryNoFollow(targetRoot)) return 0
-        val entries = listBackupPackages(directory)
+        val entries = try {
+            listBackupPackages(directory)
+        } catch (error: RuntimeFailure) {
+            if (strict) throw error
+            return 0
+        }
         if (entries.isEmpty()) {
             // New backups journal their plan before the first move. Keep legacy orphaned data
             // if an older APK stopped before saving its journal.
@@ -163,7 +174,7 @@ internal object RuntimeTerminalPluginBackup {
                 }
                 if (RuntimeFiles.existsNoFollow(target)) restoredNames.add(entry.name)
             }
-            if (restoredNames.isNotEmpty()) mergeProfile(directory, targetRoot, restoredNames.toList())
+            if (restoredNames.isNotEmpty()) mergeProfile(directory, targetRoot, restoredNames)
             removeQuietly(directory)
             return restoredNames.size
         } catch (error: Throwable) {
@@ -195,22 +206,31 @@ internal object RuntimeTerminalPluginBackup {
 
     fun remove(handle: Handle) = removeQuietly(handle.directory)
 
+    private fun collectCandidates(root: File): List<PackageEntry> = buildList {
+        collectCandidates(root, WEB_MODULES, this)
+        collectCandidates(root, FALLBACK_MODULES, this)
+    }
+
     private fun collectCandidates(root: File, modulesRelative: String, output: MutableList<PackageEntry>) {
-        if (output.size >= MAX_PACKAGES) return
         val modules = File(root, modulesRelative)
         if (!RuntimeFiles.isDirectoryNoFollow(modules)) return
         val items = modules.listFiles() ?: return
+        fun addCandidate(name: String, file: File) {
+            val entry = packageEntry(root, modulesRelative, name, file) ?: return
+            if (output.size >= MAX_PACKAGES) throw failure("终端插件超过可备份数量上限（$MAX_PACKAGES）")
+            output += entry
+        }
         for (item in items.sortedBy { it.name }) {
-            if (output.size >= MAX_PACKAGES || item.name == ".bin" || item.name.startsWith(".")) continue
+            if (item.name.startsWith(".")) continue
             if (item.name.startsWith("@")) {
                 if (!RuntimeFiles.isDirectoryNoFollow(item) || item.name.length > 64) continue
                 val children = item.listFiles() ?: continue
                 for (child in children.sortedBy { it.name }) {
                     val name = item.name + "/" + child.name
-                    packageEntry(root, modulesRelative, name, child)?.let(output::add)
+                    addCandidate(name, child)
                 }
             } else {
-                packageEntry(root, modulesRelative, item.name, item)?.let(output::add)
+                addCandidate(item.name, item)
             }
         }
     }
@@ -241,26 +261,32 @@ internal object RuntimeTerminalPluginBackup {
 
     private fun listBackupPackages(directory: File): List<PackageEntry> {
         val snapshot = File(directory, SNAPSHOT)
-        if (!RuntimeFiles.existsNoFollow(snapshot) || !isRegularFile(snapshot) || snapshot.length() > MAX_PROFILE_BYTES) return emptyList()
+        if (!RuntimeFiles.existsNoFollow(snapshot)) return emptyList()
+        if (!isRegularFile(snapshot)) throw failure("终端插件备份计划路径无效")
+        if (snapshot.length() > MAX_PROFILE_BYTES) throw failure("终端插件备份计划过大")
         val result = mutableListOf<PackageEntry>()
-        val entries = runCatching { JSONObject(snapshot.readText(Charsets.UTF_8)).optJSONArray("entries") }.getOrNull() ?: return emptyList()
+        val entries = runCatching { JSONObject(snapshot.readText(Charsets.UTF_8)).optJSONArray("entries") }
+            .getOrElse { throw failure("无法读取终端插件备份计划", it) }
+            ?: throw failure("终端插件备份计划无效")
+        // Older versions could write more than MAX_PACKAGES. Replay every entry within the byte limit.
         for (index in 0 until entries.length()) {
-            val row = entries.optJSONObject(index) ?: continue
+            val row = entries.optJSONObject(index) ?: throw failure("终端插件备份条目无效")
             val name = row.optString("name")
             val relative = row.optString("relative")
             val target = row.optString("targetRelative").takeIf { it.isNotEmpty() }
             // The journal is app-private but remains untrusted after an interrupted update:
             // accept only the two module roots that backup() can produce.  A broad
             // `profiles/` check would let a tampered journal move unrelated runtime files.
-            if (!isAllowedUserPackageName(name) || !isModulePath(relative) || !safeRelative(relative)) continue
-            if (target != null && (!isModulePath(target) || !safeRelative(target))) continue
+            if (!isAllowedUserPackageName(name) || !isModulePath(relative) || !safeRelative(relative)) {
+                throw failure("终端插件备份条目无效")
+            }
+            if (target != null && (!isModulePath(target) || !safeRelative(target))) throw failure("终端插件备份目标路径无效")
             result += PackageEntry(relative, name, target)
-            if (result.size >= MAX_PACKAGES) break
         }
         return result
     }
 
-    private fun writeSnapshot(directory: File, sourceRoot: File, entries: List<PackageEntry>) {
+    private fun snapshotBytes(sourceRoot: File, entries: List<PackageEntry>): ByteArray {
         val names = entries.map { it.name }.distinct()
         val savedEntries = JSONArray()
         entries.forEach { entry ->
@@ -280,10 +306,12 @@ internal object RuntimeTerminalPluginBackup {
                 value.put("dependencies", dependencies)
             }
         }
-        writeJson(File(directory, SNAPSHOT), value, directory)
+        val bytes = jsonBytes(value)
+        if (bytes.size > MAX_PROFILE_BYTES) throw failure("终端插件备份计划过大")
+        return bytes
     }
 
-    private fun mergeProfile(directory: File, targetRoot: File, names: List<String>) {
+    private fun mergeProfile(directory: File, targetRoot: File, names: Set<String>) {
         val profile = File(targetRoot, PROFILE)
         val snapshot = File(directory, SNAPSHOT)
         ensureInside(targetRoot, profile)
@@ -312,10 +340,12 @@ internal object RuntimeTerminalPluginBackup {
         if (savedDependencies != null) {
             names.forEach { name -> if (!dependencies.has(name) && savedDependencies.has(name)) dependencies.put(name, savedDependencies.opt(name)) }
         }
-        writeJson(profile, value, targetRoot)
+        writeBytes(profile, jsonBytes(value), targetRoot)
     }
 
-    private fun writeJson(file: File, value: JSONObject, boundary: File? = null) {
+    private fun jsonBytes(value: JSONObject): ByteArray = (value.toString(2) + "\n").toByteArray(Charsets.UTF_8)
+
+    private fun writeBytes(file: File, bytes: ByteArray, boundary: File) {
         val parent = file.parentFile ?: throw failure("插件清单路径无效")
         ensureDirectory(parent, boundary)
         if (RuntimeFiles.existsNoFollow(file) && !isRegularFile(file)) throw failure("插件清单路径无效")
@@ -325,7 +355,7 @@ internal object RuntimeTerminalPluginBackup {
                 // Channels.newOutputStream(channel).close() also closes the channel, so force
                 // the bytes while the channel is still open before the outer use closes it.
                 val output = Channels.newOutputStream(channel)
-                output.write((value.toString(2) + "\n").toByteArray(Charsets.UTF_8))
+                output.write(bytes)
                 output.flush()
                 channel.force(true)
             }

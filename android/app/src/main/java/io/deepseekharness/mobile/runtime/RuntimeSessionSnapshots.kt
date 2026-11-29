@@ -415,6 +415,10 @@ internal class RuntimeSessionSnapshots(
 ) {
     private class SnapshotEntry(val relative: String, val source: File, val bytes: Long)
 
+    init {
+        clearRestoreTemporaries()
+    }
+
     private class SnapshotCreation(
         val state: RuntimeSessionSnapshotState,
         val evictedIds: List<String>,
@@ -475,6 +479,7 @@ internal class RuntimeSessionSnapshots(
      */
     fun restore(id: String): RuntimeSessionSnapshotRestoreResult {
         val meta = requireMeta(id)
+        clearRestoreTemporaries()
         val requireEncrypted = meta.layoutVersion >= 2
         // 只遍历内容目录：元数据与内容是分开两层存放的（见 FILES_DIRECTORY 的说明）。
         val entries = collectEntries(
@@ -503,10 +508,8 @@ internal class RuntimeSessionSnapshots(
             }
             var temporary: File? = null
             try {
-                // Decode beside the destination so a damaged file cannot block a later retry.
-                val targetParent = target.parentFile
-                    ?: throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法确定恢复目标目录")
-                temporary = Files.createTempFile(targetParent.toPath(), ".dsh-restore-", ".part").toFile()
+                // Keep plaintext outside the guest tree until the file can be published.
+                temporary = Files.createTempFile(snapshotsRoot.toPath(), RESTORE_TEMP_PREFIX, ".part").toFile()
                 cipher.decrypt(entry.source, temporary, requireEncrypted)
                 if (target.name == "settings.yaml" || target.name == ".credentials.yaml") {
                     runCatching { Files.setPosixFilePermissions(temporary.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
@@ -540,7 +543,7 @@ internal class RuntimeSessionSnapshots(
     /** 删除一份快照（只删它自己的目录，绝不触碰会话目录）。 */
     fun delete(id: String): RuntimeSessionSnapshotState {
         val meta = requireMeta(id)
-        deleteTree(snapshotDirectory(meta.id))
+        deleteTree(retireSnapshot(meta.id))
         return state()
     }
 
@@ -603,12 +606,9 @@ internal class RuntimeSessionSnapshots(
                 ?: RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法生成会话快照", error)
         }
         val evicted = RuntimeSessionSnapshotPolicy.evictionPlan(existing, actualBytes, maxCount, maxBytes).filter { id ->
-            // 先撤下元数据。若清理中断，残留不会再被展示成可恢复的快照。
-            val snapshot = snapshotDirectory(id)
-            val unlisted = runCatching { Files.deleteIfExists(File(snapshot, RuntimeSessionSnapshotLimits.METADATA_FILE).toPath()) }
-                .getOrDefault(false)
-            if (unlisted) runCatching { deleteTree(snapshot) }
-            unlisted
+            val retired = runCatching { retireSnapshot(id) }.getOrNull() ?: return@filter false
+            runCatching { deleteTree(retired) }
+            true
         }
         return SnapshotCreation(state(), evicted, meta.id)
     }
@@ -787,6 +787,25 @@ internal class RuntimeSessionSnapshots(
 
     private fun ensureSessionRoot(): Boolean = sessionRoot.isDirectory || sessionRoot.mkdirs()
 
+    private fun clearRestoreTemporaries() {
+        if (!isDirectoryNoFollow(snapshotsRoot)) return
+        val temporaries = snapshotsRoot.listFiles { _, name ->
+            name.startsWith(RESTORE_TEMP_PREFIX) && name.endsWith(".part")
+        } ?: return
+        temporaries.forEach { runCatching { Files.deleteIfExists(it.toPath()) } }
+    }
+
+    /** Withdraw the whole snapshot before deleting any payload. Creation prunes interrupted deletions. */
+    private fun retireSnapshot(id: String): File {
+        val snapshot = snapshotDirectory(id)
+        val retired = File(snapshotsRoot, ".deleted-${UUID.randomUUID()}")
+        return try {
+            Files.move(snapshot.toPath(), retired.toPath(), StandardCopyOption.ATOMIC_MOVE).toFile()
+        } catch (error: IOException) {
+            throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法删除会话快照", error)
+        }
+    }
+
     private fun snapshotDirectory(id: String): File {
         val directory = File(snapshotsRoot, id)
         // 双保险：标识已经过形态校验，这里再确认解析后的父目录就是快照根（不跟随符号链接）。
@@ -818,6 +837,10 @@ internal class RuntimeSessionSnapshots(
     }
 
     private fun existsNoFollow(file: File): Boolean = attributesNoFollow(file) != null
+
+    private companion object {
+        const val RESTORE_TEMP_PREFIX = ".restore-"
+    }
 
     private fun isDirectoryNoFollow(file: File): Boolean = attributesNoFollow(file)?.let {
         it.isDirectory && !it.isSymbolicLink

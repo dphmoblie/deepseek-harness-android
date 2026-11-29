@@ -28,6 +28,56 @@ class RuntimePromotionWorkspaceTest {
     }
 
     @Test
+    fun controllerRecoversBeforeReadingOrChangingGuestData() {
+        val controller = read("MobileRuntimeController.kt")
+        val prepare = controller.substringAfter("private fun prepareIdleRuntime()").substringBefore("\n    }")
+        assertTrue(prepare.indexOf("supervisor.preparePluginManagement()") in 0 until prepare.indexOf("installer.recoverPendingPromotion()"))
+        val actions = mapOf(
+            "fun startHarness(" to "store.syncHarnessLocale(appLanguage)",
+            "fun createTerminal(" to "recoverPendingHarnessSwitch(\"terminal\")",
+            "fun install(" to "snapshots.createBeforeUpdate()",
+            "fun switchRuntimeVersion(" to "plugins.checkpointBeforeUpdate()",
+            "fun repairRuntime()" to "val installed = store.installedManifest()",
+            "fun manageRuntimeLibrary(" to "autoSnapshot = snapshots.createBeforeUpdate()",
+        )
+        for ((signature, readOrWrite) in actions) {
+            val body = controller.substringAfter(signature).substringBefore("\n    }")
+            assertTrue(signature, body.indexOf("prepareIdleRuntime()") in 0 until body.indexOf(readOrWrite))
+        }
+        val guards = mapOf(
+            "fun startHarness(" to "if (store.installedManifest() == null)",
+            "fun createTerminal(" to "if (store.installedManifest() != null)",
+        )
+        for ((signature, guard) in guards) {
+            val body = controller.substringAfter(signature).substringBefore("\n    }")
+            assertTrue(signature, body.indexOf(guard) in 0 until body.indexOf("recoverPendingHarnessSwitch("))
+        }
+    }
+
+    @Test
+    fun cachesOnlyArchivesDownloadedDirectlyForInstallation() {
+        val installer = read("RuntimeInstaller.kt")
+        val install = installer.substringAfter("fun install(").substringBefore("\n    }")
+        val retain = install.substringAfter("if (!source.isBundled && source.libraryId == null) {")
+            .substringBefore("\n            }")
+        assertTrue(retain.contains("RuntimeLibrary(store).retain(manifest, workspace.archivePart)"))
+    }
+
+    @Test
+    fun checksBackupCapacityBeforeCreatingAPromotionRecord() {
+        val installer = read("RuntimeInstaller.kt")
+        val operations = mapOf(
+            "fun install(" to "createWorkspace(",
+            "fun resetWorkspace()" to "recordPromotion(",
+            "fun switchToRetained()" to "promoteRuntime(",
+        )
+        for ((signature, next) in operations) {
+            val body = installer.substringAfter(signature).substringBefore("\n    }")
+            assertTrue(signature, body.indexOf("RuntimeTerminalPluginBackup.checkNewBackupCapacity(") in 0 until body.indexOf(next))
+        }
+    }
+
+    @Test
     fun `安装与切版本都走整树保留，并把排除表交给合并`() {
         val installer = read("RuntimeInstaller.kt")
         assertTrue(

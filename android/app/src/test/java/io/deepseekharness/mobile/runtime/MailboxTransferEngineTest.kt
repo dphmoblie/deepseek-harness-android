@@ -101,6 +101,24 @@ class MailboxTransferEngineTest {
     }
 
     @Test
+    fun `digest sidecar reads accept the exact byte limit and reject one more byte`() {
+        val parent = temporaryFolder.newFolder("bounded-parent")
+        val workspace = File(parent, "current/root/1").apply { mkdirs() }
+        File(workspace, "note.txt").writeText("conversation")
+        val output = temporaryFolder.newFolder("bounded-output")
+        val engine = MailboxTransferEngine(workspace, parent, exchangeImport = ::exchangeDirectoriesOnJvm)
+        val export = engine.exportWorkspaceToDirectory(null, output)
+        val bundle = File(output, export.exportDirectoryName)
+        val digest = File(bundle, RuntimeMailboxLayout.EXPORT_SHA256_NAME)
+        digest.writeText(export.tarSha256.padEnd(RuntimeMailboxLimits.MAX_DIGEST_FILE_BYTES, ' '))
+        assertTrue(engine.importFromDirectory(bundle).verified)
+
+        digest.appendText(" ")
+        val failure = assertThrows(RuntimeFailure::class.java) { engine.importFromDirectory(bundle) }
+        assertEquals(MailboxCodes.MANIFEST_INVALID, failure.code)
+    }
+
+    @Test
     fun `retry cleans only interrupted exports owned by the app`() {
         val workspace = temporaryFolder.newFolder("recovery-workspace")
         File(workspace, "note.txt").writeText("current contents")

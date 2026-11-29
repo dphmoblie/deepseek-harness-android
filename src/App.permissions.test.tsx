@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { beforeEachAppTest, bridge, settings } from './__tests__/appTestHarness'
+import { availableMailbox, beforeEachAppTest, bridge, openFilesPage, settings, storageAccess } from './__tests__/appTestHarness'
 import { FIRST_RUN_PERMISSIONS_STORAGE_KEY } from './components/FirstRunPermissions'
 import { ONBOARDING_STORAGE_KEY } from './components/Onboarding'
 
@@ -78,6 +78,29 @@ describe('Android 首次权限说明', () => {
     expect(screen.queryByRole('dialog', { name: '权限说明与授权' })).toBeNull()
     fireEvent.change(screen.getByLabelText('语言 / Language'), { target: { value: 'zh-CN' } })
     await screen.findByRole('dialog', { name: '权限说明与授权' })
+  })
+
+  it('首次引导授予所有文件访问后，进入文件页即可浏览和搬运', async () => {
+    render(<App />)
+    const allFiles = await screen.findByRole<HTMLInputElement>('checkbox', { name: '所有文件访问' })
+    await waitFor(() => expect(allFiles).toBeEnabled())
+    for (const checkbox of screen.getAllByRole<HTMLInputElement>('checkbox')) {
+      if (checkbox !== allFiles && !checkbox.disabled && checkbox.checked) fireEvent.click(checkbox)
+    }
+    fireEvent.click(screen.getByRole('button', { name: '确认并依次授权' }))
+    await waitFor(() => expect(bridge.openAllFilesAccessSettings).toHaveBeenCalledOnce())
+
+    fireEvent.blur(window)
+    bridge.getMailboxState.mockResolvedValue(availableMailbox)
+    bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
+    fireEvent.focus(window)
+    fireEvent.click(await screen.findByRole('button', { name: '完成' }))
+    await openFilesPage()
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '导入到工作区' })).toBeEnabled())
+    expect(bridge.getMailboxDirectory).toHaveBeenCalledOnce()
+    expect(bridge.getMailboxDirectory).toHaveBeenCalledWith('inbox', undefined)
+    expect(screen.getByRole('button', { name: '导出工作区' })).toBeEnabled()
   })
 
   it('存储不可写也能暂不授权并继续，不会误触发系统请求', async () => {

@@ -1235,6 +1235,7 @@ export const english: Readonly<Record<string, string>> = {
   "无法读取悬浮球状态，正在重试": "Unable to read the floating ball status. Retrying…",
   "设置已保存，但部分状态暂时无法确认，请稍后重试": "Settings saved, but some status checks failed. Please retry shortly.",
   "设置已保存，但 Harness 重启失败（{0}）": "Settings saved, but Harness could not restart ({0}).",
+  "正在重启 Harness": "Restarting Harness",
 
   "运行时自检": "Runtime self-check",
   "自检会单独测试 Landlock 能力，不随会话权限切换。无沙箱会话可继续运行时，沙箱检查仍可能失败。": "The self-check tests Landlock independently of session permissions. Sandbox checks may still fail while sessions without a sandbox can run.",

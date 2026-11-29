@@ -88,7 +88,8 @@ object RuntimeMailboxLimits {
     const val MAX_COMPONENT_CHARS = 255
 
     /** manifest 文本的字节上限：8 MiB（覆盖 2 万条目绰绰有余）。 */
-    const val MAX_MANIFEST_BYTES = 8L * 1024 * 1024
+    const val MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+    const val MAX_DIGEST_FILE_BYTES = 4 * 1024
 
     /** 单次目录浏览最多返回的条目数；超出时由目录快照的 truncated 标记说明。 */
     const val MAX_DIRECTORY_ENTRIES = 256

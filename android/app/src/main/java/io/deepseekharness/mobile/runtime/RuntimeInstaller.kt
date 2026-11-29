@@ -91,6 +91,8 @@ class RuntimeInstaller(
                 finishRuntimeMaintenance()
                 return
             }
+            currentStep = "preserve_check"
+            RuntimeTerminalPluginBackup.checkNewBackupCapacity(store.currentRoot)
             currentStep = "workspace"
             workspace = createWorkspace(manifest, source.isBundled || source.libraryId != null)
             status.update(transferPhase, downloaded = 0, total = manifest.rootfs.compressedBytes)
@@ -144,9 +146,11 @@ class RuntimeInstaller(
             checkCancellation()
             currentStep = "verify_links"
             RootfsIntegrity.verifyLinks(workspace.stagingRoot, "ROOTFS_LINKS_CORRUPTED")
-            // 成功解压并检查后保存干净安装包，后续切换不再依赖网络。
-            currentStep = "retain"
-            if (source.libraryId == null) RuntimeLibrary(store).retain(manifest, workspace.archivePart)
+            if (!source.isBundled && source.libraryId == null) {
+                // 缓存在线安装包，供后续切换和修复离线使用。
+                currentStep = "retain"
+                RuntimeLibrary(store).retain(manifest, workspace.archivePart)
+            }
             store.writeInstalledManifest(workspace.stagingManifest, manifest)
             currentStep = "promote"
             promoteRuntime(workspace.stagingRoot, workspace.stagingManifest)
@@ -221,6 +225,7 @@ class RuntimeInstaller(
             } else {
                 // An explicit reset can proceed even when the previous promotion cannot be recovered.
                 // Its preserve and terminal backup directories remain available for reinstallation.
+                RuntimeTerminalPluginBackup.checkNewBackupCapacity(store.currentRoot)
                 UUID.randomUUID().toString().also { recordPromotion(it, RESET_STEP) }
             }
             finishReset(nonce)
@@ -270,6 +275,7 @@ class RuntimeInstaller(
             ) {
                 throw RuntimeFailure("RUNTIME_VERSION_SWITCH_UNAVAILABLE", "当前运行时不可用，无法切换版本")
             }
+            RuntimeTerminalPluginBackup.checkNewBackupCapacity(store.currentRoot)
             status.update(RuntimePhase.PREPARING)
             promoteRuntime(store.retainedRoot, store.retainedManifest)
             store.updateInstalledManifest(retainedManifest)

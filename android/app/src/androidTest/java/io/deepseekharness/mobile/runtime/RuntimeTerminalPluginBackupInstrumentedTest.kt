@@ -4,17 +4,24 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.nio.file.Files
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 
 /** Exercises the real Android filesystem path used when preserving terminal plugins. */
 @RunWith(AndroidJUnit4::class)
 class RuntimeTerminalPluginBackupInstrumentedTest {
+    @get:Rule
+    val temporary = TemporaryFolder(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
+
     @Test
     fun resumesBackupAndRestoreWithFilesAlreadyMoved() {
         val root = Files.createTempDirectory(
@@ -107,5 +114,61 @@ class RuntimeTerminalPluginBackupInstrumentedTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun abortsBeforeMovingAnyPackageWhenTheCombinedRootsExceedTheLimit() {
+        val source = File(temporary.root, "current").apply { mkdirs() }
+        val scopedModules = File(source, "root/.dsh/profiles/web/node_modules/@scope")
+        repeat(256) { assertTrue(File(scopedModules, "plugin-$it").mkdirs()) }
+        val overflow = File(source, "root/.dsh/profiles/node_modules/overflow")
+        assertTrue(overflow.mkdirs())
+
+        val failure = assertThrows(RuntimeFailure::class.java) {
+            RuntimeTerminalPluginBackup.backup(temporary.root, source)
+        }
+
+        assertEquals("RUNTIME_PLUGIN_BACKUP_FAILED", failure.code)
+        assertEquals(256, scopedModules.list()!!.size)
+        assertTrue(overflow.isDirectory)
+        assertTrue(RuntimeTerminalPluginBackup.pending(temporary.root).isEmpty())
+    }
+
+    @Test
+    fun rejectsAnUnreplayableJournalBeforeMovingPackages() {
+        val source = File(temporary.root, "current").apply { mkdirs() }
+        val pkg = File(source, "root/.dsh/profiles/web/node_modules/plugin")
+        assertTrue(pkg.mkdirs())
+        File(source, "root/.dsh/profiles/web/package.json").writeText(
+            JSONObject().put("dependencies", JSONObject().put("plugin", "x".repeat(1024 * 1024 - 100))).toString(),
+        )
+
+        val failure = assertThrows(RuntimeFailure::class.java) {
+            RuntimeTerminalPluginBackup.backup(temporary.root, source)
+        }
+
+        assertEquals("RUNTIME_PLUGIN_BACKUP_FAILED", failure.code)
+        assertTrue(pkg.isDirectory)
+        assertTrue(RuntimeTerminalPluginBackup.pending(temporary.root).isEmpty())
+    }
+
+    @Test
+    fun restoresTheLastPackageFromALegacyPlanAboveTheCurrentLimit() {
+        val target = File(temporary.root, "current").apply { mkdirs() }
+        val backup = RuntimeTerminalPluginBackup.handle(temporary.root, "123e4567-e89b-12d3-a456-426614174000")
+        val modulesPath = "root/.dsh/profiles/web/node_modules"
+        val entries = JSONArray()
+        repeat(257) { index ->
+            val name = "plugin-$index"
+            entries.put(JSONObject().put("name", name).put("relative", "$modulesPath/$name"))
+        }
+        val lastPackage = File(backup.directory, "$modulesPath/plugin-256/saved")
+        assertTrue(lastPackage.parentFile!!.mkdirs())
+        lastPackage.writeText("saved plugin")
+        File(backup.directory, "profile.json").writeText(JSONObject().put("entries", entries).toString())
+
+        assertEquals(1, RuntimeTerminalPluginBackup.restore(backup, target, strict = true))
+        assertEquals("saved plugin", File(target, "$modulesPath/plugin-256/saved").readText())
+        assertFalse(backup.directory.exists())
     }
 }
