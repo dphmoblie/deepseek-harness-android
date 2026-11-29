@@ -77,7 +77,7 @@ const RUNTIME_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   RUNTIME_LIBRARY_VERSION_MISSING: '版本库中的安装包已不存在，请重新下载该版本。',
   RUNTIME_VERSION_MISSING: '当前运行时的本地归档已不存在，无法保留数据修复；请先下载或更新一份运行环境。',
   RUNTIME_REPAIR_UNAVAILABLE: '找不到当前运行环境的本地安装包，暂时无法修复。请先下载或更新运行环境。',
-  RUNTIME_SOURCE_NEEDED: '应用里没有可用的运行环境安装包，请在设置中配置来源后重新安装。',
+  RUNTIME_SOURCE_NEEDED: '应用里没有可用的运行环境安装包，请在线下载并安装。',
   /*
    * 桥接实例（WebView 插件实例）被销毁、进程级运行时控制器已释放后仍来启动的失败。
    *

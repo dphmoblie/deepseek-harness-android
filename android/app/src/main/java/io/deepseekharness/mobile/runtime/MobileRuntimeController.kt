@@ -87,6 +87,11 @@ class MobileRuntimeController(
         return operations.withStartLock(lifecycleLock, block)
     }
 
+    internal fun requireStartOperationIdle() {
+        ensureOpen()
+        operations.requireIdle()
+    }
+
     /** 应用内版本操作：精确版本号；安装与切换互斥，不传入模型凭据。 */
     // 列表也会探测访客环境、刷新脚本或恢复切换，不能让启动请求排在这些操作后面。
     fun manageHarnessVersions(operation: String, version: String?): org.json.JSONObject = withLongOperationLock {
@@ -204,6 +209,7 @@ class MobileRuntimeController(
             )
         },
         cipher = RuntimeSnapshotCipher(),
+        publish = RuntimeSharedFilePublisher::publishSnapshot,
     )
 
     /**
@@ -394,8 +400,13 @@ class MobileRuntimeController(
         RuntimeLibrary(store).download(source)
     }
 
-    fun startHarness(expectedStartEpoch: Long? = null): RuntimeStateSnapshot = withStartOperationLock {
+    fun startHarness(expectedStartEpoch: Long? = null, appLanguage: String? = null): RuntimeStateSnapshot = withStartOperationLock {
         ensureOpen()
+        if (expectedStartEpoch != null && expectedStartEpoch != currentStartEpoch()) {
+            throw RuntimeFailure(RuntimeSupervisor.START_CANCELLED_CODE, "Harness 启动已取消")
+        }
+        // 应用语言可能在运行时创建 settings 之前就已选择。
+        if (appLanguage != null) store.syncHarnessLocale(appLanguage)
         val coldStart = !supervisor.isRunning()
         if (coldStart) {
             supervisor.preparePluginManagement()
@@ -514,7 +525,7 @@ class MobileRuntimeController(
     }
 
     /** 手动创建一份会话快照；会话目录不存在或为空时拒绝，不产出空快照。 */
-    fun createSessionSnapshot(): RuntimeSessionSnapshotState = lifecycleLock.withLock {
+    fun createSessionSnapshot(): RuntimeSessionSnapshotState = withLongOperationLock {
         ensureOpen()
         snapshots.create()
     }
@@ -525,13 +536,13 @@ class MobileRuntimeController(
      * 刻意**不要求**运行时已停止：更新后发现会话读不出来时，用户不该被迫先去做「停服务」这一步。
      * 不覆盖同名文件这条规则正是为了让「新 dsh 已经写过的新会话」不被旧内容盖掉。
      */
-    fun restoreSessionSnapshot(id: String): RuntimeSessionSnapshotRestoreResult = lifecycleLock.withLock {
+    fun restoreSessionSnapshot(id: String): RuntimeSessionSnapshotRestoreResult = withLongOperationLock {
         ensureOpen()
         snapshots.restore(id)
     }
 
     /** 删除一份快照（只删备份，绝不触碰会话目录）。 */
-    fun deleteSessionSnapshot(id: String): RuntimeSessionSnapshotState = lifecycleLock.withLock {
+    fun deleteSessionSnapshot(id: String): RuntimeSessionSnapshotState = withLongOperationLock {
         ensureOpen()
         snapshots.delete(id)
     }
@@ -559,10 +570,7 @@ class MobileRuntimeController(
     }
 
     /** 返回当前启动代次，供系统恢复入口校验控制器身份与取消竞态。 */
-    fun currentStartEpoch(): Long = lifecycleLock.withLock {
-        ensureOpen()
-        supervisor.currentStartEpoch()
-    }
+    fun currentStartEpoch(): Long = supervisor.currentStartEpoch()
 
     /** 权限：仅应用内部；生命周期锁防止插件写入与启动、安装、终端并发。 */
     fun managePlugins(operation: String, id: String?, enabled: Boolean?, childId: String?, source: String? = null): com.getcapacitor.JSObject = withLongOperationLock(operation != "list") {
@@ -660,7 +668,7 @@ class MobileRuntimeController(
         selfCheck.run(operation)
     }
 
-    fun configureDeviceBridge(access: DeviceBridgeAccess) = lifecycleLock.withLock {
+    fun configureDeviceBridge(access: DeviceBridgeAccess) = withStartOperationLock {
         ensureOpen()
         supervisor.configureDeviceBridge(access)
     }
@@ -873,7 +881,7 @@ class MobileRuntimeController(
     internal fun authorizeHarnessAccess(
         expected: HarnessAccess? = null,
         stillValid: () -> Boolean = { true },
-    ): AppAuthenticationState.HarnessAuthorization = lifecycleLock.withLock {
+    ): AppAuthenticationState.HarnessAuthorization = withStartOperationLock {
         ensureOpen()
         supervisor.authorizeAccess(expected, stillValid)
     }

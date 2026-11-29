@@ -1,7 +1,6 @@
 package io.deepseekharness.mobile
 
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Build
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
@@ -18,7 +17,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -45,15 +43,17 @@ class LegacyWebViewCompatTest {
     fun harnessBundleBootsInSystemWebViewWithoutMissingFunctions() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        // 产物由 build.gradle 的 syncHarnessWebFixture 同步到 androidTest 资源；没构建前端时跳过，
-        // 而不是把「没夹具」说成「兼容性通过」。
-        val assets = context.assets.list("harness")?.toList().orEmpty()
-        assumeTrue("androidTest 资源里没有 harness 产物（先构建 harness-web/dist）", assets.isNotEmpty())
+        val fixtureContext = instrumentation.context
+        assertTrue(
+            "androidTest 资源缺少 harness/index.html（先构建 harness-web/dist）",
+            fixtureContext.assets.list("harness").orEmpty().contains("index.html"),
+        )
 
         val origin = "https://appassets.androidplatform.net"
+        val fixture = WebViewAssetLoader.AssetsPathHandler(fixtureContext)
         val assetLoader = WebViewAssetLoader.Builder()
             .setDomain("appassets.androidplatform.net")
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+            .addPathHandler("/") { path -> fixture.handle("harness/$path") }
             .build()
         val console = Collections.synchronizedList(mutableListOf<String>())
         val finished = CountDownLatch(1)
@@ -82,28 +82,22 @@ class LegacyWebViewCompatTest {
                     finished.countDown()
                 }
             }
-            // 与 HarnessActivity 同一条注入路径：document-start 可用时最先执行，不支持时这里
-            // 也不会报错（provider 返回 false 后由本用例的 evaluate 兜底断言兜住缺失项）。
+            // 与 HarnessActivity 一样，支持 document-start 的内核先执行原生注入；
+            // Android 10 出厂 WebView 在首屏使用前端入口自带的脚本。
             HarnessPolyfill.installDocumentStart(view, origin)
             webView.set(view)
-            view.loadUrl("$origin/assets/harness/index.html")
+            view.loadUrl("$origin/index.html")
         }
 
         try {
             assertTrue("页面 20 秒内没有加载完成", finished.await(20, TimeUnit.SECONDS))
             val userAgent = evaluate(webView.get()) { "navigator.userAgent" }
-            /*
-             * 与生产同一条兜底路径：Chromium 74 没有 DOCUMENT_START_SCRIPT（那是 WebView 83+
-             * 的能力），`installDocumentStart` 在它上面是空操作，HarnessActivity 靠
-             * `onMainFrameLoaded` 里的 `HarnessPolyfill.apply` 补交互期才调的 API。
-             * 用例必须复现这条路径，否则在 74 上会因为「装不上 document-start」而误判失败。
-             */
-            HarnessPolyfill.apply(webView.get() ?: error("WebView 已被销毁"))
             val rootChildren = waitForRootChildren(webView.get())
             val probes = evaluate(webView.get()) {
                 """
                 (function () {
-                  var names = ['Object.hasOwn', 'Array.prototype.at', 'String.prototype.replaceAll',
+                   var names = ['Object.hasOwn', 'Array.prototype.at', 'String.prototype.replaceAll',
+                     'Element.prototype.replaceChildren',
                     'Promise.allSettled', 'AbortSignal.any', 'AbortSignal.timeout',
                     'Promise.withResolvers', 'URL.canParse'];
                   var missing = [];

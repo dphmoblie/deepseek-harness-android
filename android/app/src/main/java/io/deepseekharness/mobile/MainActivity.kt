@@ -183,13 +183,10 @@ class MainActivity : BridgeActivity() {
             Intent.ACTION_SEND_MULTIPLE -> {
                 @Suppress("DEPRECATION")
                 (intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM) ?: arrayListOf<Uri>())
-                    .asSequence()
                     .filterIsInstance<Uri>()
-                    .take(MAX_IMPORT_FILES)
-                    .toList()
                     .ifEmpty {
-                        (0 until minOf(intent.clipData?.itemCount ?: 0, MAX_IMPORT_FILES))
-                            .map { intent.clipData!!.getItemAt(it).uri }
+                        val clips = intent.clipData
+                        (0 until (clips?.itemCount ?: 0)).mapNotNull { clips?.getItemAt(it)?.uri }
                     }
             }
             else -> emptyList()
@@ -197,7 +194,6 @@ class MainActivity : BridgeActivity() {
         val acceptedUris = uris.asSequence()
             .filter { it.scheme == "content" }
             .distinct()
-            .take(MAX_IMPORT_FILES)
             .toList()
         if (acceptedUris.isEmpty()) {
             Toast.makeText(this, "仅支持通过系统文件提供方导入文件", Toast.LENGTH_SHORT).show()
@@ -217,6 +213,10 @@ class MainActivity : BridgeActivity() {
                 }
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
+                    val omitted = result.omittedCount
+                    fun report(message: String) {
+                        showImportToast(if (omitted == 0) message else "$message，另有 $omitted 个文件超出单次导入上限")
+                    }
                     val partial = result.acceptedCount > 0 && result.status != ImportResult.SUCCESS && result.status != ImportResult.STAGED
                     if (partial) {
                         val received = if (result.deliveryComplete) "已导入" else "已暂存"
@@ -227,23 +227,23 @@ class MainActivity : BridgeActivity() {
                             else -> "其余来源不可读"
                         }
                         // 已接收的文件不再用选择器整批重试，避免用户误以为全部失败而重复导入。
-                        showImportToast("$received ${result.acceptedCount} 个；$failure")
+                        report("$received ${result.acceptedCount} 个；$failure")
                         return@runOnUiThread
                     }
                     when (result.status) {
-                        ImportResult.SUCCESS -> showImportToast("文件已导入应用收件箱")
-                        ImportResult.STAGED -> showImportToast(when (result.delivery) {
-                            RuntimeSharedInbox.Delivery.NO_SPACE -> "文件已暂存，存储空间不足，无法投递到工作区"
-                            RuntimeSharedInbox.Delivery.UNAVAILABLE -> "文件已暂存，暂时无法投递到工作区"
-                            else -> "文件已安全暂存，运行时准备完成后可在工作区 inbox 中使用"
+                        ImportResult.SUCCESS -> report("已导入 ${result.acceptedCount} 个文件到应用收件箱")
+                        ImportResult.STAGED -> report(when (result.delivery) {
+                            RuntimeSharedInbox.Delivery.NO_SPACE -> "已暂存 ${result.acceptedCount} 个文件，存储空间不足，无法投递到工作区"
+                            RuntimeSharedInbox.Delivery.UNAVAILABLE -> "已暂存 ${result.acceptedCount} 个文件，暂时无法投递到工作区"
+                            else -> "已暂存 ${result.acceptedCount} 个文件，运行时准备完成后可在工作区 inbox 中使用"
                         })
                         ImportResult.PERMISSION_DENIED -> {
                             if (allowPermissionFallback) launchPermissionFallback()
-                            else showImportToast("无法读取所选文件，请更换文件提供方")
+                            else report("无法读取所选文件，请更换文件提供方")
                         }
-                        ImportResult.SOURCE_UNREADABLE -> showImportToast("文件来源不可读，请重新选择")
-                        ImportResult.DESTINATION_UNAVAILABLE -> showImportToast("应用收件箱不可写，导入失败")
-                        ImportResult.NO_SPACE -> showImportToast("存储空间不足，无法导入文件")
+                        ImportResult.SOURCE_UNREADABLE -> report("文件来源不可读，请重新选择")
+                        ImportResult.DESTINATION_UNAVAILABLE -> report("应用收件箱不可写，导入失败")
+                        ImportResult.NO_SPACE -> report("存储空间不足，无法导入文件")
                     }
                 }
             }
@@ -261,7 +261,7 @@ class MainActivity : BridgeActivity() {
             return SharedFileImportBatch.Result(ImportResult.DESTINATION_UNAVAILABLE)
         }
 
-        return SharedFileImportBatch.run(uris.take(MAX_IMPORT_FILES), importOne = { index, uri ->
+        return SharedFileImportBatch.run(uris, importOne = { index, uri ->
             val name = queryDisplayName(uri) ?: "shared-file-$index"
             val safeName = name.take(MAX_SOURCE_NAME_LENGTH)
                 .replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -429,7 +429,6 @@ class MainActivity : BridgeActivity() {
         private const val ANY_MIME_TYPE = "*/*"
         private const val COPY_BUFFER_BYTES = 16 * 1024
         private const val LINUX_O_CLOEXEC = 0x80000
-        private const val MAX_IMPORT_FILES = 16
         private const val MAX_FILE_NAME_LENGTH = 120
         private const val MAX_SOURCE_NAME_LENGTH = 512
         private const val MAX_MIME_TYPES = 16

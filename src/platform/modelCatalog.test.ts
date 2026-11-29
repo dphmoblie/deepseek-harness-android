@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CATALOG_DEFAULT_CONTEXT_WINDOW, CATALOG_DEFAULT_MAX_TOKENS, firstCatalogModelId, isValidModelId, mergeCatalogModels } from './modelCatalog'
+import { CATALOG_DEFAULT_CONTEXT_WINDOW, CATALOG_DEFAULT_MAX_TOKENS, EMPTY_CUSTOM_MODEL, firstCatalogModelId, isValidModelId, mergeCatalogModels } from './modelCatalog'
 import { MAX_CUSTOM_MODELS } from './customProviders'
 import type { CustomProviderModel } from './types'
 
@@ -45,6 +45,13 @@ describe('model catalog helpers', () => {
     // 用户改过的上下文窗口不能被一次「获取模型」改回默认值。
     expect(merged[0]).toMatchObject({ contextWindow: 200000, maxTokens: 64000 })
     expect(merged[1]).toEqual(model('kept'))
+  })
+
+  it('replaces an untouched placeholder and preserves an edited blank-id row', () => {
+    const edited = { ...EMPTY_CUSTOM_MODEL, maxTokens: 4096 }
+    const merged = mergeCatalogModels([{ ...EMPTY_CUSTOM_MODEL }, edited], [{ id: 'upstream', name: 'Upstream' }])
+    expect(merged.map(item => item.id)).toEqual(['upstream', ''])
+    expect(merged[1]).toBe(edited)
   })
 
   it('deduplicates upstream entries that are already configured', () => {

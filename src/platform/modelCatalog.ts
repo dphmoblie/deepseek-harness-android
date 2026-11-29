@@ -9,6 +9,12 @@ import { MAX_CUSTOM_MODELS } from './customProviders'
  */
 export const CATALOG_DEFAULT_CONTEXT_WINDOW = 131072
 export const CATALOG_DEFAULT_MAX_TOKENS = 8192
+export const EMPTY_CUSTOM_MODEL: Readonly<CustomProviderModel> = {
+  id: '',
+  name: '',
+  contextWindow: CATALOG_DEFAULT_CONTEXT_WINDOW,
+  maxTokens: CATALOG_DEFAULT_MAX_TOKENS,
+}
 
 /**
  * 模型 id 的合法形态。
@@ -38,8 +44,7 @@ export function firstCatalogModelId(entries: ModelCatalogEntry[]): string {
  *
  * 规则（与用户确认过的方案一致）：
  * 1. 上游**第一项置顶**：它已经存在就移到首位（保留用户改过的字段），不存在就插到首位；
- * 2. 其余条目按 id **去重追加**，已存在的一律保持原样 —— 用户改过的上下文窗口不能被一次
- *    「获取模型」悄悄改回去；
+ * 2. 其余条目按 id **去重追加**，保留已编辑的条目，去掉未编辑的空白模型行；
  * 3. 结果仍受 [MAX_CUSTOM_MODELS] 限制：超出部分截掉，而不是让表单变成非法状态。
  *
  * 一个都不能少的情形：上游只回了一条时，结果就是「这一条在最前面」，其余原有模型依次跟上。
@@ -66,6 +71,8 @@ export function mergeCatalogModels(
   // 其余原有模型保持用户原本的顺序（首位被移走后，它不会再出现第二次）。
   for (const model of current) {
     if (model.id === first.id) continue
+    if (model.id === EMPTY_CUSTOM_MODEL.id && model.name === EMPTY_CUSTOM_MODEL.name && model.input === undefined &&
+        model.contextWindow === EMPTY_CUSTOM_MODEL.contextWindow && model.maxTokens === EMPTY_CUSTOM_MODEL.maxTokens) continue
     if (merged.length >= MAX_CUSTOM_MODELS) break
     merged.push(model)
   }

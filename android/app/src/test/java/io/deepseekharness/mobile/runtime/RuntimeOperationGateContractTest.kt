@@ -14,7 +14,7 @@ class RuntimeOperationGateContractTest {
     @Test
     fun startAndOpenAskTheGateBeforeQueueingOnTheLifecycleLock() {
         val source = controllerSource()
-        listOf("fun startHarness(", "fun openHarnessAccess()").forEach { signature ->
+        listOf("fun startHarness(", "fun openHarnessAccess()", "fun authorizeHarnessAccess(").forEach { signature ->
             val start = source.indexOf(signature)
             assertTrue("找不到 $signature", start >= 0)
             val end = source.indexOf("\n    /**", start + 1)
@@ -49,6 +49,9 @@ class RuntimeOperationGateContractTest {
             "fun repairRuntime()",
             "fun recoverPreservedData(",
             "fun discardPreservedData(",
+            "fun createSessionSnapshot(",
+            "fun restoreSessionSnapshot(",
+            "fun deleteSessionSnapshot(",
             "fun switchRuntimeVersion(",
             "fun downloadToLibrary(",
             "fun manageRuntimeLibrary(",

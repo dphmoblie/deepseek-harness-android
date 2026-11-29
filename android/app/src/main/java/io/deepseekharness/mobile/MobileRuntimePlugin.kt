@@ -103,6 +103,7 @@ import io.deepseekharness.mobile.runtime.RuntimeLibrary
 import io.deepseekharness.mobile.runtime.RuntimeSettings
 import io.deepseekharness.mobile.runtime.RuntimeSource
 import io.deepseekharness.mobile.runtime.RuntimeStateSnapshot
+import io.deepseekharness.mobile.runtime.RuntimeSupervisor
 import io.deepseekharness.mobile.runtime.RuntimeStorageDirs
 import io.deepseekharness.mobile.runtime.RuntimeValidation
 import io.deepseekharness.mobile.runtime.RuntimeVersionInfo
@@ -1364,27 +1365,30 @@ class MobileRuntimePlugin : Plugin() {
 
     @PluginMethod
     fun startHarness(call: PluginCall) {
+        val startWatch = SystemClock.elapsedRealtime()
+        if (!checkStartOperationIdle(call, startWatch)) return
+        val startEpoch = controller.currentStartEpoch()
+        val generation = harnessStartGeneration.get()
         if (!harnessStartScheduled.compareAndSet(false, true)) {
             resolveWhileActive(call) { controller.state().toJs() }
             return
         }
-        val generation = harnessStartGeneration.get()
         val accepted = execute(call) {
             /*
              * 启动耗时从「接单」开始算，而不是从 `controller.startHarness()` 开始：
              * 用户体感的是「点了按钮到能用」，中间还夹着设备桥检查与语言重放，
              * 只测内核那段会把真实等待算少，优化就会盯着错的地方。
              */
-            val startWatch = SystemClock.elapsedRealtime()
             val elapsedMillis = { SystemClock.elapsedRealtime() - startWatch }
             try {
-                audited(AuditEvent.RUNTIME_START) {
-                    if (generation != harnessStartGeneration.get()) return@audited controller.state().toJs()
-                    ensureDeviceBridge()
-                    // 应用语言可能在运行时创建 settings 文件之前就已选择，每次启动 Harness 前重放一次。
-                    controller.store.syncHarnessLocale(AppLanguage.current(context))
+                auditedUnlocked(AuditEvent.RUNTIME_START) {
                     try {
-                        controller.startHarness().toJs().also { snapshot ->
+                        if (generation != harnessStartGeneration.get()) {
+                            throw RuntimeFailure(RuntimeSupervisor.START_CANCELLED_CODE, "Harness 启动已取消")
+                        }
+                        controller.requireStartOperationIdle()
+                        ensureDeviceBridge()
+                        controller.startHarness(startEpoch, AppLanguage.current(context)).toJs().also { snapshot ->
                             // Harness 启动成功后才按设置提升前台优先级；失败时不留空转服务。
                             // 这里直接读开关，避免为读设置而触发凭据解密。
                             syncKeepAliveService(controller.store.keepRuntimeInBackground())
@@ -1403,15 +1407,7 @@ class MobileRuntimePlugin : Plugin() {
                         // 启动失败码是排障的核心线索：它是受控枚举，不含任何凭据或路径。
                         // 失败也记耗时：120 秒超时与 200 毫秒就失败是两种完全不同的故障，
                         // 只看失败码会把它们混成同一类。
-                        diagnostics()?.record(
-                            DiagnosticLevel.ERROR,
-                            DiagnosticEvent.HARNESS_START,
-                            mapOf(
-                                "result" to "failed",
-                                "code" to failureCode(failure),
-                                "elapsed_ms" to elapsedMillis().toString(),
-                            ),
-                        )
+                        recordHarnessStartFailure(elapsedMillis(), failure)
                         throw failure
                     }
                 }
@@ -1424,6 +1420,7 @@ class MobileRuntimePlugin : Plugin() {
 
     @PluginMethod
     fun openHarness(call: PluginCall) {
+        if (!checkStartOperationIdle(call)) return
         val request = harnessOpenRequests.accept()
         // 获取运行时访问凭据会等待生命周期锁，不能阻塞 Capacitor 的串行桥接线程。
         execute(call) {
@@ -1473,6 +1470,7 @@ class MobileRuntimePlugin : Plugin() {
      */
     @PluginMethod
     fun openHarnessExternal(call: PluginCall) {
+        if (!checkStartOperationIdle(call)) return
         execute(call) {
             // 与外置浏览器同理：用户可能只从设置页进入外置浏览器，resume 回调来不及覆盖
             // 刚刚失效的 Shizuku 连接；打开动作本身再触发一次后台自动连接。
@@ -4816,6 +4814,40 @@ class MobileRuntimePlugin : Plugin() {
             rejectRuntimeClosed(call)
             false
         }
+    }
+
+    private fun checkStartOperationIdle(call: PluginCall, startWatch: Long? = null): Boolean {
+        if (destroying.get()) {
+            rejectRuntimeClosed(call)
+            return false
+        }
+        return try {
+            controller.requireStartOperationIdle()
+            true
+        } catch (failure: RuntimeFailure) {
+            call.reject(failure.message, failure.code)
+            if (startWatch != null) {
+                val elapsed = SystemClock.elapsedRealtime() - startWatch
+                try {
+                    executor.execute { recordHarnessStartFailure(elapsed, failure) }
+                } catch (_: RejectedExecutionException) {
+                    // 插件已关闭。
+                }
+            }
+            false
+        }
+    }
+
+    private fun recordHarnessStartFailure(elapsedMillis: Long, failure: Throwable) {
+        diagnostics()?.record(
+            DiagnosticLevel.ERROR,
+            DiagnosticEvent.HARNESS_START,
+            mapOf(
+                "result" to "failed",
+                "code" to failureCode(failure),
+                "elapsed_ms" to elapsedMillis.toString(),
+            ),
+        )
     }
 
     private fun requestHarnessStartCancellation() {

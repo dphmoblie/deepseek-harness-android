@@ -4,7 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -17,8 +16,8 @@ import java.util.UUID
 
 internal interface SnapshotCipher {
     fun encrypt(source: File, destination: File)
-    fun decrypt(source: File, destination: File, requireEncrypted: Boolean = false)
-    fun plaintextBytes(file: File, requireEncrypted: Boolean = false): Long
+    fun decrypt(source: File, destination: File, requireEncrypted: Boolean)
+    fun plaintextBytes(file: File, requireEncrypted: Boolean): Long
 }
 
 internal object PlaintextSnapshotCipher : SnapshotCipher {
@@ -393,6 +392,7 @@ internal class RuntimeSessionSnapshots(
     private val now: () -> Long = System::currentTimeMillis,
     private val nonce: () -> String = { UUID.randomUUID().toString().replace("-", "").take(8) },
     private val cipher: SnapshotCipher = PlaintextSnapshotCipher,
+    private val publish: (temporary: File, target: File, sessionRoot: File) -> Unit,
 ) {
     private class SnapshotEntry(val relative: String, val source: File, val bytes: Long)
 
@@ -468,7 +468,7 @@ internal class RuntimeSessionSnapshots(
                 "快照内容与元数据不一致（记录 ${meta.fileCount} 个文件 / ${meta.totalBytes} 字节），已拒绝恢复",
             )
         }
-        val targetRoot = if (meta.layoutVersion >= 2) sessionRoot else File(sessionRoot, "sessions")
+        val targetRoot = if (requireEncrypted) sessionRoot else File(sessionRoot, "sessions")
         ensureRestoreDirectory(sessionRoot, targetRoot)
         var restored = 0
         var skipped = 0
@@ -483,8 +483,7 @@ internal class RuntimeSessionSnapshots(
             }
             var temporary: File? = null
             try {
-                // GCM authenticates on stream close. Decode beside the destination first so a
-                // damaged file can never leave a partial target that blocks a later retry.
+                // Decode beside the destination so a damaged file cannot block a later retry.
                 val targetParent = target.parentFile
                     ?: throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法确定恢复目标目录")
                 temporary = Files.createTempFile(targetParent.toPath(), ".dsh-restore-", ".part").toFile()
@@ -492,17 +491,18 @@ internal class RuntimeSessionSnapshots(
                 if (target.name == "settings.yaml" || target.name == ".credentials.yaml") {
                     runCatching { Files.setPosixFilePermissions(temporary.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
                 }
-                try {
-                    Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
-                } catch (_: AtomicMoveNotSupportedException) {
-                    Files.move(temporary.toPath(), target.toPath())
-                }
+                publish(temporary, target, sessionRoot)
+            } catch (_: FileAlreadyExistsException) {
+                skipped += 1
+                continue
             } catch (error: SnapshotKeyUnavailableException) {
                 throw RuntimeFailure(
                     RuntimeSessionSnapshotCodes.FAILED,
                     "无法恢复加密备份：设备密钥已失效或丢失（系统锁屏变更或密钥库重置后，历史加密备份不可恢复）",
                     error,
                 )
+            } catch (error: LegacySnapshotFileTooLargeException) {
+                throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "旧版备份中的文件过大，当前设备无法将其解密", error)
             } catch (error: IOException) {
                 throw RuntimeFailure(
                     RuntimeSessionSnapshotCodes.FAILED,

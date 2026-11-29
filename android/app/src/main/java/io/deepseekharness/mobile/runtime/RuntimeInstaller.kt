@@ -307,7 +307,7 @@ class RuntimeInstaller(
                 if (failure.code == "BUNDLED_RUNTIME_MISSING") {
                     throw RuntimeFailure(
                         "RUNTIME_SOURCE_NEEDED",
-                        "本 APK 未内置运行时：请在设置页填写 manifest 地址与 SHA-256（两者必须成对）后重试安装",
+                        "本 APK 未内置运行时，请在线下载并安装",
                         failure,
                     )
                 }
@@ -372,7 +372,7 @@ class RuntimeInstaller(
                 if (error.code == "BUNDLED_RUNTIME_MISSING") {
                     throw RuntimeFailure(
                         "RUNTIME_SOURCE_NEEDED",
-                        "本 APK 未内置运行时：请在设置页填写 manifest 地址与 SHA-256（两者必须成对）后重试安装",
+                        "本 APK 未内置运行时，请在线下载并安装",
                         error,
                     )
                 }

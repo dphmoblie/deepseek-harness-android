@@ -48,21 +48,29 @@ class RuntimeHttp internal constructor(
         if (source != GitHubReleases.URL && source != HarnessPackageCatalog.URL) {
             throw RuntimeFailure("URL_INVALID", "目录来源不受支持")
         }
-        return withResponse(URI(source)) { response, input ->
-            if (response.code != 200) throw RuntimeFailure("DOWNLOAD_HTTP_ERROR", "版本目录暂不可用")
-            val limit = if (source == HarnessPackageCatalog.URL) 16 * 1024 * 1024 else 4 * 1024 * 1024
-            enforceContentLength(response, limit.toLong())
-            // 按块限制实际读取量，兼容 Android 8；不依赖服务器声明的长度。
-            val output = java.io.ByteArrayOutputStream(32 * 1024)
-            val buffer = ByteArray(32 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                if (output.size() + read > limit) throw RuntimeFailure("DOWNLOAD_TOO_LARGE", "版本目录超过大小限制")
-                output.write(buffer, 0, read)
-            }
-            output.toByteArray()
+        val limit = if (source == HarnessPackageCatalog.URL) 16 * 1024 * 1024 else GITHUB_CATALOG_LIMIT
+        return withResponse(URI(source)) { response, input -> readCatalog(response, input, limit) }
+    }
+
+    internal fun latestStableRelease(): GitHubReleases.Release? =
+        withResponse(URI(GitHubReleases.LATEST_STABLE_URL)) { response, input ->
+            if (response.code == 404) null
+            else GitHubReleases.parseLatestStable(readCatalog(response, input, GITHUB_CATALOG_LIMIT))
         }
+
+    private fun readCatalog(response: Response, input: InputStream, limit: Int): ByteArray {
+        if (response.code != 200) throw RuntimeFailure("DOWNLOAD_HTTP_ERROR", "版本目录暂不可用")
+        enforceContentLength(response, limit.toLong())
+        // 按块限制实际读取量，兼容 Android 8；不依赖服务器声明的长度。
+        val output = java.io.ByteArrayOutputStream(32 * 1024)
+        val buffer = ByteArray(32 * 1024)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            if (output.size() + read > limit) throw RuntimeFailure("DOWNLOAD_TOO_LARGE", "版本目录超过大小限制")
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray()
     }
 
     fun downloadBytes(source: URI, expectedSha256: String, maximumBytes: Int): ByteArray {
@@ -420,6 +428,7 @@ class RuntimeHttp internal constructor(
     }
 
     companion object {
+        private const val GITHUB_CATALOG_LIMIT = 4 * 1024 * 1024
         private const val MAX_REDIRECTS = 4
         private const val CONNECT_TIMEOUT_SECONDS = 20L
         private const val READ_TIMEOUT_SECONDS = 60L

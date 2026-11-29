@@ -180,6 +180,7 @@ internal enum class AppUpdateChannel(val id: String) {
  * 「找到一个确实比本机新的包，并说清它多大、摘要是什么、更新说明写了什么」。
  */
 internal class AppReleaseCatalog(
+    private val latestStableRelease: () -> GitHubReleases.Release? = { RuntimeHttp().latestStableRelease() },
     /** 取发布目录 JSON 的接缝：单测喂固定 JSON，不联网。 */
     private val catalogBytes: () -> ByteArray = { RuntimeHttp().catalogBytes(GitHubReleases.URL) },
 ) {
@@ -228,9 +229,23 @@ internal class AppReleaseCatalog(
         // 读不出已安装版本就无法证明「严格更新」：宁可回「没有更新」，
         // 也不要怂恿用户去装一个可能比本机更旧的包。
         val installedVersion = AppUpdateVersion.parse(installed.versionName) ?: return null
+        val catalog = GitHubReleases.parseCatalog(catalogBytes())
+        val best = bestUpdate(catalog.releases, installedVersion, channel)
+        // 已到列表上限时，正式版可能被较新的测试构建挤出窗口。
+        if (best == null && channel == AppUpdateChannel.STABLE && catalog.mayHaveMore) {
+            return bestUpdate(listOfNotNull(latestStableRelease()), installedVersion, channel)
+        }
+        return best
+    }
+
+    private fun bestUpdate(
+        releases: List<GitHubReleases.Release>,
+        installedVersion: AppUpdateVersion.Version,
+        channel: AppUpdateChannel,
+    ): Release? {
         var best: Release? = null
         var bestVersion: AppUpdateVersion.Version? = null
-        for (release in GitHubReleases.parse(catalogBytes())) {
+        for (release in releases) {
             val version = AppUpdateVersion.parse(release.tag) ?: continue
             if (channel == AppUpdateChannel.STABLE && version.suffix != 0L) continue
             if (!isUpdateOf(installedVersion, version)) continue

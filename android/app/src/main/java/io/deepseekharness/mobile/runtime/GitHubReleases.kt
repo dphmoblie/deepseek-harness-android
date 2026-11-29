@@ -18,6 +18,7 @@ internal object GitHubReleases {
      * 前端不能左右它，实测地址也不进审计或诊断日志。
      */
     const val URL = "https://api.github.com/repos/dphmoblie/deepseek-harness-android/releases?per_page=30"
+    const val LATEST_STABLE_URL = "https://api.github.com/repos/dphmoblie/deepseek-harness-android/releases/latest"
 
     /** 一次目录请求最多解析的发布数：目录只会越来越长，处理量必须有界。 */
     const val MAX_RELEASES = 20
@@ -37,6 +38,8 @@ internal object GitHubReleases {
     /** 一个发布；[notes] 是 release body 原文，截断由调用方按自己的上限处理。 */
     data class Release(val tag: String, val notes: String, val assets: List<Asset>)
 
+    data class Catalog(val releases: List<Release>, val mayHaveMore: Boolean)
+
     private val sha256Pattern = Regex("^[a-f0-9]{64}$")
     private val identifierPattern = Regex("^[A-Za-z0-9._-]{1,$MAX_IDENTIFIER_CHARS}$")
 
@@ -49,7 +52,9 @@ internal object GitHubReleases {
      * 目录本身取不到或不是 JSON 数组时抛 [RuntimeFailure]，**绝不返回空列表**：
      * 空列表会被界面显示成「没有可用版本」，等于把一次失败编造成一个成功的事实。
      */
-    fun parse(bytes: ByteArray): List<Release> {
+    fun parse(bytes: ByteArray): List<Release> = parseCatalog(bytes).releases
+
+    fun parseCatalog(bytes: ByteArray): Catalog {
         val array = try {
             JSONArray(bytes.toString(Charsets.UTF_8))
         } catch (error: JSONException) {
@@ -57,12 +62,24 @@ internal object GitHubReleases {
         }
         val releases = ArrayList<Release>(minOf(array.length(), MAX_RELEASES))
         for (index in 0 until minOf(array.length(), MAX_RELEASES)) {
-            val json = array.optJSONObject(index) ?: continue
-            val tag = json.optString("tag_name", "").trim()
-            if (tag.isEmpty()) continue
-            releases += Release(tag = tag, notes = json.optString("body", ""), assets = assets(json))
+            array.optJSONObject(index)?.let(::parseRelease)?.let(releases::add)
         }
-        return releases
+        return Catalog(releases, mayHaveMore = array.length() >= MAX_RELEASES)
+    }
+
+    fun parseLatestStable(bytes: ByteArray): Release? {
+        val json = try {
+            JSONObject(bytes.toString(Charsets.UTF_8))
+        } catch (error: JSONException) {
+            throw RuntimeFailure("RELEASE_CATALOG_FAILED", "版本目录格式无效", error)
+        }
+        return parseRelease(json)
+    }
+
+    private fun parseRelease(json: JSONObject): Release? {
+        val tag = json.optString("tag_name", "").trim()
+        if (tag.isEmpty()) return null
+        return Release(tag = tag, notes = json.optString("body", ""), assets = assets(json))
     }
 
     /**

@@ -34,6 +34,7 @@ env:
   # CI 据此生成运行时版本与 Release 标签：预发布走 v<版本>-mobile-<run_number>，
   # 正式版（release_type=stable）直接用 v<版本>；发布说明取自 docs/releases/发布说明-<版本>.md（各版本改了什么写在那边，这里不重复）。
   APP_VERSION: '0.4.6'
+  GRADLE_VERSION: '8.11.1'
 
 jobs:
   # 快速静态检查与单测从一开始就与 build-runners / build-rootfs 并行执行，
@@ -260,7 +261,7 @@ jobs:
       - name: Set up Gradle (trusted distribution for wrapper bootstrap)
         uses: gradle/actions/setup-gradle@42ebad84b0585498c0413b0967cf4e80ec0e1d19 # v4.4.1
         with:
-          gradle-version: 8.11.1
+          gradle-version: ${{ env.GRADLE_VERSION }}
 
       - name: Generate Gradle wrapper (supply-chain bootstrap)
         working-directory: .wrapper-bootstrap
@@ -1243,6 +1244,9 @@ jobs:
           rm -rf harness-web/dist
           mv dist-legacy harness-web/dist
 
+      - name: Install runtime workspace dependencies for APK license assets
+        run: pnpm --dir scripts/runtime-profile install --frozen-lockfile --ignore-scripts
+
       - name: Set up JDK (pinned by README)
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.7.1
         with:
@@ -1259,6 +1263,14 @@ jobs:
           set -euo pipefail
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.1.12297006"
+
+      - name: Set up Gradle (trusted distribution for wrapper bootstrap)
+        uses: gradle/actions/setup-gradle@42ebad84b0585498c0413b0967cf4e80ec0e1d19 # v4.4.1
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Bootstrap Android Gradle wrapper
+        run: node scripts/bootstrap-wrapper.mjs
 
       # API 29 镜像自带的 WebView 是 Chromium 74——正是安卓 10 出厂机的内核版本。
       - name: Enable KVM group perms
@@ -1277,10 +1289,10 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: |
-            set -euo pipefail
-            ./gradlew :app:connectedDebugAndroidTest \
-              -Pandroid.testInstrumentationRunnerArguments.class=io.deepseekharness.mobile.LegacyWebViewCompatTest
+          working-directory: android
+          script: >-
+            ./gradlew :app:connectedDebugAndroidTest -PdshWebViewSmoke=true
+            -Pandroid.testInstrumentationRunnerArguments.class=io.deepseekharness.mobile.LegacyWebViewCompatTest
 
       - name: Upload instrumented test reports
         if: failure()
