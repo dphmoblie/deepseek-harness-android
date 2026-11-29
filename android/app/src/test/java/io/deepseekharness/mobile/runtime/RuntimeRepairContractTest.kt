@@ -27,13 +27,15 @@ class RuntimeRepairContractTest {
         assertTrue("找不到 repairRuntime()", start >= 0)
         val end = source.indexOf("\n    /**", start + 1)
         val body = source.substring(start, end)
+        val archiveFailures = source.substringAfter("val REPAIR_ARCHIVE_FAILURES = setOf(", "").substringBefore(")")
+        assertTrue("修复入口必须使用归档错误集", body.contains("failure.code in REPAIR_ARCHIVE_FAILURES"))
         listOf(
             "RUNTIME_LIBRARY_VERSION_MISSING",
             "ARCHIVE_DIGEST_MISMATCH",
             "MANIFEST_INVALID",
             "MANIFEST_DIGEST_MISMATCH",
         ).forEach { code ->
-            assertTrue("$code 必须被识别为修复源不可用", body.contains("\"$code\""))
+            assertTrue("$code 必须被识别为修复源不可用", archiveFailures.contains("\"$code\""))
         }
         assertTrue("修复源不可用必须返回统一错误码", body.contains("RUNTIME_REPAIR_UNAVAILABLE"))
     }

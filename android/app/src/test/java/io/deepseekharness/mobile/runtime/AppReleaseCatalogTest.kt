@@ -399,6 +399,21 @@ class AppReleaseCatalogTest {
         }
     }
 
+    @Test
+    fun updateActionsRequireTheCurrentlyDisplayedVersionAndDigest() {
+        val release = downloadedRelease()
+        assertEquals(release, AppUpdateInstallPolicy.requireCandidate(release, release.version, release.sha256))
+        for ((current, version, digest) in listOf(
+            Triple(release, "0.2.0", release.sha256),
+            Triple(release, release.version, "c".repeat(64)),
+            Triple(null, release.version, release.sha256),
+        )) {
+            assertEquals("APP_UPDATE_CANDIDATE_CHANGED", assertThrows(RuntimeFailure::class.java) {
+                AppUpdateInstallPolicy.requireCandidate(current, version, digest)
+            }.code)
+        }
+    }
+
     private fun downloadedRelease(version: String = "0.2.1") = AppReleaseCatalog.Release(
         version, apkUrl("v$version"), 1L,
         MailboxDigest.hex(MessageDigest.getInstance("SHA-256").digest(byteArrayOf(1))), "",

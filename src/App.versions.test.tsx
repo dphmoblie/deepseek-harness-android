@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { arriveAtSettingsHome } from './__tests__/appTestHarness'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { beforeEachAppTest, bridge, readyState, runningState } from './__tests__/appTestHarness'
+import { beforeEachAppTest, bridge, openSettingsPage, readyState, runningState } from './__tests__/appTestHarness'
 import type { RuntimeSessionSnapshotState } from './platform/types'
 
 vi.mock('./platform/native', () => ({ runtimeBridge: bridge }))
@@ -64,25 +64,25 @@ describe('版本管理：安装前的自动备份结论', () => {
   it('备份成功时报出快照标识', async () => {
     await confirmInstall({ status: 'created', snapshotId })
 
-    expect(await screen.findByText(`安装前已自动备份数据（${snapshotId}）`)).toBeVisible()
+    expect(await screen.findByText(`运行环境已更新 · 安装前已自动备份数据（${snapshotId}）`)).toBeVisible()
   })
 
   it('淘汰了旧备份要说清淘汰了几份', async () => {
     await confirmInstall({ status: 'created', snapshotId, evictedIds: ['snap-a', 'snap-b'] })
 
-    expect(await screen.findByText(`安装前已自动备份数据（${snapshotId}）；为满足保留限制，已删除 2 份最旧的备份。`)).toBeVisible()
+    expect(await screen.findByText(`运行环境已更新 · 安装前已自动备份数据（${snapshotId}）；为满足保留限制，已删除 2 份最旧的备份。`)).toBeVisible()
   })
 
   it('没有会话可备份时用原生给的原因，不报成失败', async () => {
     await confirmInstall({ status: 'skipped', code: 'RUNTIME_SNAPSHOT_EMPTY', message: '当前没有可备份的会话数据，未生成快照' })
 
-    expect(await screen.findByText('当前没有可备份的会话数据，未生成快照')).toBeVisible()
+    expect(await screen.findByText('运行环境已更新 · 当前没有可备份的会话数据，未生成快照')).toBeVisible()
   })
 
   it('备份真的失败要单独报错，但安装本身仍算成功', async () => {
     await confirmInstall({ status: 'failed', code: 'RUNTIME_SNAPSHOT_FAILED', message: '磁盘空间不足' })
 
-    expect(await screen.findByText('自动数据备份失败：磁盘空间不足')).toBeVisible()
+    expect(await screen.findByText('运行环境已更新 · 自动数据备份失败：磁盘空间不足')).toBeVisible()
     expect(bridge.install).toHaveBeenCalledTimes(1)
   })
 
@@ -95,6 +95,17 @@ describe('版本管理：安装前的自动备份结论', () => {
 
     await waitFor(() => expect(bridge.install).toHaveBeenCalled())
     expect(screen.queryByText(/自动备份数据/)).toBeNull()
+  })
+
+  it('在一条通知中显示修复成功及自动备份失败', async () => {
+    bridge.repairRuntime.mockResolvedValue({ autoSnapshot: { status: 'failed', message: '磁盘空间不足' } })
+    render(<App />)
+    await arriveAtSettingsHome()
+    fireEvent.click(screen.getByRole('button', { name: /Ubuntu 运行时/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '保留数据修复' }))
+    fireEvent.click(screen.getByRole('button', { name: '开始修复' }))
+
+    expect(await screen.findByText('运行环境修复完成 · 修复前自动备份失败：磁盘空间不足')).toBeVisible()
   })
 })
 
@@ -230,12 +241,34 @@ describe('版本管理：应用自身更新', () => {
     fireEvent.click(screen.getByRole('button', { name: '下载更新' }))
 
     expect(await screen.findByText('更新包已下载并通过校验')).toBeVisible()
-    expect(bridge.downloadAppUpdate).toHaveBeenCalledTimes(1)
+    expect(bridge.downloadAppUpdate.mock.calls).toEqual([[{ version: '0.2.1-mobile-400', sha256: 'b'.repeat(64) }]])
 
     fireEvent.click(screen.getByRole('button', { name: '安装更新' }))
 
     expect(await screen.findByText('已交给系统安装器')).toBeVisible()
-    expect(bridge.installAppUpdate).toHaveBeenCalledTimes(1)
+    expect(bridge.installAppUpdate.mock.calls).toEqual([[{ version: '0.2.1-mobile-400', sha256: 'b'.repeat(64) }]])
+  })
+
+  it('远端候选变化后刷新页面，等待用户确认新版后再执行', async () => {
+    const current = { installedVersion: '0.2.0', installedVersionCode: 22, channel: 'stable' as const, installAllowed: true }
+    bridge.getState.mockResolvedValue({ ...readyState })
+    bridge.getAppUpdateState.mockResolvedValue({
+      ...current, available: { version: '0.2.1', bytes: 4096, sha256: 'a'.repeat(64), notes: '' },
+    })
+    await openVersionsPage()
+    await screen.findByText(/^0\.2\.1 · /u)
+    bridge.getAppUpdateState.mockResolvedValue({
+      ...current, available: { version: '0.2.2', bytes: 8192, sha256: 'b'.repeat(64), notes: '' },
+    })
+    bridge.downloadAppUpdate.mockRejectedValueOnce(Object.assign(
+      new Error('可用更新已变化，请核对最新版本后重试。'), { code: 'APP_UPDATE_CANDIDATE_CHANGED' },
+    ))
+
+    fireEvent.click(screen.getByRole('button', { name: '下载更新' }))
+
+    expect(await screen.findByText(/^0\.2\.2 · /u)).toBeVisible()
+    expect(bridge.downloadAppUpdate.mock.calls).toEqual([[{ version: '0.2.1', sha256: 'a'.repeat(64) }]])
+    expect(screen.queryByText('更新包已下载并通过校验')).toBeNull()
   })
 
   it('下载失败时报出失败原因，不假装已经可以安装', async () => {
@@ -604,5 +637,31 @@ describe('版本管理：Harness 版本安装期间不能排队启动', () => {
     expect(await screen.findByRole('button', { name: '打开设备 Shell' })).toBeDisabled()
 
     await act(async () => { finishInstall({ active: 'bundled', bundledVersion: '0.2.0-rc.2', installed: [] }); await Promise.resolve() })
+  })
+
+  it('Harness 安装完成后才提交安装期间产生的设置草稿', async () => {
+    const local = { active: 'bundled', bundledVersion: '0.2.0-rc.2', installed: [] }
+    bridge.listHarnessReleases.mockResolvedValue({ entries: [{ version: '0.2.1-rc.2', tags: ['latest'] }] })
+    let finishInstall!: (value: typeof local) => void
+    bridge.manageHarnessVersions.mockImplementation((operation: string) => operation === 'list'
+      ? Promise.resolve(local)
+      : new Promise<typeof local>(resolve => { finishInstall = resolve }))
+    await openVersionsPage()
+    await waitFor(() => expect(screen.getByRole('button', { name: '安装 Harness' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: '安装 Harness' }))
+    await arriveAtSettingsHome()
+    await openSettingsPage('模型与密钥')
+
+    fireEvent.change(screen.getByLabelText(/DeepSeek API Key/), { target: { value: 'new-model-key' } })
+    expect(screen.getByRole('button', { name: '保存密钥' })).toBeDisabled()
+    const nav = document.querySelector('.bottom-navigation') as HTMLElement
+    fireEvent.click(within(nav).getByRole('button', { name: '首页' }))
+    expect(bridge.saveSettings).not.toHaveBeenCalled()
+
+    await act(async () => { finishInstall(local); await Promise.resolve() })
+    await waitFor(() => expect(bridge.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+      providerApiKeys: { deepseek: 'new-model-key' },
+    })))
+    expect(bridge.saveSettings).toHaveBeenCalledTimes(1)
   })
 })

@@ -22,9 +22,11 @@ import type {
   MailboxRoot,
   NotificationPermissionResult,
   RuntimeBridge,
+  AppUpdateCandidate,
   AppUpdateProgress,
   RuntimeProgress,
   RuntimeSettings,
+  RuntimeSettingsSaveResult,
   RuntimeSettingsUpdate,
   RuntimeSource,
   RuntimeState,
@@ -161,7 +163,7 @@ interface NativeRuntimePlugin {
   harnessThemeState(): Promise<unknown>
   getState(): Promise<RuntimeState>
   getSettings(): Promise<RuntimeSettings>
-  saveSettings(settings: RuntimeSettingsUpdate): Promise<RuntimeSettings>
+  saveSettings(settings: RuntimeSettingsUpdate): Promise<RuntimeSettingsSaveResult>
   install(source?: RuntimeSource): Promise<unknown>
   repairRuntime(): Promise<unknown>
   /** 会话工作区的会话元数据；返回值在 TS 侧走校验（`unknown` → validate）。 */
@@ -307,8 +309,8 @@ interface NativeRuntimePlugin {
   getAppUpdateLocalState(): Promise<unknown>
   getAppUpdateState(options?: { forceRefresh: boolean }): Promise<unknown>
   setAppUpdateChannel(options: { channel: string }): Promise<unknown>
-  downloadAppUpdate(): Promise<void>
-  installAppUpdate(): Promise<void>
+  downloadAppUpdate(options: AppUpdateCandidate): Promise<void>
+  installAppUpdate(options: AppUpdateCandidate): Promise<void>
   openAppUpdateInstallSettings(): Promise<void>
   getAppUpdateInstallPermission(): Promise<unknown>
   getDiagnosticLogState(): Promise<DiagnosticLogState>
@@ -388,7 +390,12 @@ function createNativeBridge(): RuntimeBridge {
     harnessThemeState: async () => validateBackgroundState(await NativeRuntime.harnessThemeState()),
     getState: () => NativeRuntime.getState().then(validateRuntimeState),
     getSettings: () => NativeRuntime.getSettings().then(validateStoredSettings),
-    saveSettings: settings => NativeRuntime.saveSettings(validateSettingsUpdate(settings)).then(validateSettings),
+    saveSettings: settings => NativeRuntime.saveSettings(validateSettingsUpdate(settings)).then(result => ({
+      ...validateSettings(result),
+      ...(result.restartErrorCode === undefined ? {} : {
+        restartErrorCode: /^[A-Z][A-Z0-9_]{0,63}$/.test(result.restartErrorCode) ? result.restartErrorCode : 'INTERNAL_ERROR',
+      }),
+    })),
     install: source => NativeRuntime
       .install(source === undefined ? undefined : validateRuntimeSource(source))
       .then(validateRuntimeInstallResult),
@@ -768,8 +775,8 @@ function createNativeBridge(): RuntimeBridge {
       return NativeRuntime.setAppUpdateChannel({ channel }).then(validateAppUpdateState)
     },
     // 下载与安装都不接收 URL：地址由原生侧自己决定，前端不能让它去取任意地址。
-    downloadAppUpdate: () => NativeRuntime.downloadAppUpdate(),
-    installAppUpdate: () => NativeRuntime.installAppUpdate(),
+    downloadAppUpdate: ({ version, sha256 }) => NativeRuntime.downloadAppUpdate({ version, sha256 }),
+    installAppUpdate: ({ version, sha256 }) => NativeRuntime.installAppUpdate({ version, sha256 }),
     openAppUpdateInstallSettings: () => NativeRuntime.openAppUpdateInstallSettings(),
     getAppUpdateInstallPermission: () => NativeRuntime.getAppUpdateInstallPermission().then(validateAppUpdateInstallPermission),
     readDiagnosticLog: options => NativeRuntime.readDiagnosticLog({ maxBytes: options?.maxBytes }).then(validateDiagnosticLogText),

@@ -842,9 +842,10 @@ describe('投递区结果校验', () => {
       tarBytes: 10240,
       tarSha256: 'b'.repeat(64),
       manifestName: 'dsh-workspace.manifest.json',
+      exportDirectoryName: 'dsh-workspace-12345678-1234-1234-1234-123456789abc',
       skippedLinks: 1,
       skippedSpecial: 0,
-    }).skippedLinks).toBe(1)
+    })).toMatchObject({ skippedLinks: 1, exportDirectoryName: 'dsh-workspace-12345678-1234-1234-1234-123456789abc' })
   })
 
   it('拒绝负数计数、非法摘要与绝对路径文件名', () => {
@@ -860,6 +861,10 @@ describe('投递区结果校验', () => {
       entryCount: 1, bytes: 1, tarName: '/etc/passwd', tarBytes: 1, tarSha256: 'b'.repeat(64),
       manifestName: 'a.json', skippedLinks: 0, skippedSpecial: 0,
     })).toThrow()
+    expect(() => validateMailboxExportResult({
+      entryCount: 1, bytes: 1, tarName: 'a.tar', tarBytes: 1, tarSha256: 'b'.repeat(64),
+      manifestName: 'a.json', skippedLinks: 0, skippedSpecial: 0, exportDirectoryName: 'parent/child',
+    })).toThrow('投递区导出目录名称格式无效')
   })
 
   it('校验目录快照、相对路径和条目类型', () => {

@@ -8,6 +8,19 @@ import org.junit.Test
 /** 无设备时固定恢复入口的接线；profile 未修复前不能丢掉重试依据。 */
 class HarnessSwitchRecoveryContractTest {
     @Test
+    fun chromiumBelowTheIndependentFrontendBaselineCanStillSwitchToBundled() {
+        assertFalse(HarnessVersions.supportsIndependentFrontend("74.0.3729.185"))
+        assertFalse(HarnessVersions.supportsIndependentFrontend("93.0.4577.82"))
+        assertTrue(HarnessVersions.supportsIndependentFrontend("94.0.4606.85"))
+        val manage = body("fun manageHarnessVersions(")
+        val gate = manage.indexOf("target != HarnessVersions.BUNDLED && !harnessVersions.supportsIndependentFrontend()")
+        assertTrue(gate in 0 until manage.indexOf("supervisor.stop()"))
+        val start = body("fun startHarness(")
+        assertTrue(start.indexOf("harnessVersions.supportsIndependentFrontend()") in
+            0 until start.indexOf("HarnessVersions.fallBackToBundled(store)"))
+    }
+
+    @Test
     fun recoveryCommitsOnlyAfterProfileIsRebuilt() {
         val body = body("private fun recoverPendingHarnessSwitch(")
         val rollback = body.indexOf("rollbackSwitch()")

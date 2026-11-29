@@ -105,6 +105,9 @@ class MobileRuntimeController(
             else -> throw RuntimeFailure("HARNESS_VERSION_INVALID", "Harness 版本操作无效")
         }
         val target = if (operation == "select" && version == HarnessVersions.BUNDLED) version else HarnessPackageCatalog.requireVersion(version)
+        if (operation == "select" && target != HarnessVersions.BUNDLED && !harnessVersions.supportsIndependentFrontend()) {
+            throw RuntimeFailure("HARNESS_WEBVIEW_INCOMPATIBLE", "当前系统 WebView 版本过旧，请使用内置 Harness 或更新系统 WebView。")
+        }
         if (terminals.hasRuntimeSessions()) throw RuntimeFailure("RUNTIME_BUSY", "请先关闭 Ubuntu 终端再管理 Harness 版本")
         if (operation != "select" && supervisor.isRunning()) throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness，再安装或删除版本")
         if (operation == "select") {
@@ -254,6 +257,7 @@ class MobileRuntimeController(
         if (supervisor.isRunning() || terminals.hasRuntimeSessions()) {
             throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness 和 Ubuntu 终端")
         }
+        recoverPendingRuntimePromotion()
         val installed = store.installedManifest()
             ?: throw RuntimeFailure("RUNTIME_NOT_INSTALLED", "尚未安装运行环境")
         supervisor.preparePluginManagement()
@@ -273,15 +277,17 @@ class MobileRuntimeController(
         }
         val autoSnapshot = snapshots.createBeforeUpdate()
         try {
-            installer.install(RuntimeSource(null, null, libraryId = installed.rootfs.sha256), forceReinstall = true)
+            val digest = installed.rootfs.sha256
+            try {
+                installer.install(RuntimeSource(null, null, libraryId = digest), forceReinstall = true)
+            } catch (failure: RuntimeFailure) {
+                if (failure.code !in REPAIR_ARCHIVE_FAILURES || store.bundledManifestOrNull()?.rootfs?.sha256 != digest) {
+                    throw failure
+                }
+                installer.install(RuntimeSource(null, null), forceReinstall = true, expectedRuntimeDigest = digest)
+            }
         } catch (failure: RuntimeFailure) {
-            if (failure.code in setOf(
-                    "RUNTIME_VERSION_MISSING",
-                    "RUNTIME_LIBRARY_VERSION_MISSING",
-                    "ARCHIVE_DIGEST_MISMATCH",
-                    "MANIFEST_INVALID",
-                    "MANIFEST_DIGEST_MISMATCH",
-                )) {
+            if (failure.code in REPAIR_ARCHIVE_FAILURES) {
                 // 安装器已经把原始码写进了状态；这里同步改成修复入口可识别的受控码，
                 // 否则界面会继续显示可点击的修复按钮，用户只能反复触发同一失败。
                 status.update(RuntimePhase.ERROR, nextHarnessUrl = null, nextErrorCode = "RUNTIME_REPAIR_UNAVAILABLE")
@@ -410,12 +416,13 @@ class MobileRuntimeController(
         val coldStart = !supervisor.isRunning()
         if (coldStart) {
             supervisor.preparePluginManagement()
+            recoverPendingRuntimePromotion()
             // 选择文件损坏或包已失效时退回内置：一个坏包不能挡住 Harness 启动，
             // 也不能让设置页失去「切回内置」的入口。
             recoverPendingHarnessSwitch("start")
             val selectedHarness = HarnessVersions.selectedOrBundled(store)
             val usable = selectedHarness == HarnessVersions.BUNDLED ||
-                runCatching { harnessVersions.verify(selectedHarness) }.isSuccess
+                (harnessVersions.supportsIndependentFrontend() && runCatching { harnessVersions.verify(selectedHarness) }.isSuccess)
             if (!usable) {
                 HarnessVersions.fallBackToBundled(store)
                 recoverPendingHarnessSwitch("start")
@@ -686,6 +693,13 @@ class MobileRuntimeController(
         operation()
     }
 
+    fun <T> withMailboxTransfer(operation: () -> T): T = withLongOperationLock {
+        ensureOpen()
+        operation()
+    }
+
+    data class SettingsSaveResult(val settings: RuntimeSettings, val restartFailure: Exception?)
+
     fun saveSettings(
         settings: RuntimeSettings,
         providerApiKeyUpdates: Map<ModelProvider, String>,
@@ -697,7 +711,7 @@ class MobileRuntimeController(
         defaultModels: Map<ModelProvider, String>? = null,
         prewarmHarnessUpdate: Boolean? = settings.prewarmHarness,
         pageNetworkAccessUpdate: PageNetworkAccess? = settings.pageNetworkAccess,
-    ): RuntimeSettings = lifecycleLock.withLock {
+    ): SettingsSaveResult = lifecycleLock.withLock {
         ensureOpen()
         val modelConfigurationChanged = providerApiKeyUpdates.isNotEmpty() || clearedProviderApiKeys.isNotEmpty() ||
             customProviderApiKeyUpdates.isNotEmpty() || clearedCustomProviderApiKeys.isNotEmpty() ||
@@ -717,8 +731,13 @@ class MobileRuntimeController(
             prewarmHarnessUpdate = prewarmHarnessUpdate,
             pageNetworkAccessUpdate = pageNetworkAccessUpdate,
         )
-        if (restartHarness) supervisor.startHarness()
-        saved
+        val restartFailure = try {
+            if (restartHarness) supervisor.startHarness()
+            null
+        } catch (error: Exception) {
+            error
+        }
+        SettingsSaveResult(saved, restartFailure)
     }
 
     fun stopRuntime(): RuntimeStateSnapshot {
@@ -777,6 +796,7 @@ class MobileRuntimeController(
         ensureOpen()
         if (kind == "ubuntu" && !supervisor.isRunning() && !terminals.hasRuntimeSessions()) {
             supervisor.preparePluginManagement()
+            recoverPendingRuntimePromotion()
             recoverPendingHarnessSwitch("terminal")
             RuntimeSharedInbox.withLock {
                 val sharedInbox = RuntimeSharedInbox(store)
@@ -887,6 +907,36 @@ class MobileRuntimeController(
     }
 
     fun state(): RuntimeStateSnapshot = status.snapshot()
+
+    internal fun hasPendingRuntimePromotion(): Boolean = installer.hasInterruptedPromotion()
+
+    internal fun stateAfterPendingRecovery(): RuntimeStateSnapshot {
+        if (installer.hasInterruptedPromotion() && !operations.isActive()) {
+            // A normal state read avoids the lifecycle lock and all update recovery I/O.
+            try {
+                withStartOperationLock {
+                    if (!supervisor.isRunning() && !terminals.hasRuntimeSessions()) {
+                        supervisor.preparePluginManagement()
+                        recoverPendingRuntimePromotion()
+                    }
+                }
+            } catch (failure: RuntimeFailure) {
+                if (failure.code != RuntimeOperationGate.BUSY_CODE && failure.code != "RUNTIME_RECOVERY_FAILED") throw failure
+            }
+        }
+        return state()
+    }
+
+    private fun recoverPendingRuntimePromotion() {
+        if (!installer.hasInterruptedPromotion()) return
+        try {
+            if (installer.recoverPendingPromotion()) status.refreshIdle()
+        } catch (error: Exception) {
+            val failure = RuntimeFailure("RUNTIME_RECOVERY_FAILED", "无法恢复中断的运行时更新", error)
+            status.update(RuntimePhase.ERROR, nextHarnessUrl = null, nextErrorCode = failure.code)
+            throw failure
+        }
+    }
     fun shizukuState(): ShizukuState {
         // 可选的 Shizuku 状态查询不能占住 Harness 启动/停止的生命周期锁。
         ensureOpen()
@@ -965,5 +1015,12 @@ class MobileRuntimeController(
 
     private fun ensureOpen() {
         if (closed.get()) throw RuntimeFailure("RUNTIME_CLOSED", "本机运行时正在关闭")
+    }
+
+    private companion object {
+        val REPAIR_ARCHIVE_FAILURES = setOf(
+            "RUNTIME_VERSION_MISSING", "RUNTIME_LIBRARY_VERSION_MISSING", "ARCHIVE_DIGEST_MISMATCH",
+            "MANIFEST_INVALID", "MANIFEST_DIGEST_MISMATCH",
+        )
     }
 }

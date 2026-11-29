@@ -47,6 +47,28 @@ internal object RuntimeSharedFilePublisher {
         if (outcome != RuntimeSharedInbox.Delivery.DELIVERED) throw IOException("Cannot publish restored file: $outcome")
     }
 
+    fun exchangeMailbox(source: Path, destination: Path) {
+        val anchor = source.toAbsolutePath().normalize().parent
+        val workspace = destination.toAbsolutePath().normalize().parent
+        if (!available || workspace == anchor || !workspace.startsWith(anchor) ||
+            !exchangeMailboxNative(
+                anchor.toString().toByteArray(),
+                source.fileName.toString().toByteArray(),
+                anchor.relativize(workspace).joinToString("/").toByteArray(),
+                destination.fileName.toString().toByteArray(),
+            )
+        ) {
+            throw RuntimeFailure(MailboxCodes.FILESYSTEM_ERROR, "无法原子替换投递区导入目录")
+        }
+    }
+
+    private external fun exchangeMailboxNative(
+        anchor: ByteArray,
+        stagingName: ByteArray,
+        workspace: ByteArray,
+        destinationName: ByteArray,
+    ): Boolean
+
     private external fun publishNative(
         sourceDirectory: ByteArray?,
         sourceName: ByteArray,

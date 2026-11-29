@@ -12,6 +12,7 @@ import { t } from '../i18n'
 import { errorMessage, type NoticeTone } from '../ui/messages'
 import { createSettingsReturnWait } from '../ui/settingsReturn'
 import type {
+  AppUpdateCandidate,
   AppUpdateChannel,
   AppUpdateProgress,
   AppUpdateState,
@@ -24,8 +25,8 @@ interface AppUpdateSectionProps {
   loadLocalUpdate?: () => Promise<AppUpdateState>
   /** 切换更新频道；原生先落盘再尝试联网刷新，联网失败时回传已保存频道的本地态。 */
   setUpdateChannel: (channel: AppUpdateChannel) => Promise<AppUpdateState>
-  downloadUpdate: () => Promise<void>
-  installUpdate: () => Promise<void>
+  downloadUpdate: (candidate: AppUpdateCandidate) => Promise<void>
+  installUpdate: (candidate: AppUpdateCandidate) => Promise<void>
   /** 订阅应用更新包的下载进度；原生侧只在真的下载时推送（见 [AppUpdateProgress]）。 */
   subscribeProgress: (listener: (event: AppUpdateProgress) => void) => Promise<ListenerHandle>
   /** 去系统设置里为本应用打开「安装未知应用」；返回后重新读一次状态。 */
@@ -142,17 +143,23 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
     }
   }
 
-  const runStep = (step: 'download' | 'install', action: () => Promise<void>, success: string): void => {
+  const runStep = (step: 'download' | 'install', action: (candidate: AppUpdateCandidate) => Promise<void>, success: string): void => {
     if (busy !== null || switchingChannel || loading || state?.available === undefined) return
+    const { version, sha256 } = state.available
     setBusy(step)
     // 进度只描述「这一次下载」：开始前清掉上一轮读数，结束后无论成败都不再显示进度条。
     if (step === 'download') setProgress(null)
     void (async () => {
       try {
-        await action()
+        await action({ version, sha256 })
         notify(success, 'success')
       } catch (error) {
         notify(errorMessage(error), 'error')
+        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'APP_UPDATE_CANDIDATE_CHANGED') {
+          // 原生候选已改变，旧说明不能再触发更新动作。
+          setState(current => current === null ? null : { ...current, available: undefined, checkedAt: undefined, cached: undefined })
+          load()
+        }
       } finally {
         setBusy(null)
         if (step === 'download') setProgress(null)

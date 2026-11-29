@@ -453,4 +453,23 @@ object RuntimePreservePolicy {
         restoreBackedUpManifest = progress.manifestBackedUp,
         restorePreservedItems = preservedItemCount > 0,
     )
+
+    internal enum class PairRecovery { KEEP, RESTORE_ROOT, RESTORE_PAIR, RESTORE_MANIFEST, FINISH_PROMOTION, CLEAN_INCOMPLETE }
+
+    internal fun interruptedPairRecovery(
+        currentRoot: Boolean,
+        currentManifest: Boolean,
+        backupRoot: Boolean,
+        backupManifest: Boolean,
+        journaled: Boolean,
+        promotionManifest: Boolean,
+    ): PairRecovery = when {
+        currentRoot && currentManifest -> PairRecovery.KEEP
+        !currentRoot && currentManifest && backupRoot && !backupManifest -> PairRecovery.RESTORE_ROOT
+        !currentManifest && backupRoot && backupManifest -> PairRecovery.RESTORE_PAIR
+        currentRoot && !currentManifest && !backupRoot && backupManifest -> PairRecovery.RESTORE_MANIFEST
+        currentRoot && !currentManifest && !backupRoot && !backupManifest && promotionManifest -> PairRecovery.FINISH_PROMOTION
+        journaled -> PairRecovery.KEEP
+        else -> PairRecovery.CLEAN_INCOMPLETE
+    }
 }

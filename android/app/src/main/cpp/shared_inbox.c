@@ -110,3 +110,49 @@ Java_io_deepseekharness_mobile_runtime_RuntimeSharedFilePublisher_publishNative(
     close(target);
     return result;
 }
+
+JNIEXPORT jboolean JNICALL
+Java_io_deepseekharness_mobile_runtime_RuntimeSharedFilePublisher_exchangeMailboxNative(
+        JNIEnv *env,
+        jobject instance,
+        jbyteArray anchor_bytes,
+        jbyteArray staging_name_bytes,
+        jbyteArray workspace_bytes,
+        jbyteArray destination_name_bytes) {
+    (void) instance;
+    char anchor[PATH_MAX];
+    char workspace[PATH_MAX];
+    char staging_name[NAME_MAX + 1];
+    char destination_name[NAME_MAX + 1];
+    if (!read_string(env, anchor_bytes, anchor, sizeof(anchor)) ||
+        !read_string(env, workspace_bytes, workspace, sizeof(workspace)) ||
+        !read_string(env, staging_name_bytes, staging_name, sizeof(staging_name)) ||
+        !read_string(env, destination_name_bytes, destination_name, sizeof(destination_name)) ||
+        !is_component(staging_name) || !is_component(destination_name)) {
+        return JNI_FALSE;
+    }
+
+    const int staging = open(anchor, directory_flags);
+    if (staging < 0) return JNI_FALSE;
+    const int target = open_target_directory(anchor, workspace);
+    jboolean result = JNI_FALSE;
+    if (target >= 0) {
+        struct stat old_info;
+        struct stat new_info;
+        if (fstatat(staging, staging_name, &new_info, AT_SYMLINK_NOFOLLOW) == 0 &&
+            S_ISDIR(new_info.st_mode)) {
+            if (fstatat(target, destination_name, &old_info, AT_SYMLINK_NOFOLLOW) == 0) {
+                if (S_ISDIR(old_info.st_mode) &&
+                    syscall(SYS_renameat2, staging, staging_name, target, destination_name, RENAME_EXCHANGE) == 0) {
+                    result = JNI_TRUE;
+                }
+            } else if (errno == ENOENT &&
+                       syscall(SYS_renameat2, staging, staging_name, target, destination_name, RENAME_NOREPLACE) == 0) {
+                result = JNI_TRUE;
+            }
+        }
+        close(target);
+    }
+    close(staging);
+    return result;
+}

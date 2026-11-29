@@ -143,6 +143,7 @@ import rikka.shizuku.Shizuku
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -360,7 +361,8 @@ private var uncleanExitRecorded = false
     ],
 )
 class MobileRuntimePlugin : Plugin() {
-    private lateinit var controller: MobileRuntimeController
+    @Volatile private lateinit var controller: MobileRuntimeController
+    private val runtimeLoaded = CountDownLatch(1)
     private lateinit var auditLog: PrivateAuditLog
     private val executor: ExecutorService = Executors.newFixedThreadPool(4)
     private val destroying = AtomicBoolean(false)
@@ -752,17 +754,26 @@ class MobileRuntimePlugin : Plugin() {
     override fun load() {
         auditLog = PrivateAuditLog(context)
         recordAudit(AuditEvent.PLUGIN_LOAD, AuditResult.STARTED)
+        attachRuntime()
+    }
+
+    private fun attachRuntime() {
+        if (destroying.get()) return
         try {
             // 运行时由 RuntimeHost 跨插件实例持有：前台服务保留的会话在这里被复用，
             // 不会因为 WebView 重建而重新安装或重新生成认证凭据。
             controller = RuntimeHost.acquire(context, eventSink)
             applyKeepScreenAwake(controller.store.keepScreenAwake())
         } catch (error: Throwable) {
-            // 插件注册失败会让整个管理界面失去原生桥：这里必须释放已经登记的订阅，
-            // 否则 RuntimeHost 永远判不出「没有订阅者」，运行时就再也释放不掉。
+            if (error is RuntimeFailure && error.code == "RUNTIME_CLOSING") {
+                // 保住 Capacitor 的插件注册。旧运行时收尾后在主线程完成交接。
+                RuntimeHost.afterTeardown { Handler(Looper.getMainLooper()).post { attachRuntime() } }
+                return
+            }
             RuntimeHost.detachPluginSink(eventSink)
             recordAudit(AuditEvent.PLUGIN_LOAD, AuditResult.FAILED)
-            throw error
+            runtimeLoaded.countDown()
+            return
         }
         // 设备桥只服务设备 Shell，属于可选能力。保活生效时 Harness 进程仍在运行，
         // 桥本应由 RuntimeHost 复用；即便这里真的失败，也绝不能让插件注册失败——
@@ -793,6 +804,7 @@ class MobileRuntimePlugin : Plugin() {
             android.util.Log.w("dsh-runtime", "overlay ball restore failed")
         }
         recordAudit(AuditEvent.PLUGIN_LOAD, AuditResult.SUCCEEDED)
+        runtimeLoaded.countDown()
         recordUncleanExitIfNeeded()
         diagnostics()?.record(
             DiagnosticLevel.INFO,
@@ -838,6 +850,7 @@ class MobileRuntimePlugin : Plugin() {
      */
     override fun handleOnDestroy() {
         if (!destroying.compareAndSet(false, true)) return
+        runtimeLoaded.countDown()
         harnessOpenRequests.invalidate()
         harnessStartGeneration.incrementAndGet()
         recordAudit(AuditEvent.PLUGIN_DESTROY, AuditResult.STARTED)
@@ -937,7 +950,11 @@ class MobileRuntimePlugin : Plugin() {
 
     @PluginMethod
     fun getState(call: PluginCall) {
-        resolveWhileActive(call) { controller.state().toJs() }
+        if (::controller.isInitialized && !controller.hasPendingRuntimePromotion()) {
+            resolveWhileActive(call) { controller.state().toJs() }
+        } else {
+            execute(call) { controller.stateAfterPendingRecovery().toJs() }
+        }
     }
 
     /**
@@ -1133,7 +1150,7 @@ class MobileRuntimePlugin : Plugin() {
     fun downloadAppUpdate(call: PluginCall) {
         execute(call) {
             audited(AuditEvent.APP_UPDATE, appUpdateOperationLock) {
-                val release = requireAppUpdate()
+                val release = requireAppUpdate(call)
                 val target = AppUpdateStorage.partialFile(context.cacheDir, release.version)
                 val throttle = AppUpdateProgressThrottle(release.bytes)
                 try {
@@ -1171,7 +1188,7 @@ class MobileRuntimePlugin : Plugin() {
     fun installAppUpdate(call: PluginCall) {
         execute(call) {
             audited(AuditEvent.APP_UPDATE, appUpdateOperationLock) {
-                val release = requireAppUpdate()
+                val release = requireAppUpdate(call)
                 val apk = AppUpdateInstallPolicy.requireInstallable(
                     AppReleaseCatalog.installAllowed(context),
                     AppUpdateStorage.downloaded(context.cacheDir, release.version),
@@ -1243,11 +1260,13 @@ class MobileRuntimePlugin : Plugin() {
     }
 
     /** 与展示复用同一受校验缓存；桥层不暴露 URL，没有更新时明确失败。 */
-    private fun requireAppUpdate(): AppReleaseCatalog.Release =
-        AppUpdateCache.from(context).availableRelease(
+    private fun requireAppUpdate(call: PluginCall): AppReleaseCatalog.Release {
+        val release = AppUpdateCache.from(context).availableRelease(
             AppReleaseCatalog.installed(context),
             AppUpdateChannel.load(context),
-        ) ?: throw RuntimeFailure("APP_UPDATE_UNAVAILABLE", "当前没有可用的应用更新")
+        )
+        return AppUpdateInstallPolicy.requireCandidate(release, call.data.opt("version"), call.data.opt("sha256"))
+    }
 
     /**
      * 下载层用的是运行时归档的失败码与文案，这里翻译成应用更新的说法。
@@ -1309,7 +1328,7 @@ class MobileRuntimePlugin : Plugin() {
                 // 同上：省略时保留原生侧已有档位。
                 pageNetworkAccessUpdate ?: PageNetworkAccess.APP,
             )
-            val saved = controller.saveSettings(
+            val result = controller.saveSettings(
                 settings,
                 providerApiKeyUpdates,
                 clearedProviderApiKeys,
@@ -1321,11 +1340,14 @@ class MobileRuntimePlugin : Plugin() {
                 prewarmHarnessUpdate = prewarmHarnessUpdate,
                 pageNetworkAccessUpdate = pageNetworkAccessUpdate,
             )
+            val saved = result.settings
             applyKeepScreenAwake(saved.keepScreenAwake)
             syncKeepAliveService(saved.keepRuntimeInBackground)
             // 菜单可能与本次保存并发关闭悬浮球；服务启停以同步瞬间的单字段真值为准。
             syncOverlayBallService(controller.store.overlayBallEnabled())
-            saved.toJs()
+            saved.toJs().apply {
+                result.restartFailure?.let { put("restartErrorCode", failureCode(it)) }
+            }
         }
     }
 
@@ -4161,15 +4183,17 @@ class MobileRuntimePlugin : Plugin() {
             // 先拿到结果对象再转成 JS 载荷：搬运工作区（大工作区要几十秒）属于用户主动发起、
             // 且很可能在他切走之后才完成的操作，因此要发一条完成通知（登记册 §5.5 第二类）。
             val outcome = audited(AuditEvent.MAILBOX_IMPORT) {
-                val mailbox = RuntimeMailbox(controller.store)
-                if (guestPath != null) {
-                    val resolved = storageDirs().resolveDirectory(guestPath, sourceDirectory)
-                    mailbox.importFromDirectory(resolved)
-                } else {
-                    mailbox.importInbox(
-                        sourceDirectory = sourceDirectory,
-                        rootName = root ?: RuntimeMailboxLayout.INBOX_DIRECTORY,
-                    )
+                controller.withMailboxTransfer {
+                    val mailbox = RuntimeMailbox(controller.store)
+                    if (guestPath != null) {
+                        val resolved = storageDirs().resolveDirectory(guestPath, sourceDirectory)
+                        mailbox.importFromDirectory(resolved)
+                    } else {
+                        mailbox.importInbox(
+                            sourceDirectory = sourceDirectory,
+                            rootName = root ?: RuntimeMailboxLayout.INBOX_DIRECTORY,
+                        )
+                    }
                 }
             }
             TaskNotification.postWorkspaceImported(context, outcome.entryCount)
@@ -4180,9 +4204,7 @@ class MobileRuntimePlugin : Plugin() {
     /**
      * 权限：应用内桥接；`subdirectory` 省略或留空表示导出整个工作区。
      *
-     * 一键导出：工作区（或指定子目录）→ 投递区或已授权共享目录的 `dsh-workspace.tar` +
-     * `dsh-workspace.manifest.json` + `dsh-workspace.tar.sha256`。三个文件名固定，
-     * 重复执行只覆盖同一组产物，不会在同一目录里堆出多份。
+     * 每次把工作区归档、清单与摘要一起发布到投递区或共享目录下的新 `dsh-workspace-<id>` 目录。
      */
     @PluginMethod
     fun exportMailbox(call: PluginCall) {
@@ -4192,21 +4214,23 @@ class MobileRuntimePlugin : Plugin() {
             val guestPath = optionalStorageGuestPath(call.data)
             val root = optionalMailboxRoot(call.data)
             val outcome = audited(AuditEvent.MAILBOX_EXPORT) {
-                val mailbox = RuntimeMailbox(controller.store)
-                if (guestPath != null) {
-                    val normalizedDestination = RuntimeMailboxPolicy.normalizeSubdirectory(
-                        destinationDirectory,
-                        StorageDirCodes.PATH_INVALID,
-                        "存储目录路径无效",
-                    )
-                    val resolved = storageDirs().resolveDirectory(guestPath, normalizedDestination)
-                    mailbox.exportWorkspaceToDirectory(subdirectory, resolved, normalizedDestination)
-                } else {
-                    mailbox.exportWorkspace(
-                        subdirectory = subdirectory,
-                        destinationDirectory = destinationDirectory,
-                        rootName = root ?: RuntimeMailboxLayout.OUTBOX_DIRECTORY,
-                    )
+                controller.withMailboxTransfer {
+                    val mailbox = RuntimeMailbox(controller.store)
+                    if (guestPath != null) {
+                        val normalizedDestination = RuntimeMailboxPolicy.normalizeSubdirectory(
+                            destinationDirectory,
+                            StorageDirCodes.PATH_INVALID,
+                            "存储目录路径无效",
+                        )
+                        val resolved = storageDirs().resolveDirectory(guestPath, normalizedDestination)
+                        mailbox.exportWorkspaceToDirectory(subdirectory, resolved, normalizedDestination)
+                    } else {
+                        mailbox.exportWorkspace(
+                            subdirectory = subdirectory,
+                            destinationDirectory = destinationDirectory,
+                            rootName = root ?: RuntimeMailboxLayout.OUTBOX_DIRECTORY,
+                        )
+                    }
                 }
             }
             TaskNotification.postWorkspaceExported(context, outcome.entryCount)
@@ -4822,6 +4846,7 @@ class MobileRuntimePlugin : Plugin() {
             return false
         }
         return try {
+            requireRuntimeLoaded()
             controller.requireStartOperationIdle()
             true
         } catch (failure: RuntimeFailure) {
@@ -4859,8 +4884,23 @@ class MobileRuntimePlugin : Plugin() {
     private fun resolveWhileActive(call: PluginCall, operation: () -> JSObject?) {
         if (destroying.get()) {
             rejectRuntimeClosed(call)
+        } else if (runtimeLoaded.count != 0L) {
+            execute(call, operation)
         } else {
-            resolveSafely(call, operation)
+            resolveSafely(call) {
+                requireRuntimeLoaded()
+                operation()
+            }
+        }
+    }
+
+    private fun requireRuntimeLoaded() {
+        ensurePluginActive()
+        if (runtimeLoaded.count != 0L) {
+            throw RuntimeFailure("RUNTIME_CLOSING", "本机运行时正在关闭，请稍后重试")
+        }
+        if (!::controller.isInitialized) {
+            throw RuntimeFailure("STATE_UNAVAILABLE", "本机运行时初始化失败")
         }
     }
 
@@ -4945,7 +4985,8 @@ class MobileRuntimePlugin : Plugin() {
                 rejectRuntimeClosed()
             } else {
                 resolveSafely(call) {
-                    ensurePluginActive()
+                    runtimeLoaded.await()
+                    requireRuntimeLoaded()
                     operation()
                 }
             }

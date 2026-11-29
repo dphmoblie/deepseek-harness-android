@@ -154,7 +154,7 @@ export function HarnessVersionsSection({ bridge, runtime, refreshRuntime, onBusy
       }
     } catch (error) {
       if (alive.current) {
-        setMessage(error instanceof Error ? error.message : t('Harness 版本操作失败，原版本仍保留。'))
+        setMessage(error instanceof Error ? t(error.message) : t('Harness 版本操作失败，原版本仍保留。'))
         loadLocal()
       }
     } finally {

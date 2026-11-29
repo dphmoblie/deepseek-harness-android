@@ -145,8 +145,7 @@ internal object RuntimeSessionSnapshotPolicy {
     /**
      * 淘汰计划：从**最旧**的开始挑，直到「现有份数 + 1 ≤ [maxCount]」且「现有字节 + [incomingBytes] ≤ [maxBytes]」。
      *
-     * 纯函数：不删任何东西，只回传要删的标识，实际删除由调用方完成。同一时间戳时按标识排序，
-     * 保证结果稳定可断言。**先淘汰再写新的**：反过来会出现「写完了才超限」的窗口。
+     * 纯函数只返回淘汰标识。同一时间戳按标识排序，实际删除发生在新快照提交后。
      */
     fun evictionPlan(
         existing: List<RuntimeSessionSnapshotMeta>,
@@ -408,7 +407,9 @@ internal class RuntimeSessionSnapshots(
 
     /** 总览：只读，不要求运行时已停止（界面在任何阶段都能显示现有备份）。 */
     fun state(): RuntimeSessionSnapshotState {
-        val snapshots = listMeta()
+        val committed = listMeta()
+        val evicted = RuntimeSessionSnapshotPolicy.evictionPlan(committed, 0, maxCount + 1, maxBytes).toSet()
+        val snapshots = committed.filterNot { it.id in evicted }
         return RuntimeSessionSnapshotState(
             directory = snapshotsRoot.absolutePath,
             snapshots = snapshots,
@@ -421,8 +422,7 @@ internal class RuntimeSessionSnapshots(
     /**
      * 创建一份快照。
      *
-     * 顺序刻意如此：**先淘汰旧的，再写新的**，且元数据**最后写**——一旦中途失败或进程被杀，
-     * 留下的目录没有 `snapshot.json`，[state] 不会把它当成可用备份（`pruneUnusable` 之后清理）。
+     * 元数据最后发布。新备份可以恢复之后才淘汰旧备份。
      */
     fun create(): RuntimeSessionSnapshotState = createInternal(includeAttachments = true).state
 
@@ -544,11 +544,6 @@ internal class RuntimeSessionSnapshots(
         }
         pruneUnusable()
         val existing = listMeta()
-        val evicted = RuntimeSessionSnapshotPolicy.evictionPlan(existing, totalBytes, maxCount, maxBytes)
-        for (id in evicted) {
-            deleteTree(snapshotDirectory(id))
-        }
-
         val createdAtMs = now()
         // 只读一次身份：identity() 可能要去解析运行时里的 package.json，不该为三个字段各读一遍。
         val currentIdentity = identity()
@@ -566,6 +561,7 @@ internal class RuntimeSessionSnapshots(
         if (existsNoFollow(target)) {
             throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "快照标识冲突，请重试")
         }
+        var actualBytes = 0L
         try {
             val payloadRoot = File(target, RuntimeSessionSnapshotLimits.FILES_DIRECTORY)
             for (entry in entries) {
@@ -575,15 +571,30 @@ internal class RuntimeSessionSnapshots(
                     throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法创建快照目录")
                 }
                 cipher.encrypt(entry.source, destination)
+                val written = cipher.plaintextBytes(destination, requireEncrypted = true)
+                if (written < 0) throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法校验写入的快照文件")
+                if (written > maxBytes - actualBytes) {
+                    throw RuntimeFailure(RuntimeSessionSnapshotCodes.TOO_LARGE, "会话数据超过快照容量上限，未生成快照")
+                }
+                actualBytes += written
             }
-            // 元数据最后写：它存在即代表这份快照是完整的。
-            File(target, RuntimeSessionSnapshotLimits.METADATA_FILE)
-                .writeText(RuntimeSessionSnapshotPolicy.metadataJson(meta), Charsets.UTF_8)
+            val metadata = File(target, RuntimeSessionSnapshotLimits.METADATA_FILE).toPath()
+            val pending = Files.createTempFile(target.toPath(), ".snapshot-", ".part")
+            Files.write(pending, RuntimeSessionSnapshotPolicy.metadataJson(meta.copy(totalBytes = actualBytes)).toByteArray(Charsets.UTF_8))
+            Files.move(pending, metadata, StandardCopyOption.ATOMIC_MOVE)
         } catch (error: Throwable) {
             // 失败的半成品立刻清掉，避免用户看到一份缺文件的「备份」。
             runCatching { deleteTree(target) }
             throw error as? RuntimeFailure
                 ?: RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法生成会话快照", error)
+        }
+        val evicted = RuntimeSessionSnapshotPolicy.evictionPlan(existing, actualBytes, maxCount, maxBytes).filter { id ->
+            // 先撤下元数据。若清理中断，残留不会再被展示成可恢复的快照。
+            val snapshot = snapshotDirectory(id)
+            val unlisted = runCatching { Files.deleteIfExists(File(snapshot, RuntimeSessionSnapshotLimits.METADATA_FILE).toPath()) }
+                .getOrDefault(false)
+            if (unlisted) runCatching { deleteTree(snapshot) }
+            unlisted
         }
         return SnapshotCreation(state(), evicted, meta.id)
     }

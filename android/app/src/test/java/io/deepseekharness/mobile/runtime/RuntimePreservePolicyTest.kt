@@ -18,6 +18,34 @@ import org.junit.Test
  */
 class RuntimePreservePolicyTest {
     @Test
+    fun promotionRecoveryCanResumeBetweenRestoringTheRootAndManifest() {
+        assertEquals(
+            RuntimePreservePolicy.PairRecovery.RESTORE_PAIR,
+            RuntimePreservePolicy.interruptedPairRecovery(false, false, true, true, true, true),
+        )
+        assertEquals(
+            RuntimePreservePolicy.PairRecovery.RESTORE_MANIFEST,
+            RuntimePreservePolicy.interruptedPairRecovery(true, false, false, true, true, true),
+        )
+        assertEquals(
+            RuntimePreservePolicy.PairRecovery.KEEP,
+            RuntimePreservePolicy.interruptedPairRecovery(true, true, false, false, true, true),
+        )
+    }
+
+    @Test
+    fun interruptedFirstInstallUsesItsOwnStagedManifest() {
+        assertEquals(
+            RuntimePreservePolicy.PairRecovery.FINISH_PROMOTION,
+            RuntimePreservePolicy.interruptedPairRecovery(true, false, false, false, true, true),
+        )
+        assertEquals(
+            RuntimePreservePolicy.PairRecovery.CLEAN_INCOMPLETE,
+            RuntimePreservePolicy.interruptedPairRecovery(true, false, false, false, false, false),
+        )
+    }
+
+    @Test
     fun preservesOnlyWhitelistedGuestData() {
         // $DSH_HOME 下的用户数据；每一项都由 dsh 源码确认过出处。
         assertTrue(RuntimePreservePolicy.shouldPreserve("sessions"))

@@ -1093,18 +1093,48 @@ jobs:
           set -euo pipefail
           [[ "${RELEASE_ID:-}" =~ ^[0-9]+$ ]]
           test -n "${RELEASE_TAG:-}"
-          curl -sS -f -X PATCH \
+          RELEASE_REF="refs/tags/${RELEASE_TAG}"
+          read_tag_commit() {
+            local refs
+            refs="$(git ls-remote origin "$RELEASE_REF" "$RELEASE_REF^{}")" || return
+            awk -v ref="$RELEASE_REF" '
+              $2 == ref { direct = $1 }
+              $2 == ref "^{}" { peeled = $1 }
+              END { print (peeled != "" ? peeled : direct) }
+            ' <<< "$refs"
+          }
+          require_tag_commit() {
+            local commit="$1"
+            if [[ "$commit" != "$GITHUB_SHA" ]]; then
+              echo "::error::标签 ${RELEASE_TAG} 指向 ${commit:-（不存在）}，与构建提交 ${GITHUB_SHA} 不一致。"
+              return 1
+            fi
+          }
+          TAG_COMMIT="$(read_tag_commit)"
+          if [[ -z "$TAG_COMMIT" ]]; then
+            # POST 只能创建新引用。若同时有人创建同名标签，重新读取其实际提交。
+            if ! gh api --method POST "repos/${{ github.repository }}/git/refs" \
+              -f ref="$RELEASE_REF" -f sha="$GITHUB_SHA" >/dev/null; then
+              echo "创建 ${RELEASE_TAG} 未确认，复核远端标签。"
+            fi
+            TAG_COMMIT="$(read_tag_commit)"
+          fi
+          require_tag_commit "$TAG_COMMIT"
+          PUBLISHED="$(curl -sS -f -X PATCH \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            -d '{"draft":false}' \
-            "https://api.github.com/repos/${{ github.repository }}/releases/${RELEASE_ID}" >/dev/null
+            -d "$(jq -n --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA" '{draft:false,tag_name:$tag,target_commitish:$sha}')" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/${RELEASE_ID}")"
+          jq -e --arg tag "$RELEASE_TAG" '.draft == false and .tag_name == $tag' <<< "$PUBLISHED" >/dev/null
+          TAG_COMMIT="$(read_tag_commit)"
+          require_tag_commit "$TAG_COMMIT"
           echo "RELEASE_URL=https://github.com/${{ github.repository }}/releases/tag/${RELEASE_TAG}"
 
       - name: 失败即保持本次发布为草稿
         # 处置口径见 docs/RELEASE_CHECKLIST.md：坏版本不原地覆盖 tag。转为草稿后用户
         # 看不到这次发布，但资产与说明都还在，确认是误报可以改回正式；确属坏版本就
         # 删掉该 Release 与标签、升 APP_VERSION 重发。公开请求结果不明确时也尝试转回草稿。
-        if: failure()
+        if: failure() || cancelled()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1292,7 +1322,7 @@ jobs:
           working-directory: android
           script: >-
             ./gradlew :app:connectedDebugAndroidTest -PdshWebViewSmoke=true
-            -Pandroid.testInstrumentationRunnerArguments.class=io.deepseekharness.mobile.LegacyWebViewCompatTest
+            -Pandroid.testInstrumentationRunnerArguments.class=io.deepseekharness.mobile.LegacyWebViewCompatTest,io.deepseekharness.mobile.runtime.MailboxDirectoryExchangeTest
 
       - name: Upload instrumented test reports
         if: failure()

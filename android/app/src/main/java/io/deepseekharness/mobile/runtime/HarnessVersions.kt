@@ -2,6 +2,7 @@ package io.deepseekharness.mobile.runtime
 
 import android.content.Context
 import android.system.Os
+import androidx.webkit.WebViewCompat
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel
 import org.json.JSONArray
@@ -19,6 +20,9 @@ internal class HarnessVersions(private val context: Context, private val store: 
     private val versions get() = File(home, "versions")
     private val selection get() = File(home, "selection.json")
     private val resolver = RuntimeLaunchResolver(context, store, includeCredentials = false, selectHarness = false)
+
+    fun supportsIndependentFrontend(): Boolean =
+        supportsIndependentFrontend(runCatching { WebViewCompat.getCurrentWebViewPackage(context)?.versionName }.getOrNull())
 
     /**
      * 列出本地版本。运行中的 Harness 不能同时做 environment 探测：探测会刷新访客脚本，
@@ -193,6 +197,10 @@ internal class HarnessVersions(private val context: Context, private val store: 
     }
 
     companion object {
+        /** npm 前端不经打包降级，当前官方产物里的静态初始化块要求 Chromium 94。 */
+        internal fun supportsIndependentFrontend(version: String?): Boolean =
+            version?.substringBefore('.')?.toIntOrNull()?.let { it >= 94 } ?: true
+
         const val BUNDLED = "bundled"
         const val GUEST_HOME = "/root/.dsh-mobile/harness-versions"
         private val ERRORS = setOf("HARNESS_ABI_MISMATCH", "HARNESS_DEPENDENCY_MISMATCH", "HARNESS_INTEGRITY_INVALID", "HARNESS_PROFILE_CONFLICT", "HARNESS_INSTALL_FAILED", "HARNESS_PACKAGE_FAILED", "HARNESS_PATH_INVALID", "HARNESS_PACKAGE_INVALID", "HARNESS_PACKAGE_TOO_LARGE", "HARNESS_VERSION_INVALID")

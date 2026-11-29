@@ -1,11 +1,14 @@
 package io.deepseekharness.mobile
 
+import android.content.Context
 import android.content.Intent
 import android.content.res.AssetFileDescriptor
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.Os
@@ -14,6 +17,8 @@ import android.widget.Toast
 import android.webkit.WebViewDatabase
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import com.getcapacitor.BridgeActivity
 import io.deepseekharness.mobile.runtime.RuntimeSharedInbox
 import io.deepseekharness.mobile.runtime.RuntimeStore
@@ -43,12 +48,12 @@ import java.util.concurrent.Executors
  * `onBackPressed()`，避免「既 goBack 又 finish」的两条路径同时生效。
  */
 class MainActivity : BridgeActivity() {
-    private val importExecutor = Executors.newSingleThreadExecutor()
-    private var fallbackMimeTypes = arrayOf(ANY_MIME_TYPE)
+    private var bridgeCreated = false
+    private val sharedImports by lazy { ViewModelProvider(this)[SharedImports::class.java] }
     private val fallbackFilePicker = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
-        if (uris.isNotEmpty()) enqueueFileImport(uris, allowPermissionFallback = false)
+        if (uris.isNotEmpty()) sharedImports.enqueue(applicationContext, uris, null)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,9 +61,10 @@ class MainActivity : BridgeActivity() {
         warmUpWebView()
         registerPlugin(MobileRuntimePlugin::class.java)
         super.onCreate(savedInstanceState)
+        bridgeCreated = true
         AppOrientationPreference.apply(this)
         AppWindowInsets.apply(this)
-        handleExternalFileIntent(intent)
+        if (savedInstanceState == null) handleExternalFileIntent(intent)
         applySystemFontScale()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -85,16 +91,19 @@ class MainActivity : BridgeActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleExternalFileIntent(intent)
+        // BridgeActivity.load() 也会转发启动 Intent，该次分享由 onCreate 处理。
+        if (bridgeCreated) handleExternalFileIntent(intent)
     }
 
     override fun onStart() {
         super.onStart()
+        sharedImports.observe(::showImportResult)
         AppForeground.onActivityStarted()
         io.deepseekharness.mobile.runtime.TaskNotification.clear(this)
     }
 
     override fun onStop() {
+        sharedImports.observe(null)
         AppForeground.onActivityStopped()
         io.deepseekharness.mobile.runtime.TaskNotification.refreshTaskStatus(this)
         super.onStop()
@@ -124,11 +133,6 @@ class MainActivity : BridgeActivity() {
         // `uiMode` 在 configChanges 列表里，系统切换深色**不会重建本 Activity**，
         // 所以这里必须自己重算：否则「跟随系统」时状态栏会一直停在旧配色。
         AppThemePreference.applySafely(this)
-    }
-
-    override fun onDestroy() {
-        importExecutor.shutdownNow()
-        super.onDestroy()
     }
 
     /**
@@ -199,192 +203,223 @@ class MainActivity : BridgeActivity() {
             Toast.makeText(this, "仅支持通过系统文件提供方导入文件", Toast.LENGTH_SHORT).show()
             return
         }
-        fallbackMimeTypes = acceptedMimeTypes(intent)
-        enqueueFileImport(acceptedUris, allowPermissionFallback = true)
+        sharedImports.enqueue(applicationContext, acceptedUris, acceptedMimeTypes(intent))
     }
 
-    private fun enqueueFileImport(uris: List<Uri>, allowPermissionFallback: Boolean) {
-        try {
-            importExecutor.execute {
+    private fun showImportResult(completed: SharedImports.Completed) {
+        val (result, fallbackMimeTypes) = completed
+        val omitted = result.omittedCount
+        fun report(message: String) {
+            showImportToast(if (omitted == 0) message else "$message，另有 $omitted 个文件超出单次导入上限")
+        }
+        val partial = result.acceptedCount > 0 && result.status != ImportResult.SUCCESS && result.status != ImportResult.STAGED
+        if (partial) {
+            val received = if (result.deliveryComplete) "已导入" else "已暂存"
+            val failure = when (result.status) {
+                ImportResult.PERMISSION_DENIED -> "其余无读取权限"
+                ImportResult.DESTINATION_UNAVAILABLE -> "其余无法保存"
+                ImportResult.NO_SPACE -> "存储空间不足，其余文件无法保存"
+                else -> "其余来源不可读"
+            }
+            // 已接收的文件不再用选择器整批重试，避免用户重复导入。
+            report("$received ${result.acceptedCount} 个；$failure")
+            return
+        }
+        when (result.status) {
+            ImportResult.SUCCESS -> report("已导入 ${result.acceptedCount} 个文件到应用收件箱")
+            ImportResult.STAGED -> report(when (result.delivery) {
+                RuntimeSharedInbox.Delivery.NO_SPACE -> "已暂存 ${result.acceptedCount} 个文件，存储空间不足，无法投递到工作区"
+                RuntimeSharedInbox.Delivery.UNAVAILABLE -> "已暂存 ${result.acceptedCount} 个文件，暂时无法投递到工作区"
+                else -> "已暂存 ${result.acceptedCount} 个文件，运行时准备完成后可在工作区 inbox 中使用"
+            })
+            ImportResult.PERMISSION_DENIED -> {
+                if (fallbackMimeTypes != null) launchPermissionFallback(fallbackMimeTypes)
+                else report("无法读取所选文件，请更换文件提供方")
+            }
+            ImportResult.SOURCE_UNREADABLE -> report("文件来源不可读，请重新选择")
+            ImportResult.DESTINATION_UNAVAILABLE -> report("应用收件箱不可写，导入失败")
+            ImportResult.NO_SPACE -> report("存储空间不足，无法导入文件")
+        }
+    }
+
+    internal class SharedImports : ViewModel() {
+        data class Completed(val result: SharedFileImportBatch.Result, val fallbackMimeTypes: Array<String>?)
+
+        private val executor = Executors.newSingleThreadExecutor()
+        private val main = Handler(Looper.getMainLooper())
+        private val pending = ArrayDeque<Completed>()
+        private var observer: ((Completed) -> Unit)? = null
+        private var cleared = false
+
+        fun observe(listener: ((Completed) -> Unit)?) {
+            observer = listener
+            drain()
+        }
+
+        fun enqueue(context: Context, uris: List<Uri>, fallbackMimeTypes: Array<String>?) {
+            executor.execute {
                 val result = try {
-                    importFiles(uris)
-                } catch (_: Throwable) {
+                    importFiles(context, uris)
+                } catch (_: Exception) {
                     SharedFileImportBatch.Result(ImportResult.SOURCE_UNREADABLE)
                 }
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    val omitted = result.omittedCount
-                    fun report(message: String) {
-                        showImportToast(if (omitted == 0) message else "$message，另有 $omitted 个文件超出单次导入上限")
-                    }
-                    val partial = result.acceptedCount > 0 && result.status != ImportResult.SUCCESS && result.status != ImportResult.STAGED
-                    if (partial) {
-                        val received = if (result.deliveryComplete) "已导入" else "已暂存"
-                        val failure = when (result.status) {
-                            ImportResult.PERMISSION_DENIED -> "其余无读取权限"
-                            ImportResult.DESTINATION_UNAVAILABLE -> "其余无法保存"
-                            ImportResult.NO_SPACE -> "存储空间不足，其余文件无法保存"
-                            else -> "其余来源不可读"
-                        }
-                        // 已接收的文件不再用选择器整批重试，避免用户误以为全部失败而重复导入。
-                        report("$received ${result.acceptedCount} 个；$failure")
-                        return@runOnUiThread
-                    }
-                    when (result.status) {
-                        ImportResult.SUCCESS -> report("已导入 ${result.acceptedCount} 个文件到应用收件箱")
-                        ImportResult.STAGED -> report(when (result.delivery) {
-                            RuntimeSharedInbox.Delivery.NO_SPACE -> "已暂存 ${result.acceptedCount} 个文件，存储空间不足，无法投递到工作区"
-                            RuntimeSharedInbox.Delivery.UNAVAILABLE -> "已暂存 ${result.acceptedCount} 个文件，暂时无法投递到工作区"
-                            else -> "已暂存 ${result.acceptedCount} 个文件，运行时准备完成后可在工作区 inbox 中使用"
-                        })
-                        ImportResult.PERMISSION_DENIED -> {
-                            if (allowPermissionFallback) launchPermissionFallback()
-                            else report("无法读取所选文件，请更换文件提供方")
-                        }
-                        ImportResult.SOURCE_UNREADABLE -> report("文件来源不可读，请重新选择")
-                        ImportResult.DESTINATION_UNAVAILABLE -> report("应用收件箱不可写，导入失败")
-                        ImportResult.NO_SPACE -> report("存储空间不足，无法导入文件")
+                main.post {
+                    if (!cleared) {
+                        pending.addLast(Completed(result, fallbackMimeTypes))
+                        drain()
                     }
                 }
             }
-        } catch (_: Throwable) {
-            showImportToast("导入任务无法启动，请重试")
-        }
-    }
-
-    private fun importFiles(uris: List<Uri>): SharedFileImportBatch.Result {
-        val store = RuntimeStore(applicationContext)
-        val sharedInbox = RuntimeSharedInbox(store)
-        val inbox = try {
-            sharedInbox.stagingDirectory()
-        } catch (_: Exception) {
-            return SharedFileImportBatch.Result(ImportResult.DESTINATION_UNAVAILABLE)
         }
 
-        return SharedFileImportBatch.run(uris, importOne = { index, uri ->
-            val name = queryDisplayName(uri) ?: "shared-file-$index"
-            val safeName = name.take(MAX_SOURCE_NAME_LENGTH)
-                .replace(Regex("[^A-Za-z0-9._-]"), "_")
-                .take(MAX_FILE_NAME_LENGTH)
-                .ifEmpty { "shared-file-$index" }
-            val target = File(inbox, "${UUID.randomUUID()}-$safeName")
-            try {
-                sharedInbox.withPendingFile { pending ->
-                    val result = copySharedFile(uri, pending)
-                    if (result != ImportResult.SUCCESS) result
-                    else {
-                        RuntimeSharedInbox.withLock {
-                            Files.move(pending.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
-                        }
-                        ImportResult.SUCCESS
-                    }
-                }
+        private fun drain() {
+            while (pending.isNotEmpty()) {
+                val listener = observer ?: return
+                listener(pending.removeFirst())
+            }
+        }
+
+        override fun onCleared() {
+            cleared = true
+            observer = null
+            pending.clear()
+            executor.shutdownNow()
+        }
+
+        private fun importFiles(context: Context, uris: List<Uri>): SharedFileImportBatch.Result {
+            val store = RuntimeStore(context)
+            val sharedInbox = RuntimeSharedInbox(store)
+            val inbox = try {
+                sharedInbox.stagingDirectory()
             } catch (_: Exception) {
-                ImportResult.DESTINATION_UNAVAILABLE
+                return SharedFileImportBatch.Result(ImportResult.DESTINATION_UNAVAILABLE)
             }
-        }, deliver = sharedInbox::deliver)
-    }
 
-    private fun copySharedFile(uri: Uri, target: File): ImportResult {
-        val input = try {
-            openSharedInputStream(uri)
-        } catch (_: SecurityException) {
-            return ImportResult.PERMISSION_DENIED
-        } catch (_: IOException) {
-            return ImportResult.SOURCE_UNREADABLE
-        }
-
-        return try {
-            input.use { source ->
+            return SharedFileImportBatch.run(uris, importOne = { index, uri ->
+                val name = context.queryDisplayName(uri) ?: "shared-file-$index"
+                val safeName = name.take(MAX_SOURCE_NAME_LENGTH)
+                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    .take(MAX_FILE_NAME_LENGTH)
+                    .ifEmpty { "shared-file-$index" }
+                val target = File(inbox, "${UUID.randomUUID()}-$safeName")
                 try {
-                    val flags = OsConstants.O_WRONLY or OsConstants.O_TRUNC or OsConstants.O_NOFOLLOW
-                    val closeOnExec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        OsConstants.O_CLOEXEC
-                    } else {
-                        // Android 8.0 的内核支持该标志，Java 常量从 8.1 起才对外公开。
-                        LINUX_O_CLOEXEC
-                    }
-                    val output = Os.open(
-                        target.absolutePath,
-                        flags or closeOnExec,
-                        0,
-                    )
-                    try {
-                        val buffer = ByteArray(COPY_BUFFER_BYTES)
-                        while (true) {
-                            if (Thread.currentThread().isInterrupted) return ImportResult.SOURCE_UNREADABLE
-                            val read = try {
-                                source.read(buffer)
-                            } catch (_: SecurityException) {
-                                return ImportResult.PERMISSION_DENIED
-                            } catch (_: IOException) {
-                                return ImportResult.SOURCE_UNREADABLE
+                    sharedInbox.withPendingFile { pending ->
+                        val result = context.copySharedFile(uri, pending)
+                        if (result != ImportResult.SUCCESS) result
+                        else {
+                            RuntimeSharedInbox.withLock {
+                                Files.move(pending.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
                             }
-                            if (read < 0) break
-                            var offset = 0
-                            while (offset < read) {
-                                val written = Os.write(output, buffer, offset, read - offset)
-                                if (written <= 0) return ImportResult.DESTINATION_UNAVAILABLE
-                                offset += written
-                            }
+                            ImportResult.SUCCESS
                         }
-                        Os.fsync(output)
-                    } finally {
-                        Os.close(output)
                     }
-                } catch (error: ErrnoException) {
-                    return when (error.errno) {
-                        OsConstants.ENOSPC, OsConstants.EDQUOT -> ImportResult.NO_SPACE
-                        else -> ImportResult.DESTINATION_UNAVAILABLE
-                    }
-                } catch (_: SecurityException) {
-                    return ImportResult.DESTINATION_UNAVAILABLE
-                } catch (_: IOException) {
-                    return ImportResult.DESTINATION_UNAVAILABLE
+                } catch (_: Exception) {
+                    ImportResult.DESTINATION_UNAVAILABLE
                 }
-            }
-            ImportResult.SUCCESS
-        } catch (_: SecurityException) {
-            ImportResult.PERMISSION_DENIED
-        } catch (_: IOException) {
-            ImportResult.SOURCE_UNREADABLE
+            }, deliver = sharedInbox::deliver)
         }
-    }
 
-    /** 部分云文档服务只通过 typed asset 暴露虚拟文件，openInputStream 拿不到。 */
-    @Throws(IOException::class, SecurityException::class)
-    private fun openSharedInputStream(uri: Uri): InputStream {
-        try {
-            contentResolver.openInputStream(uri)?.let { return it }
-        } catch (_: FileNotFoundException) {
-            // 普通 openInputStream 失败后回退到 openTypedAssetFileDescriptor（云文档虚拟文件走这里）。
+        private fun Context.copySharedFile(uri: Uri, target: File): ImportResult {
+            val input = try {
+                openSharedInputStream(uri)
+            } catch (_: SecurityException) {
+                return ImportResult.PERMISSION_DENIED
+            } catch (_: IOException) {
+                return ImportResult.SOURCE_UNREADABLE
+            }
+
+            return try {
+                input.use { source ->
+                    try {
+                        val flags = OsConstants.O_WRONLY or OsConstants.O_TRUNC or OsConstants.O_NOFOLLOW
+                        val closeOnExec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                            OsConstants.O_CLOEXEC
+                        } else {
+                            // Android 8.0 的内核支持该标志，Java 常量从 8.1 起才对外公开。
+                            LINUX_O_CLOEXEC
+                        }
+                        val output = Os.open(
+                            target.absolutePath,
+                            flags or closeOnExec,
+                            0,
+                        )
+                        try {
+                            val buffer = ByteArray(COPY_BUFFER_BYTES)
+                            while (true) {
+                                if (Thread.currentThread().isInterrupted) return ImportResult.SOURCE_UNREADABLE
+                                val read = try {
+                                    source.read(buffer)
+                                } catch (_: SecurityException) {
+                                    return ImportResult.PERMISSION_DENIED
+                                } catch (_: IOException) {
+                                    return ImportResult.SOURCE_UNREADABLE
+                                }
+                                if (read < 0) break
+                                var offset = 0
+                                while (offset < read) {
+                                    val written = Os.write(output, buffer, offset, read - offset)
+                                    if (written <= 0) return ImportResult.DESTINATION_UNAVAILABLE
+                                    offset += written
+                                }
+                            }
+                            Os.fsync(output)
+                        } finally {
+                            Os.close(output)
+                        }
+                    } catch (error: ErrnoException) {
+                        return when (error.errno) {
+                            OsConstants.ENOSPC, OsConstants.EDQUOT -> ImportResult.NO_SPACE
+                            else -> ImportResult.DESTINATION_UNAVAILABLE
+                        }
+                    } catch (_: SecurityException) {
+                        return ImportResult.DESTINATION_UNAVAILABLE
+                    } catch (_: IOException) {
+                        return ImportResult.DESTINATION_UNAVAILABLE
+                    }
+                }
+                ImportResult.SUCCESS
+            } catch (_: SecurityException) {
+                ImportResult.PERMISSION_DENIED
+            } catch (_: IOException) {
+                ImportResult.SOURCE_UNREADABLE
+            }
         }
-        val mimeType = try {
-            contentResolver.getType(uri)
+
+        /** 部分云文档服务只通过 typed asset 暴露虚拟文件，openInputStream 拿不到。 */
+        @Throws(IOException::class, SecurityException::class)
+        private fun Context.openSharedInputStream(uri: Uri): InputStream {
+            try {
+                contentResolver.openInputStream(uri)?.let { return it }
+            } catch (_: FileNotFoundException) {
+                // 普通 openInputStream 失败后回退到 openTypedAssetFileDescriptor（云文档虚拟文件走这里）。
+            }
+            val mimeType = try {
+                contentResolver.getType(uri)
+            } catch (_: Exception) {
+                null
+            }
+                ?.takeIf(::isValidMimeType)
+                ?: ANY_MIME_TYPE
+            val descriptor: AssetFileDescriptor = contentResolver.openTypedAssetFileDescriptor(
+                uri,
+                mimeType,
+                null,
+            ) ?: throw FileNotFoundException("content provider returned no file descriptor")
+            return try {
+                descriptor.createInputStream()
+            } catch (error: Exception) {
+                descriptor.close()
+                throw error
+            }
+        }
+
+        private fun Context.queryDisplayName(uri: Uri): String? = try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+            }
         } catch (_: Exception) {
             null
         }
-            ?.takeIf(::isValidMimeType)
-            ?: ANY_MIME_TYPE
-        val descriptor: AssetFileDescriptor = contentResolver.openTypedAssetFileDescriptor(
-            uri,
-            mimeType,
-            null,
-        ) ?: throw FileNotFoundException("content provider returned no file descriptor")
-        return try {
-            descriptor.createInputStream()
-        } catch (error: Exception) {
-            descriptor.close()
-            throw error
-        }
-    }
-
-    private fun queryDisplayName(uri: Uri): String? = try {
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
-        }
-    } catch (_: Exception) {
-        null
     }
 
     private fun acceptedMimeTypes(intent: Intent): Array<String> {
@@ -400,12 +435,7 @@ class MainActivity : BridgeActivity() {
         return types.takeIf { it.isNotEmpty() }?.toTypedArray() ?: arrayOf(ANY_MIME_TYPE)
     }
 
-    private fun isValidMimeType(value: String): Boolean =
-        value.length in 3..MAX_MIME_TYPE_LENGTH &&
-            value.contains('/') &&
-            value.none { it.isISOControl() }
-
-    private fun launchPermissionFallback() {
+    private fun launchPermissionFallback(fallbackMimeTypes: Array<String>) {
         showImportToast("文件来源未授予读取权限，请在系统选择器中重新选择")
         try {
             fallbackFilePicker.launch(fallbackMimeTypes)
@@ -425,6 +455,11 @@ class MainActivity : BridgeActivity() {
         private val webViewWarmupExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "dsh-webview-warmup").apply { isDaemon = true }
         }
+
+        private fun isValidMimeType(value: String): Boolean =
+            value.length in 3..MAX_MIME_TYPE_LENGTH &&
+                value.contains('/') &&
+                value.none { it.isISOControl() }
 
         private const val ANY_MIME_TYPE = "*/*"
         private const val COPY_BUFFER_BYTES = 16 * 1024

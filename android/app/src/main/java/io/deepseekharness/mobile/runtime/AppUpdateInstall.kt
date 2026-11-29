@@ -82,6 +82,13 @@ internal object AppUpdateStorage {
  * 而不必真的去调起系统安装器（那需要设备，而且只能由用户点确认）。
  */
 internal object AppUpdateInstallPolicy {
+    fun requireCandidate(release: AppReleaseCatalog.Release?, version: Any?, sha256: Any?): AppReleaseCatalog.Release {
+        if (release == null || release.version != version || release.sha256 != sha256) {
+            throw RuntimeFailure("APP_UPDATE_CANDIDATE_CHANGED", "可用更新已变化，请核对最新版本后重试。")
+        }
+        return release
+    }
+
     /** 返回可以交给系统安装器的文件；任何前置条件不满足都抛 [RuntimeFailure]。 */
     fun requireInstallable(installAllowed: Boolean, apk: File?, release: AppReleaseCatalog.Release): File {
         if (!installAllowed) {

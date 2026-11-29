@@ -315,14 +315,14 @@ describe('App conversation gate', () => {
     await waitFor(() => expect(bridge.openHarness).toHaveBeenCalledTimes(1))
   })
 
-  it('keeps first run on setup, then installs and enters the conversation', async () => {
+  it('installs the runtime on first run and opens the conversation after an explicit click', async () => {
     bridge.getState
       .mockResolvedValueOnce({ ...notInstalledState })
       .mockResolvedValueOnce({ ...readyState })
 
     render(<App />)
 
-    const install = await screen.findByRole('button', { name: '安装并进入对话' })
+    const install = await screen.findByRole('button', { name: '安装运行环境' })
     expect(bridge.openHarness).not.toHaveBeenCalled()
     fireEvent.click(install)
 
@@ -386,7 +386,7 @@ describe('App conversation gate', () => {
     bridge.install.mockRejectedValueOnce(new Error('网络不可用或下载连接已中断，可稍后继续'))
 
     render(<App />)
-    fireEvent.click(await screen.findByRole('button', { name: '安装并进入对话' }))
+    fireEvent.click(await screen.findByRole('button', { name: '安装运行环境' }))
 
     expect(await screen.findByText('网络不可用或下载连接已中断，可稍后继续。')).toBeInTheDocument()
     expect(screen.queryByText('正在安装')).not.toBeInTheDocument()
@@ -460,7 +460,7 @@ describe('App conversation gate', () => {
     fireEvent.click(await screen.findByRole('button', { name: '确认重置' }, { timeout: 5_000 }))
 
     await waitFor(() => expect(bridge.reset).toHaveBeenCalledWith('RESET_RUNTIME'))
-    expect(await screen.findByRole('button', { name: '安装并进入对话' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '安装运行环境' })).toBeInTheDocument()
   })
 
   it('closes the reset dialog when reset succeeds even if keep-alive status hangs', async () => {
@@ -475,7 +475,7 @@ describe('App conversation gate', () => {
 
     await waitFor(() => expect(bridge.reset).toHaveBeenCalledWith('RESET_RUNTIME'))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(await screen.findByRole('button', { name: '安装并进入对话' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: '安装运行环境' })).toBeInTheDocument()
   })
 
   it('提供保留数据的运行环境修复入口，不走清空重置', async () => {

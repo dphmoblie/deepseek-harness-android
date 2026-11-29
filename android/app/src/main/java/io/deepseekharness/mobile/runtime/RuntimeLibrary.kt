@@ -202,11 +202,10 @@ class RuntimeLibrary(private val store: RuntimeStore) {
      * 挑不出对象（全被锁定，或只剩当前使用/本次要写入的那条）时以 `RUNTIME_LIBRARY_FULL` 明确失败——
      * 用户要的语义是「版本库满了，请先删掉或解锁一个」，而不是「我悄悄替你删了一个锁定的版本」。
      */
-    private fun autoEvictIfNeeded(incomingId: String) {
-        if (canAdd(incomingId)) return
-        val candidate = RuntimeVersionPolicy.evictionCandidate(entries(), incomingId)
+    private fun evictionCandidate(incomingId: String): String? {
+        if (canAdd(incomingId)) return null
+        return RuntimeVersionPolicy.evictionCandidate(entries(), incomingId)
             ?: throw RuntimeFailure("RUNTIME_LIBRARY_FULL", "版本库已满，请先删除或解锁一个版本")
-        delete(candidate)
     }
 
     fun download(source: RuntimeSource, onProgress: ((Long, Long) -> Unit)? = null) {
@@ -217,14 +216,20 @@ class RuntimeLibrary(private val store: RuntimeStore) {
         val digest = source.manifestSha256 ?: throw RuntimeFailure("SOURCE_INCOMPLETE", "缺少运行时清单摘要")
         val http = RuntimeHttp()
         val manifest = RuntimeManifest.parse(http.downloadBytes(uri, digest, RuntimeLimits.MAX_MANIFEST_BYTES), uri.host)
-        autoEvictIfNeeded(manifest.rootfs.sha256)
+        evictionCandidate(manifest.rootfs.sha256)
+        // Retain the partial file for the most recent choice without accumulating unbounded downloads.
+        Files.newDirectoryStream(directory.toPath(), "*.part").use { stream ->
+            stream.filter { it.fileName.toString().removeSuffix(".part").let(ID_PATTERN::matches) }
+                .filter { it.fileName.toString() != "${manifest.rootfs.sha256}.part" }
+                .toList()
+                .forEach { Files.deleteIfExists(it) }
+        }
         val target = path(manifest.rootfs.sha256, ".part").toFile()
-        try {
-            http.downloadFile(manifest.rootfs.url, target, manifest.rootfs.compressedBytes, manifest.rootfs.sha256) { downloaded, total ->
-                onProgress?.invoke(downloaded, total)
-            }
-            retain(manifest, target)
-        } finally { Files.deleteIfExists(target.toPath()) }
+        http.downloadFile(manifest.rootfs.url, target, manifest.rootfs.compressedBytes, manifest.rootfs.sha256) { downloaded, total ->
+            onProgress?.invoke(downloaded, total)
+        }
+        retain(manifest, target, moveArchive = true)
+        Files.deleteIfExists(target.toPath())
     }
     fun manifest(id: String): RuntimeManifest {
         prepare()
@@ -281,36 +286,49 @@ class RuntimeLibrary(private val store: RuntimeStore) {
             }
         }
     }
-    fun retain(manifest: RuntimeManifest, archive: File) {
+    fun retain(manifest: RuntimeManifest, archive: File) = retain(manifest, archive, moveArchive = false)
+
+    private fun retain(manifest: RuntimeManifest, archive: File, moveArchive: Boolean) {
         prepare()
         sweepBroken()
         val id = manifest.rootfs.sha256
-        autoEvictIfNeeded(id)
+        val evictedId = evictionCandidate(id)
         val destination = path(id, ".bundle")
-        if (!Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
-            val temporary = Files.createTempFile(directory.toPath(), "download-", ".part")
-            try {
-                Os.chmod(temporary.toString(), 0x180)
-                Files.newInputStream(archive.toPath(), LinkOption.NOFOLLOW_LINKS).use { input ->
-                    Files.newOutputStream(temporary, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { output -> input.copyTo(output) }
-                }
-                verify(temporary.toFile(), manifest)
-                Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE)
-            } finally { Files.deleteIfExists(temporary) }
-        } else verify(destination.toFile(), manifest)
         val target = path(id, ".json")
         val pending = Files.createTempFile(directory.toPath(), "manifest-", ".part")
         try {
             Os.chmod(pending.toString(), 0x180)
             Files.write(pending, manifest.rawBytes)
-            Files.move(pending, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            if (!validArchive(destination.toFile(), manifest)) {
+                if (moveArchive) {
+                    Files.move(archive.toPath(), destination, StandardCopyOption.ATOMIC_MOVE)
+                } else {
+                    val temporary = Files.createTempFile(directory.toPath(), "download-", ".part")
+                    try {
+                        Os.chmod(temporary.toString(), 0x180)
+                        Files.newInputStream(archive.toPath(), LinkOption.NOFOLLOW_LINKS).use { input ->
+                            Files.newOutputStream(temporary, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { output ->
+                                input.copyTo(output)
+                            }
+                        }
+                        verify(temporary.toFile(), manifest)
+                        Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE)
+                    } finally { Files.deleteIfExists(temporary) }
+                }
+            }
+            // 已验证归档落盘后才出版清单，旧候选仍完整保留。
+            Files.move(pending, target, StandardCopyOption.ATOMIC_MOVE)
         } finally { Files.deleteIfExists(pending) }
-        // 归档时间只在条目第一次落地时写：重下同一个版本不该把它刷新成「最新下载」，
-        // 否则每次重下都会把这条挪到淘汰顺序的末尾，等于变相永久保命。
-        if (!Files.exists(path(id, META_SUFFIX), LinkOption.NOFOLLOW_LINKS)) {
-            val landedAt = try { Files.getLastModifiedTime(path(id, ".bundle"), LinkOption.NOFOLLOW_LINKS).toMillis() } catch (_: Throwable) { 0L }
-            writeMeta(id, LibraryMeta(pinned = false, downloadedAt = landedAt))
-        }
+        // 无 sidecar 的新条目以归档时间排序。旧条目的锁定状态与首次下载时间保持原样。
+        evictedId?.let { delete(it) }
+    }
+
+    private fun validArchive(file: File, manifest: RuntimeManifest): Boolean = try {
+        verify(file, manifest)
+        true
+    } catch (failure: RuntimeFailure) {
+        if (failure.code != "ARCHIVE_DIGEST_MISMATCH") throw failure
+        false
     }
     fun copyArchive(id: String, destination: File) {
         val manifest = manifest(id)

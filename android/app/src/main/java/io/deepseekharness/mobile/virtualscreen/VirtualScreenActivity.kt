@@ -25,7 +25,9 @@ import io.deepseekharness.mobile.AppListAccess
 import io.deepseekharness.mobile.AppThemePreference
 import io.deepseekharness.mobile.AppOrientationPreference
 import io.deepseekharness.mobile.AppLanguage
+import io.deepseekharness.mobile.AppForeground
 import io.deepseekharness.mobile.R
+import io.deepseekharness.mobile.runtime.TaskNotification
 import io.deepseekharness.mobile.shizuku.DeviceShellAccess
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -481,6 +483,18 @@ class VirtualScreenActivity : Activity() {
         applyWidth = { applyPagePreviewSize(it) },
         persistWidth = { VirtualScreenPreferences.saveOverlayWidth(this, it) },
     )
+
+    override fun onStart() {
+        super.onStart()
+        AppForeground.onActivityStarted()
+        TaskNotification.clear(this)
+    }
+
+    override fun onStop() {
+        AppForeground.onActivityStopped()
+        TaskNotification.refreshTaskStatus(this)
+        super.onStop()
+    }
 
     override fun onResume() {
         super.onResume()

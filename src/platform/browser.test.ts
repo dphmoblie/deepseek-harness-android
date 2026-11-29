@@ -385,8 +385,9 @@ describe('浏览器桥的更新渠道与应用自更新', () => {
   it('没有可下载安装的 APK：下载、安装与授权页都如实拒绝，不假装成功', async () => {
     const bridge = createBrowserBridge()
 
-    await expect(bridge.downloadAppUpdate()).rejects.toThrow('浏览器模式下不能下载安装包')
-    await expect(bridge.installAppUpdate()).rejects.toThrow('浏览器模式下不能安装应用')
+    const candidate = { version: '0.2.1', sha256: 'a'.repeat(64) }
+    await expect(bridge.downloadAppUpdate(candidate)).rejects.toThrow('浏览器模式下不能下载安装包')
+    await expect(bridge.installAppUpdate(candidate)).rejects.toThrow('浏览器模式下不能安装应用')
     await expect(bridge.openAppUpdateInstallSettings()).rejects.toThrow('浏览器模式下不能打开安装授权页面')
     await expect(bridge.getAppUpdateInstallPermission()).resolves.toEqual({ granted: false })
   })
