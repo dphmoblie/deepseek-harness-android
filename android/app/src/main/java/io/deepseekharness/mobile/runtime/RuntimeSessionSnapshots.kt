@@ -15,17 +15,37 @@ import java.util.Locale
 import java.util.UUID
 
 internal interface SnapshotCipher {
-    fun encrypt(source: File, destination: File)
+    fun encrypt(source: File, destination: File, maxBytes: Long): Long
     fun decrypt(source: File, destination: File, requireEncrypted: Boolean)
     fun plaintextBytes(file: File, requireEncrypted: Boolean): Long
 }
 
 internal object PlaintextSnapshotCipher : SnapshotCipher {
-    override fun encrypt(source: File, destination: File) { Files.copy(source.toPath(), destination.toPath()) }
+    override fun encrypt(source: File, destination: File, maxBytes: Long): Long =
+        source.inputStream().use { input ->
+            destination.outputStream().use { output ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                var written = 0L
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    requireSnapshotCapacity(count, maxBytes - written)
+                    output.write(buffer, 0, count)
+                    written += count
+                }
+                written
+            }
+        }
     override fun decrypt(source: File, destination: File, requireEncrypted: Boolean) {
         Files.copy(source.toPath(), destination.toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
     override fun plaintextBytes(file: File, requireEncrypted: Boolean): Long = Files.size(file.toPath())
+}
+
+internal fun requireSnapshotCapacity(bytes: Int, remaining: Long) {
+    if (bytes > remaining) {
+        throw RuntimeFailure(RuntimeSessionSnapshotCodes.TOO_LARGE, "会话数据超过快照容量上限，未生成快照")
+    }
 }
 
 /**
@@ -570,13 +590,7 @@ internal class RuntimeSessionSnapshots(
                 if (parent != null && !existsNoFollow(parent) && !parent.mkdirs()) {
                     throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法创建快照目录")
                 }
-                cipher.encrypt(entry.source, destination)
-                val written = cipher.plaintextBytes(destination, requireEncrypted = true)
-                if (written < 0) throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法校验写入的快照文件")
-                if (written > maxBytes - actualBytes) {
-                    throw RuntimeFailure(RuntimeSessionSnapshotCodes.TOO_LARGE, "会话数据超过快照容量上限，未生成快照")
-                }
-                actualBytes += written
+                actualBytes += cipher.encrypt(entry.source, destination, maxBytes - actualBytes)
             }
             val metadata = File(target, RuntimeSessionSnapshotLimits.METADATA_FILE).toPath()
             val pending = Files.createTempFile(target.toPath(), ".snapshot-", ".part")

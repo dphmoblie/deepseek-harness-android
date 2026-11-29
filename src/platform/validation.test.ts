@@ -2055,7 +2055,8 @@ describe('运行时会话快照校验', () => {
     expect(validateRuntimeSessionSnapshotState(state({ snapshots: [snapshot({ createdAt: '2023-11-14T22:13:21+08:00' })] })).snapshots)
       .toHaveLength(1)
 
-    for (const bytes of [0, -1, 1.5, 536870913, null]) {
+    expect(validateRuntimeSessionSnapshotState(state({ snapshots: [snapshot({ bytes: 0 })] })).snapshots[0].bytes).toBe(0)
+    for (const bytes of [-1, 1.5, 536870913, null]) {
       expect(() => validateRuntimeSessionSnapshotState(state({ snapshots: [snapshot({ bytes })] })), String(bytes))
         .toThrow('运行时会话快照大小格式无效')
     }

@@ -199,7 +199,7 @@ internal class HarnessVersions(private val context: Context, private val store: 
     companion object {
         /** npm 前端不经打包降级，当前官方产物里的静态初始化块要求 Chromium 94。 */
         internal fun supportsIndependentFrontend(version: String?): Boolean =
-            version?.substringBefore('.')?.toIntOrNull()?.let { it >= 94 } ?: true
+            version?.substringBefore('.')?.toIntOrNull()?.let { it >= 94 } == true
 
         const val BUNDLED = "bundled"
         const val GUEST_HOME = "/root/.dsh-mobile/harness-versions"

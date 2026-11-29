@@ -46,6 +46,26 @@ class RuntimePreservePolicyTest {
     }
 
     @Test
+    fun retainedRotationContinuesAfterEachRename() {
+        assertEquals(
+            RuntimePreservePolicy.RetainedRecovery.REPLACE,
+            RuntimePreservePolicy.retainedRecovery(true, true, true, true),
+        )
+        assertEquals(
+            RuntimePreservePolicy.RetainedRecovery.FINISH_MANIFEST,
+            RuntimePreservePolicy.retainedRecovery(false, true, true, false),
+        )
+        assertEquals(
+            RuntimePreservePolicy.RetainedRecovery.COMPLETE,
+            RuntimePreservePolicy.retainedRecovery(false, false, true, true),
+        )
+        assertEquals(
+            RuntimePreservePolicy.RetainedRecovery.INCOMPLETE,
+            RuntimePreservePolicy.retainedRecovery(false, true, false, false),
+        )
+    }
+
+    @Test
     fun preservesOnlyWhitelistedGuestData() {
         // $DSH_HOME 下的用户数据；每一项都由 dsh 源码确认过出处。
         assertTrue(RuntimePreservePolicy.shouldPreserve("sessions"))

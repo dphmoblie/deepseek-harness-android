@@ -927,6 +927,11 @@ jobs:
           name: ubuntu-git-corresponding-source
           path: /tmp/git-source
 
+      - name: Set up APK inspection tool
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: 'build-tools;35.0.0'
+
       - name: Create draft release with assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -949,8 +954,14 @@ jobs:
               NAME="DeepSeek Harness Android v${APP_VERSION} 测试版 #${{ github.run_number }}"
               PRE="true"
             fi
-            APK="$(ls /tmp/apk/*.apk | head -n1)"
-            test -n "$APK"
+            APK=/tmp/apk/app-release.apk
+            test -s "$APK"
+            export PATH="${ANDROID_HOME}/build-tools/35.0.0:${PATH}"
+            APK_VERSION="$(aapt2 dump badging "$APK" | sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p")"
+            if [[ "v${APK_VERSION}" != "$TAG" ]]; then
+              echo "::error::APK 版本 ${APK_VERSION:-（无法读取）} 与发布标签 ${TAG} 不一致。"
+              exit 1
+            fi
             test -f /tmp/runtime/rootfs.bundle
             test -f /tmp/runtime/runtime-manifest.json
             test -s /tmp/proot-source/proot-corresponding-source.tar.gz
@@ -1005,7 +1016,7 @@ jobs:
             # 这样 checksums.txt 能把它一起登记进去（发布前复核要求清单与目录完全一致）。
             # 生成逻辑在脚本里（scripts/release-manifest.py），本地夹具测试会真跑它。
             python3 scripts/release-manifest.py \
-              --version "${APP_VERSION}" \
+              --version "$APK_VERSION" \
               --tag "$TAG" \
               --release-type "$RELEASE_TYPE" \
               --commit "$GITHUB_SHA" \
@@ -1322,7 +1333,7 @@ jobs:
           working-directory: android
           script: >-
             ./gradlew :app:connectedDebugAndroidTest -PdshWebViewSmoke=true
-            -Pandroid.testInstrumentationRunnerArguments.class=io.deepseekharness.mobile.LegacyWebViewCompatTest,io.deepseekharness.mobile.runtime.MailboxDirectoryExchangeTest
+            -Pandroid.testInstrumentationRunnerArguments.class=io.deepseekharness.mobile.LegacyWebViewCompatTest,io.deepseekharness.mobile.runtime.MailboxDirectoryExchangeTest,io.deepseekharness.mobile.runtime.RuntimeMaintenanceRecoveryInstrumentedTest,io.deepseekharness.mobile.runtime.RuntimeTerminalPluginBackupInstrumentedTest
 
       - name: Upload instrumented test reports
         if: failure()

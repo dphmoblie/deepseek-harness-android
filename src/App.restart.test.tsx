@@ -13,6 +13,22 @@ import { App } from './App'
 describe('停止后重新打开 Harness', () => {
   beforeEach(beforeEachAppTest)
 
+  it('首页状态超时后仍接收原生接管完成的完整快照', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      let finishState!: (state: RuntimeState) => void
+      bridge.getState.mockImplementationOnce(() => new Promise(resolve => { finishState = resolve }))
+      render(<App />)
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+      expect(screen.getByRole('heading', { name: '运行环境出现问题' })).toBeVisible()
+      act(() => finishState(readyState))
+      await waitFor(() => expect(screen.getByRole('button', { name: '打开对话' })).toBeEnabled())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('返回设置后再次打开运行中的 Harness，不重复启动服务', async () => {
     // 运行中才有「已启动、不要再启动」这条语义；夹具直接给运行态，不靠开机自动启动凑出来。
     bridge.getState.mockResolvedValue({ ...runningState })

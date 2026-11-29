@@ -106,7 +106,7 @@ class MobileRuntimeController(
         }
         val target = if (operation == "select" && version == HarnessVersions.BUNDLED) version else HarnessPackageCatalog.requireVersion(version)
         if (operation == "select" && target != HarnessVersions.BUNDLED && !harnessVersions.supportsIndependentFrontend()) {
-            throw RuntimeFailure("HARNESS_WEBVIEW_INCOMPATIBLE", "当前系统 WebView 版本过旧，请使用内置 Harness 或更新系统 WebView。")
+            throw RuntimeFailure("HARNESS_WEBVIEW_INCOMPATIBLE", "请使用内置 Harness。切换到此版本需要系统 WebView 94 或更高版本。")
         }
         if (terminals.hasRuntimeSessions()) throw RuntimeFailure("RUNTIME_BUSY", "请先关闭 Ubuntu 终端再管理 Harness 版本")
         if (operation != "select" && supervisor.isRunning()) throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness，再安装或删除版本")
@@ -698,8 +698,6 @@ class MobileRuntimeController(
         operation()
     }
 
-    data class SettingsSaveResult(val settings: RuntimeSettings, val restartFailure: Exception?)
-
     fun saveSettings(
         settings: RuntimeSettings,
         providerApiKeyUpdates: Map<ModelProvider, String>,
@@ -711,14 +709,15 @@ class MobileRuntimeController(
         defaultModels: Map<ModelProvider, String>? = null,
         prewarmHarnessUpdate: Boolean? = settings.prewarmHarness,
         pageNetworkAccessUpdate: PageNetworkAccess? = settings.pageNetworkAccess,
-    ): SettingsSaveResult = lifecycleLock.withLock {
+        onSaved: (RuntimeSettings, Boolean) -> Unit,
+        onRestarted: (Exception?) -> Unit,
+    ) = lifecycleLock.withLock {
         ensureOpen()
         val modelConfigurationChanged = providerApiKeyUpdates.isNotEmpty() || clearedProviderApiKeys.isNotEmpty() ||
             customProviderApiKeyUpdates.isNotEmpty() || clearedCustomProviderApiKeys.isNotEmpty() ||
             customProviders != store.settings().customModelProviders
-        val launchConfigurationChanged = modelConfigurationChanged
-        val restartHarness = launchConfigurationChanged && supervisor.isRunning()
-        if (launchConfigurationChanged) supervisor.stop()
+        val restartHarness = modelConfigurationChanged && supervisor.isRunning()
+        val startEpoch = supervisor.currentStartEpoch()
         val saved = store.saveSettings(
             settings,
             providerApiKeyUpdates,
@@ -731,13 +730,24 @@ class MobileRuntimeController(
             prewarmHarnessUpdate = prewarmHarnessUpdate,
             pageNetworkAccessUpdate = pageNetworkAccessUpdate,
         )
-        val restartFailure = try {
-            if (restartHarness) supervisor.startHarness()
-            null
-        } catch (error: Exception) {
-            error
+        if (!restartHarness) {
+            onSaved(saved, false)
+            return@withLock
         }
-        SettingsSaveResult(saved, restartFailure)
+        operations.begin()
+        try {
+            onSaved(saved, true)
+            val restartFailure = try {
+                supervisor.stop()
+                supervisor.startHarness(startEpoch)
+                null
+            } catch (error: Exception) {
+                error
+            }
+            onRestarted(restartFailure)
+        } finally {
+            operations.end()
+        }
     }
 
     fun stopRuntime(): RuntimeStateSnapshot {

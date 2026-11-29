@@ -1288,7 +1288,7 @@ class MobileRuntimePlugin : Plugin() {
 
     @PluginMethod
     fun saveSettings(call: PluginCall) {
-        execute(call) {
+        execute(call, resolveOnReturn = false) {
             val fontSize = call.getInt("terminalFontSize")
                 ?: throw RuntimeFailure("SETTINGS_INVALID", "终端字号缺失")
             val providerApiKeyUpdates = RuntimeValidation.providerApiKeyUpdates(call.getObject("providerApiKeys"))
@@ -1328,7 +1328,7 @@ class MobileRuntimePlugin : Plugin() {
                 // 同上：省略时保留原生侧已有档位。
                 pageNetworkAccessUpdate ?: PageNetworkAccess.APP,
             )
-            val result = controller.saveSettings(
+            controller.saveSettings(
                 settings,
                 providerApiKeyUpdates,
                 clearedProviderApiKeys,
@@ -1339,15 +1339,23 @@ class MobileRuntimePlugin : Plugin() {
                 defaultModels = defaultModels,
                 prewarmHarnessUpdate = prewarmHarnessUpdate,
                 pageNetworkAccessUpdate = pageNetworkAccessUpdate,
+                onSaved = { saved, restartPending ->
+                    call.resolve(saved.toJs().put("restartPending", restartPending))
+                    runCatching { applyKeepScreenAwake(saved.keepScreenAwake) }
+                    runCatching { syncOverlayBallService(controller.store.overlayBallEnabled()) }
+                    if (!restartPending) runCatching { syncKeepAliveService(saved.keepRuntimeInBackground) }
+                },
+                onRestarted = { failure ->
+                    runCatching { syncKeepAliveService(controller.store.keepRuntimeInBackground()) }
+                    if (!destroying.get()) {
+                        notifyListeners("settingsHarnessRestart", JSObject()
+                            .put("state", controller.state().toJs())
+                            .apply { failure?.let { put("errorCode", failureCode(it)) } },
+                        )
+                    }
+                },
             )
-            val saved = result.settings
-            applyKeepScreenAwake(saved.keepScreenAwake)
-            syncKeepAliveService(saved.keepRuntimeInBackground)
-            // 菜单可能与本次保存并发关闭悬浮球；服务启停以同步瞬间的单字段真值为准。
-            syncOverlayBallService(controller.store.overlayBallEnabled())
-            saved.toJs().apply {
-                result.restartFailure?.let { put("restartErrorCode", failureCode(it)) }
-            }
+            null
         }
     }
 
@@ -4826,13 +4834,13 @@ class MobileRuntimePlugin : Plugin() {
         else -> "prompt"
     }
 
-    private fun execute(call: PluginCall, operation: () -> JSObject?): Boolean {
+    private fun execute(call: PluginCall, resolveOnReturn: Boolean = true, operation: () -> JSObject?): Boolean {
         if (destroying.get()) {
             rejectRuntimeClosed(call)
             return false
         }
         return try {
-            executor.execute(PluginTask(call, operation))
+            executor.execute(PluginTask(call, resolveOnReturn, operation))
             true
         } catch (_: RejectedExecutionException) {
             rejectRuntimeClosed(call)
@@ -4885,7 +4893,7 @@ class MobileRuntimePlugin : Plugin() {
         if (destroying.get()) {
             rejectRuntimeClosed(call)
         } else if (runtimeLoaded.count != 0L) {
-            execute(call, operation)
+            execute(call, operation = operation)
         } else {
             resolveSafely(call) {
                 requireRuntimeLoaded()
@@ -4904,14 +4912,15 @@ class MobileRuntimePlugin : Plugin() {
         }
     }
 
-    private fun resolveSafely(call: PluginCall, operation: () -> JSObject?) {
+    private fun resolveSafely(call: PluginCall, resolveOnReturn: Boolean = true, operation: () -> JSObject?) {
         try {
             val result = operation()
+            if (!resolveOnReturn) return
             if (result == null) call.resolve() else call.resolve(result)
         } catch (failure: RuntimeFailure) {
-            call.reject(failure.message ?: "操作失败", failure.code)
+            if (!call.isReleased) call.reject(failure.message ?: "操作失败", failure.code)
         } catch (_: Throwable) {
-            call.reject("本机运行时操作失败", "INTERNAL_ERROR")
+            if (!call.isReleased) call.reject("本机运行时操作失败", "INTERNAL_ERROR")
         }
     }
 
@@ -4978,13 +4987,14 @@ class MobileRuntimePlugin : Plugin() {
 
     private inner class PluginTask(
         private val call: PluginCall,
+        private val resolveOnReturn: Boolean,
         private val operation: () -> JSObject?,
     ) : Runnable {
         override fun run() {
             if (destroying.get()) {
                 rejectRuntimeClosed()
             } else {
-                resolveSafely(call) {
+                resolveSafely(call, resolveOnReturn) {
                     runtimeLoaded.await()
                     requireRuntimeLoaded()
                     operation()

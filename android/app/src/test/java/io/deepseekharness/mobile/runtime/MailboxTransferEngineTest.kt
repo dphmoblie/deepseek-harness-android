@@ -13,6 +13,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 
 /**
  * 投递区与共享目录合并搬运核心（[MailboxTransferEngine]）及桥参数解析的真实文件系统测试。
@@ -97,6 +98,75 @@ class MailboxTransferEngineTest {
         assertEquals(artifactNames + bundles, output.list().orEmpty().toSet())
         bundles.forEach { name -> assertEquals(artifactNames, File(output, name).list().orEmpty().toSet()) }
         artifactNames.forEach { assertEquals("existing $it", File(output, it).readText()) }
+    }
+
+    @Test
+    fun `retry cleans only interrupted exports owned by the app`() {
+        val workspace = temporaryFolder.newFolder("recovery-workspace")
+        File(workspace, "note.txt").writeText("current contents")
+        val parent = temporaryFolder.newFolder("recovery-parent")
+        val output = temporaryFolder.newFolder("recovery-output")
+        val hash = MailboxDigest.hex(MessageDigest.getInstance("SHA-256").digest(output.toPath().toRealPath().toString().toByteArray()))
+        val records = File(parent, "mailbox-exports/$hash").apply { mkdirs() }
+        val token = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+        fun previousExport(id: String, prefix: String, owner: String = token): File {
+            File(records, id).writeText(token)
+            return File(output, "$prefix$id").apply {
+                mkdir()
+                File(this, ".dsh-export-owner").writeText(owner)
+                File(this, RuntimeMailboxLayout.EXPORT_TAR_NAME).writeText("previous contents")
+            }
+        }
+
+        val interrupted = previousExport("11111111-1111-4111-8111-111111111111", ".dsh-export-")
+        val mismatched = previousExport("22222222-2222-4222-8222-222222222222", ".dsh-export-", "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb")
+        val published = previousExport("33333333-3333-4333-8333-333333333333", "dsh-workspace-")
+        val extra = previousExport("44444444-4444-4444-8444-444444444444", ".dsh-export-")
+        val extraFile = File(extra, "personal.txt").apply { writeText("keep me") }
+        val unowned = File(output, ".dsh-export-personal").apply { mkdir() }
+        val emptied = previousExport("55555555-5555-4555-8555-555555555555", ".dsh-export-")
+        assertTrue(File(emptied, RuntimeMailboxLayout.EXPORT_TAR_NAME).delete())
+
+        MailboxTransferEngine(workspace, parent).exportWorkspaceToDirectory(null, output)
+
+        assertTrue(!interrupted.exists())
+        assertTrue(!emptied.exists())
+        assertTrue(mismatched.isDirectory)
+        assertTrue(unowned.isDirectory)
+        assertEquals("keep me", extraFile.readText())
+        assertEquals("previous contents", File(published, RuntimeMailboxLayout.EXPORT_TAR_NAME).readText())
+        assertTrue(!File(published, ".dsh-export-owner").exists())
+        assertEquals(listOf("44444444-4444-4444-8444-444444444444"), records.list().orEmpty().toList())
+    }
+
+    @Test
+    fun `import retry recovers private staging before and after directory exchange`() {
+        val parent = temporaryFolder.newFolder("retry-import-parent")
+        val workspace = File(parent, "current/root/1").apply { mkdirs() }
+        val source = temporaryFolder.newFolder("retry-import-source")
+        val committed = File(workspace, "mailbox-import/current.txt").apply {
+            parentFile!!.mkdirs()
+            writeText("installed contents")
+        }
+        val interrupted = File(parent, "mailbox-staging-11111111-1111-4111-8111-111111111111").apply { mkdir() }
+        File(interrupted, "partial-file").writeText("partial")
+        val exchanged = File(parent, "mailbox-staging-22222222-2222-4222-8222-222222222222").apply { mkdir() }
+        File(exchanged, "old-file").writeText("previous contents")
+        val unrelated = File(parent, "mailbox-staging-personal").apply { mkdir() }
+        File(unrelated, "personal.txt").writeText("keep me")
+        val shared = File(source, "mailbox-staging-33333333-3333-4333-8333-333333333333").apply { mkdir() }
+        File(shared, "personal.txt").writeText("also keep me")
+
+        val failure = assertThrows(RuntimeFailure::class.java) {
+            MailboxTransferEngine(workspace, parent).importFromDirectory(source)
+        }
+
+        assertEquals(MailboxCodes.INPUT_INVALID, failure.code)
+        assertTrue(!interrupted.exists())
+        assertTrue(!exchanged.exists())
+        assertEquals("installed contents", committed.readText())
+        assertEquals("keep me", File(unrelated, "personal.txt").readText())
+        assertEquals("also keep me", File(shared, "personal.txt").readText())
     }
 
     @Test

@@ -51,6 +51,7 @@ export type FilesRoot = { kind: 'mailbox'; root: MailboxRoot } | { kind: 'storag
 
 interface FilesScreenProps {
   busy: string | null
+  failedDirectoryPath?: string
   /** 投递区状态：null 表示尚未读到快照。 */
   mailbox: MailboxState | null
   mailboxReadFailed: boolean
@@ -92,6 +93,7 @@ interface FilesScreenProps {
 
 export function FilesScreen({
   busy,
+  failedDirectoryPath,
   mailbox,
   mailboxReadFailed,
   mailboxDirectory,
@@ -149,7 +151,8 @@ export function FilesScreen({
     : (storageDirectory?.guestPath === filesRoot.guestPath && selectedStorageEntry?.available ? storageDirectory : null)
   const activeDirectoryReadFailed = browsingMailbox ? mailboxDirectoryReadFailed : storageDirectoryReadFailed
   const activeRootAvailable = browsingMailbox ? mailboxAvailable : selectedStorageEntry?.available === true
-  const activePathSegments = activeDirectory?.path ? activeDirectory.path.split('/') : []
+  const activePath = activeDirectoryReadFailed ? failedDirectoryPath : activeDirectory?.path
+  const activePathSegments = activePath?.split('/') ?? []
   const activeRootLabel = browsingMailbox
     ? filesRoot.root
     : (selectedStorageEntry?.displayName ?? filesRoot.guestPath)
@@ -201,7 +204,7 @@ export function FilesScreen({
     || busy === 'external-file-share'
     || busy === 'external-file-open'
   const canCreateActiveFolder = activeRootAvailable && activeDirectory !== null && !activeDirectoryReadFailed && busy === null
-  const canTransferWorkspace = activeRootAvailable && busy === null
+  const canTransferWorkspace = activeRootAvailable && activeDirectory !== null && !activeDirectoryReadFailed && busy === null
   const exportToCurrentLabel = (!browsingMailbox || (filesRoot.root === 'outbox' && Boolean(activeDirectory?.path)))
     ? t("导出到当前目录")
     : t("导出工作区")
@@ -423,7 +426,7 @@ export function FilesScreen({
                 type="button"
                 className="button secondary small"
                 disabled={busy !== null}
-                onClick={() => onOpenFilesDirectory(activeDirectory?.path)}
+                onClick={() => onOpenFilesDirectory(failedDirectoryPath)}
               >
                 {t("重试")}
               </button>
@@ -489,7 +492,7 @@ export function FilesScreen({
 
         {/* 统一工作区导入/导出操作栏：对内置投递目录和已授权共享目录同等生效 */}
         <div className="files-transfer-bar" role="region" aria-label={t("工作区导入与导出")}>
-          {activeRootAvailable && (
+          {activeRootAvailable && activeDirectory !== null && !activeDirectoryReadFailed && (
             <p className="mailbox-meta">
               {visibleTars.length > 0
                 ? `${t("可导入的 tar：")}${visibleTars.map(item => `${item.name} (${formatBytes(item.bytes)})`).join('、')}`

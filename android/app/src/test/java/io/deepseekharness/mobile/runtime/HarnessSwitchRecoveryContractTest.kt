@@ -8,7 +8,10 @@ import org.junit.Test
 /** 无设备时固定恢复入口的接线；profile 未修复前不能丢掉重试依据。 */
 class HarnessSwitchRecoveryContractTest {
     @Test
-    fun chromiumBelowTheIndependentFrontendBaselineCanStillSwitchToBundled() {
+    fun unknownOrOldChromiumCanStillSwitchToBundled() {
+        assertFalse(HarnessVersions.supportsIndependentFrontend(null))
+        assertFalse(HarnessVersions.supportsIndependentFrontend(""))
+        assertFalse(HarnessVersions.supportsIndependentFrontend("vendor-webview"))
         assertFalse(HarnessVersions.supportsIndependentFrontend("74.0.3729.185"))
         assertFalse(HarnessVersions.supportsIndependentFrontend("93.0.4577.82"))
         assertTrue(HarnessVersions.supportsIndependentFrontend("94.0.4606.85"))

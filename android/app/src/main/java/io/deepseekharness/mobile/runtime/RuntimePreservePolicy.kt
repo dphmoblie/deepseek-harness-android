@@ -456,6 +456,20 @@ object RuntimePreservePolicy {
 
     internal enum class PairRecovery { KEEP, RESTORE_ROOT, RESTORE_PAIR, RESTORE_MANIFEST, FINISH_PROMOTION, CLEAN_INCOMPLETE }
 
+    internal enum class RetainedRecovery { REPLACE, FINISH_MANIFEST, COMPLETE, INCOMPLETE }
+
+    internal fun retainedRecovery(
+        backupRoot: Boolean,
+        backupManifest: Boolean,
+        retainedRoot: Boolean,
+        retainedManifest: Boolean,
+    ): RetainedRecovery = when {
+        backupRoot && backupManifest -> RetainedRecovery.REPLACE
+        !backupRoot && backupManifest && retainedRoot && !retainedManifest -> RetainedRecovery.FINISH_MANIFEST
+        !backupRoot && !backupManifest && retainedRoot && retainedManifest -> RetainedRecovery.COMPLETE
+        else -> RetainedRecovery.INCOMPLETE
+    }
+
     internal fun interruptedPairRecovery(
         currentRoot: Boolean,
         currentManifest: Boolean,

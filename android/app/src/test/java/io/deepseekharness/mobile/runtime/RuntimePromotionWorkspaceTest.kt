@@ -17,6 +17,17 @@ class RuntimePromotionWorkspaceTest {
         File("src/main/java/io/deepseekharness/mobile/runtime/$relative").readText()
 
     @Test
+    fun interruptedResetResumesBeforeThePromotionRecoveryPath() {
+        val installer = read("RuntimeInstaller.kt")
+        val reset = installer.substringAfter("fun resetWorkspace()").substringBefore("fun switchToRetained()")
+        assertTrue(reset.indexOf("recordPromotion(it, RESET_STEP)") in 0 until reset.indexOf("finishReset(nonce)"))
+        assertTrue(reset.indexOf("stageUserDataBeforeRemoval(writeEmptyReport = false, nonce = nonce)")
+            in 0 until reset.indexOf("cleanupIfPresent(store.currentRoot)"))
+        val recover = installer.substringAfter("fun recoverPendingPromotion()").substringBefore("private data class PromotionJournal")
+        assertTrue(recover.indexOf("finishReset(nonce)") in 0 until recover.indexOf("recoverRuntimePair("))
+    }
+
+    @Test
     fun `安装与切版本都走整树保留，并把排除表交给合并`() {
         val installer = read("RuntimeInstaller.kt")
         assertTrue(

@@ -328,27 +328,36 @@ describe('文件管理（投递区与共享目录同一个浏览器）', () => {
   it('读共享目录失败时如实提示，并且重试真的再读一次', async () => {
     bridge.getStorageDirs.mockResolvedValue(dirsState([dirEntry()]))
     bridge.getStorageDirectory
-      .mockRejectedValueOnce(new Error('boom'))
-      .mockResolvedValue({
+      .mockResolvedValueOnce({
         guestPath: '/mnt/user/1',
         path: undefined,
         entries: [{ name: '照片', kind: 'directory', bytes: 0 }],
         truncated: false,
       })
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValue({ guestPath: '/mnt/user/1', path: '照片', entries: [], truncated: false })
 
     render(<App />)
     await waitFor(() => expect(bridge.getStorageDirs).toHaveBeenCalledTimes(1))
     await openFilesPage()
 
     fireEvent.click(screen.getByRole('tab', { name: 'DSH-1' }))
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('无法读取当前目录，请重试')
+    fireEvent.click(await screen.findByText('照片'))
+    const alert = (await screen.findByText('无法读取当前目录，请重试')).closest('[role="alert"]') as HTMLElement
     // 读失败不能说成「目录是空的」：空目录与读不到是两件事。
     expect(screen.queryByText('当前目录为空')).toBeNull()
+    const importButton = screen.getByRole('button', { name: '导入到工作区' })
+    const exportButton = screen.getByRole('button', { name: '导出到当前目录' })
+    expect(importButton).toBeDisabled()
+    expect(exportButton).toBeDisabled()
+    fireEvent.click(importButton)
+    fireEvent.click(exportButton)
+    expect(bridge.importMailbox).not.toHaveBeenCalled()
+    expect(bridge.exportMailbox).not.toHaveBeenCalled()
 
     fireEvent.click(within(alert).getByRole('button', { name: '重试' }))
-    await waitFor(() => expect(bridge.getStorageDirectory).toHaveBeenCalledTimes(2))
-    expect(await screen.findByText('照片')).toBeVisible()
+    await waitFor(() => expect(bridge.getStorageDirectory).toHaveBeenNthCalledWith(3, '/mnt/user/1', '照片'))
+    await waitFor(() => expect(importButton).toBeEnabled())
     expect(screen.queryByText('无法读取当前目录，请重试')).toBeNull()
   })
 })

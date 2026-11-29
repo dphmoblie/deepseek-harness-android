@@ -418,7 +418,7 @@ export const korean: Readonly<Record<string, string>> = {
   "Harness 本机端口已被占用，请停止占用端口的程序后重试。": "Harness 본기 포트가 사용 중입니다. 해당 포트를 사용하는 프로그램을 종료한 뒤 다시 시도하세요.",
   "Harness 运行模块不完整。": "Harness 실행 모듈이 불완전합니다.",
   "Harness 原生模块无法在当前设备运行。": "Harness 네이티브 모듈을 현재 기기에서 실행할 수 없습니다.",
-  "当前系统 WebView 版本过旧，请使用内置 Harness 或更新系统 WebView。": "시스템 WebView 버전이 오래되었습니다. 내장 Harness를 사용하거나 WebView를 업데이트한 후 전환하세요.",
+  "请使用内置 Harness。切换到此版本需要系统 WebView 94 或更高版本。": "내장 Harness를 사용하세요. 이 버전으로 전환하려면 시스템 WebView 94 이상이 필요합니다.",
   "可用更新已变化，请核对最新版本后重试。": "사용 가능한 업데이트가 변경되었습니다. 최신 버전을 확인한 후 다시 시도하세요.",
   "Harness 首次启动超时，请重试或先打开 Ubuntu 终端检查环境。": "Harness 첫 실행이 시간 초과되었습니다. 다시 시도하거나 Ubuntu 터미널을 먼저 열어 환경을 확인하세요.",
   "Harness 在完成启动前已退出。": "Harness가 시작을 마치기 전에 종료되었습니다.",
