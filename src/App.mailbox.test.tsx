@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { availableMailbox, beforeEachAppTest, bridge, openFilesPage, storageAccess, unavailableMailbox } from './__tests__/appTestHarness'
+import type { MailboxImportResult } from './platform/types'
 
 vi.mock('./platform/native', () => ({ runtimeBridge: bridge }))
 vi.mock('./components/TerminalPanel', () => ({
@@ -70,6 +71,71 @@ describe('投递区', () => {
     expect(screen.queryByRole('button', { name: /去开启「所有文件访问」/ })).toBeNull()
     expect(screen.getByRole('button', { name: /导入到工作区/ })).toBeDisabled()
     expect(screen.getByRole('button', { name: /导出工作区/ })).toBeDisabled()
+  })
+
+  it('从系统授权页仅收到 focus 时，立即读取目录并解锁搬运', async () => {
+    render(<App />)
+    await openFilesPage()
+    fireEvent.click(await screen.findByRole('button', { name: /去开启「所有文件访问」/ }))
+    await waitFor(() => expect(bridge.openAllFilesAccessSettings).toHaveBeenCalledTimes(1))
+    expect(bridge.getMailboxDirectory).not.toHaveBeenCalled()
+
+    bridge.getMailboxState.mockResolvedValue(availableMailbox)
+    bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
+    fireEvent.focus(window)
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '导入到工作区' })).toBeEnabled())
+    expect(bridge.getMailboxDirectory).toHaveBeenCalledWith('inbox', undefined)
+    expect(screen.getByRole('button', { name: '导出工作区' })).toBeEnabled()
+  })
+
+  it('归档原生调用超过通用看门狗时仍防重复搬运并显示迟到结果', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      bridge.getMailboxState.mockResolvedValue(availableMailbox)
+      bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
+      let finishImport!: (result: MailboxImportResult) => void
+      bridge.importMailbox.mockImplementationOnce(() => new Promise<MailboxImportResult>(resolve => { finishImport = resolve }))
+
+      render(<App />)
+      await openFilesPage()
+      fireEvent.click(await screen.findByRole('button', { name: '导入到工作区' }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(46_000) })
+      fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
+      await screen.findByRole('heading', { name: '设置', level: 1 })
+      await openFilesPage()
+
+      const importing = screen.getByRole('button', { name: '导入中…' })
+      const exporting = screen.getByRole('button', { name: '导出工作区' })
+      expect(importing).toBeDisabled()
+      expect(exporting).toBeDisabled()
+      fireEvent.click(importing)
+      fireEvent.click(exporting)
+      expect(bridge.importMailbox).toHaveBeenCalledTimes(1)
+      expect(bridge.exportMailbox).not.toHaveBeenCalled()
+
+      await act(() => {
+        finishImport({
+          entryCount: 1,
+          fileCount: 1,
+          directoryCount: 0,
+          symlinkCount: 0,
+          hardlinkCount: 0,
+          bytes: 1024,
+          tarName: 'late-workspace.tar',
+          tarBytes: 2048,
+          verified: false,
+          ignoredFiles: 0,
+          target: 'mailbox-import',
+        })
+        return Promise.resolve()
+      })
+      expect(await screen.findByText(/最近一次导入：1 个条目/)).toBeVisible()
+      expect(screen.getByRole('button', { name: '导入到工作区' })).toBeEnabled()
+      expect(exporting).toBeEnabled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('可用时两个按钮才可点，并且只有点击才搬运', async () => {

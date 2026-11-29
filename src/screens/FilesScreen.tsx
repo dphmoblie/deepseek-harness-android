@@ -50,6 +50,7 @@ import {
 export type FilesRoot = { kind: 'mailbox'; root: MailboxRoot } | { kind: 'storage'; guestPath: string; path: string }
 
 interface FilesScreenProps {
+  archiveTransfer: 'import' | 'export' | null
   busy: string | null
   failedDirectoryPath?: string
   /** 投递区状态：null 表示尚未读到快照。 */
@@ -92,6 +93,7 @@ interface FilesScreenProps {
 }
 
 export function FilesScreen({
+  archiveTransfer,
   busy,
   failedDirectoryPath,
   mailbox,
@@ -192,8 +194,7 @@ export function FilesScreen({
     && storageDirs.count < storageDirs.maxDirectories
     && busy === null
   const addingStorageDirectory = busy === STORAGE_DIR_ADD_BUSY_ID
-  const mailboxBusy = busy === 'mailbox-import'
-    || busy === 'mailbox-export'
+  const mailboxBusy = archiveTransfer !== null
     || busy === 'mailbox-refresh'
     || busy === 'mailbox-permission'
     || busy === 'mailbox-directory'
@@ -204,7 +205,7 @@ export function FilesScreen({
     || busy === 'external-file-share'
     || busy === 'external-file-open'
   const canCreateActiveFolder = activeRootAvailable && activeDirectory !== null && !activeDirectoryReadFailed && busy === null
-  const canTransferWorkspace = activeRootAvailable && activeDirectory !== null && !activeDirectoryReadFailed && busy === null
+  const canTransferWorkspace = activeRootAvailable && activeDirectory !== null && !activeDirectoryReadFailed && busy === null && archiveTransfer === null
   const exportToCurrentLabel = (!browsingMailbox || (filesRoot.root === 'outbox' && Boolean(activeDirectory?.path)))
     ? t("导出到当前目录")
     : t("导出工作区")
@@ -507,10 +508,10 @@ export function FilesScreen({
               disabled={!canTransferWorkspace}
               onClick={onImportMailbox}
             >
-              {busy === 'mailbox-import'
+              {archiveTransfer === 'import'
                 ? <Loader2 size={14} className="spin" aria-hidden="true" />
                 : <FolderInput size={14} aria-hidden="true" />}
-              {busy === 'mailbox-import' ? t("导入中…") : t("导入到工作区")}
+              {archiveTransfer === 'import' ? t("导入中…") : t("导入到工作区")}
             </button>
             <button
               type="button"
@@ -518,10 +519,10 @@ export function FilesScreen({
               disabled={!canTransferWorkspace}
               onClick={onExportMailbox}
             >
-              {busy === 'mailbox-export'
+              {archiveTransfer === 'export'
                 ? <Loader2 size={14} className="spin" aria-hidden="true" />
                 : <FolderOutput size={14} aria-hidden="true" />}
-              {busy === 'mailbox-export' ? t("正在导出…") : exportToCurrentLabel}
+              {archiveTransfer === 'export' ? t("正在导出…") : exportToCurrentLabel}
             </button>
             <button
               type="button"

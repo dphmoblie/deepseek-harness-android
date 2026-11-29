@@ -225,7 +225,7 @@ describe('任务完成回到对话界面（5.6-F）', () => {
     }
   })
 
-  it('序号不变或回退（原生进程重启）都不跳视图', async () => {
+  it('迟到的旧序号不能让同一次对话完成重复跳页', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       stayOnMainView()
@@ -236,8 +236,11 @@ describe('任务完成回到对话界面（5.6-F）', () => {
       // 同一序号反复读到：没有任何新的一轮结束，不该动视图。
       await vi.advanceTimersByTimeAsync(5_000)
       expect(screen.getByRole('heading', { name: '设置' })).toBeInTheDocument()
-      // 原生进程重启后序号从 0 重数：回退只能更新基线，绝不能当成「刚完成一轮」。
+      // 旧快照可能比更新的读取迟到，不能倒退已经记录的完成序号。
       reportSequence(3)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(screen.getByRole('heading', { name: '设置' })).toBeInTheDocument()
+      reportSequence(7)
       await vi.advanceTimersByTimeAsync(5_000)
       expect(screen.getByRole('heading', { name: '设置' })).toBeInTheDocument()
     } finally {

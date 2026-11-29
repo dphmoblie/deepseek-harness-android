@@ -264,6 +264,34 @@ class RuntimeSessionSnapshotsTest {
     }
 
     @Test
+    fun restorePublishesFromHostStorageAndClearsInterruptedTemporaries() {
+        val harness = harness()
+        harness.write("sessions/restore.jsonl", "conversation")
+        val id = harness.snapshots.create().snapshots.single().id
+        File(harness.sessionRoot, "sessions/restore.jsonl").delete()
+        val interrupted = File(harness.snapshotsRoot, ".restore-interrupted.part")
+        interrupted.writeText("partial conversation")
+        var published = false
+
+        val restarted = RuntimeSessionSnapshots(
+            sessionRoot = harness.sessionRoot,
+            snapshotsRoot = harness.snapshotsRoot,
+            publish = { temporary, target, _ ->
+                assertEquals(harness.snapshotsRoot, temporary.parentFile)
+                assertEquals("conversation", temporary.readText())
+                jvmPublishSnapshot(temporary, target)
+                published = true
+            },
+        )
+
+        assertFalse(interrupted.exists())
+        assertEquals(1, restarted.restore(id).restoredFileCount)
+        assertTrue(published)
+        assertEquals("conversation", harness.read("sessions/restore.jsonl"))
+        assertEquals(listOf(id), harness.snapshotsRoot.list().orEmpty().toList())
+    }
+
+    @Test
     fun restoreAndDeleteRejectMalformedAndUnknownIds() {
         val harness = harness()
         harness.write("sessions/a.jsonl", "x")
@@ -299,6 +327,21 @@ class RuntimeSessionSnapshotsTest {
         assertTrue(File(harness.snapshotsRoot, newer).exists())
         // 会话目录与快照无关，删快照不许碰它。
         assertEquals("aaaa", harness.read("sessions/a.jsonl"))
+    }
+
+    @Test
+    fun failedCleanupDoesNotListTheRetiredSnapshot() {
+        val harness = harness()
+        harness.write("sessions/restore.jsonl", "conversation")
+        val id = harness.snapshots.create().snapshots.single().id
+        val snapshot = harness.snapshotDirectory(id)
+        val overflow = (0..RuntimeSessionSnapshotLimits.MAX_DEPTH).fold(snapshot) { parent, _ -> File(parent, "d") }
+        Files.createDirectories(overflow.toPath())
+
+        assertEquals(RuntimeSessionSnapshotCodes.FAILED, harness.codeOf { harness.snapshots.delete(id) })
+        assertFalse(snapshot.exists())
+        assertTrue(harness.snapshots.state().snapshots.isEmpty())
+        assertEquals(RuntimeSessionSnapshotCodes.NOT_FOUND, harness.codeOf { harness.snapshots.restore(id) })
     }
 
     @Test

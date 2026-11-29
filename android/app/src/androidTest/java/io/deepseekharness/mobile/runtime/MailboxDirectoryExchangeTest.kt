@@ -2,15 +2,43 @@ package io.deepseekharness.mobile.runtime
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class MailboxDirectoryExchangeTest {
+    @Test
+    fun snapshotPublishesFromHostStorageWithoutOverwritingGuestFile() {
+        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.toPath()
+        val anchor = Files.createTempDirectory(cache, "snapshot-publish-")
+        try {
+            val host = Files.createDirectory(anchor.resolve("snapshots"))
+            val guest = Files.createDirectories(anchor.resolve("current/root/.dsh"))
+            val temporary = Files.createTempFile(host, "restore-", ".part").toFile()
+            temporary.writeText("conversation")
+            val target = guest.resolve("session.jsonl").toFile()
+            target.writeText("new conversation")
+
+            assertThrows(FileAlreadyExistsException::class.java) {
+                RuntimeSharedFilePublisher.publishSnapshot(temporary, target, guest.toFile())
+            }
+            assertEquals("new conversation", target.readText())
+            assertTrue(temporary.isFile)
+            assertTrue(target.delete())
+            RuntimeSharedFilePublisher.publishSnapshot(temporary, target, guest.toFile())
+            assertEquals("conversation", target.readText())
+            assertFalse(temporary.exists())
+        } finally {
+            MailboxTree.deleteTreeQuietly(anchor)
+        }
+    }
+
     @Test
     fun importsAndReplacesWithoutMovingOldDataOnFailure() {
         val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir.toPath()

@@ -96,6 +96,9 @@ class MobileRuntimeController(
     // 列表也会探测访客环境、刷新脚本或恢复切换，不能让启动请求排在这些操作后面。
     fun manageHarnessVersions(operation: String, version: String?): org.json.JSONObject = withLongOperationLock {
         ensureOpen()
+        if (!supervisor.isRunning() && !terminals.hasRuntimeSessions() && installer.hasInterruptedPromotion()) {
+            prepareIdleRuntime()
+        }
         recoverPendingHarnessSwitch(operation)
         when (operation) {
             "list" -> return@withLongOperationLock harnessVersions.list(
@@ -226,7 +229,7 @@ class MobileRuntimeController(
         if (supervisor.isRunning() || terminals.hasRuntimeSessions()) {
             throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness 和 Ubuntu 终端")
         }
-        supervisor.preparePluginManagement()
+        prepareIdleRuntime()
         // 判定必须在安装**之前**取：装完之后「本来有没有运行时」就无从分辨，
         // 而它决定通知说「已安装」还是「已更新」（见 TaskNotificationPolicy.forInstallCompleted）。
         val hadRuntimeBefore = store.installedManifest() != null
@@ -257,10 +260,9 @@ class MobileRuntimeController(
         if (supervisor.isRunning() || terminals.hasRuntimeSessions()) {
             throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness 和 Ubuntu 终端")
         }
-        recoverPendingRuntimePromotion()
+        prepareIdleRuntime()
         val installed = store.installedManifest()
             ?: throw RuntimeFailure("RUNTIME_NOT_INSTALLED", "尚未安装运行环境")
-        supervisor.preparePluginManagement()
         // 尽力收拢终端安装的插件，但不能让它阻断修复：清单损坏或插件链接丢失
         // 正是本入口要处理的故障。已成功收拢的插件仍按既有保留策略迁移，失败项留在旧根目录备份中。
         try {
@@ -343,7 +345,7 @@ class MobileRuntimeController(
         if (supervisor.isRunning() || terminals.hasRuntimeSessions()) {
             throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness 和 Ubuntu 终端")
         }
-        supervisor.preparePluginManagement()
+        prepareIdleRuntime()
         plugins.checkpointBeforeUpdate()
         when (normalizedTarget) {
             RuntimeVersionPolicy.TARGET_PREVIOUS -> installer.switchToRetained()
@@ -411,12 +413,16 @@ class MobileRuntimeController(
         if (expectedStartEpoch != null && expectedStartEpoch != currentStartEpoch()) {
             throw RuntimeFailure(RuntimeSupervisor.START_CANCELLED_CODE, "Harness 启动已取消")
         }
-        // 应用语言可能在运行时创建 settings 之前就已选择。
-        if (appLanguage != null) store.syncHarnessLocale(appLanguage)
         val coldStart = !supervisor.isRunning()
         if (coldStart) {
-            supervisor.preparePluginManagement()
-            recoverPendingRuntimePromotion()
+            prepareIdleRuntime()
+            if (store.installedManifest() == null) {
+                return@withStartOperationLock supervisor.startHarness(expectedStartEpoch)
+            }
+        }
+        // 应用语言可能在运行时创建 settings 之前就已选择。
+        if (appLanguage != null) store.syncHarnessLocale(appLanguage)
+        if (coldStart) {
             // 选择文件损坏或包已失效时退回内置：一个坏包不能挡住 Harness 启动，
             // 也不能让设置页失去「切回内置」的入口。
             recoverPendingHarnessSwitch("start")
@@ -506,7 +512,7 @@ class MobileRuntimeController(
             "download" -> library.download(source ?: throw RuntimeFailure("SOURCE_INCOMPLETE", "缺少版本来源"))
             "select" -> {
                 if (supervisor.isRunning() || terminals.hasRuntimeSessions()) throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness 和 Ubuntu 终端")
-                supervisor.preparePluginManagement()
+                prepareIdleRuntime()
                 autoSnapshot = snapshots.createBeforeUpdate()
                 plugins.checkpointBeforeUpdate()
                 installer.install(RuntimeSource(null, null, RuntimeLibrary.requireId(id.orEmpty())))
@@ -586,12 +592,15 @@ class MobileRuntimeController(
             if (supervisor.isRunning() || terminals.hasRuntimeSessions()) {
                 throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness 和 Ubuntu 终端")
             }
-            supervisor.preparePluginManagement()
+            prepareIdleRuntime()
         } else {
+            if (installer.hasInterruptedPromotion()) {
+                throw RuntimeFailure("RUNTIME_RECOVERY_FAILED", "请先完成运行时恢复，再读取插件列表")
+            }
             // 用户可能刚更新了 APK 或运行时，还没有点击启动 Harness 就直接进入了插件设置页。
             // 若当前运行时未在运行，防御性执行一次 migrateIfNeeded，自动接回保留区的插件软链接，
             // 避免用户打开插件列表时看到全部插件呈现“未安装”假象。
-            if (!supervisor.isRunning() && !terminals.hasRuntimeSessions()) {
+            if (!supervisor.isRunning() && !terminals.hasRuntimeSessions() && store.installedManifest() != null) {
                 try {
                     supervisor.preparePluginManagement()
                     plugins.migrateIfNeeded(BuildConfig.VERSION_CODE)
@@ -735,19 +744,19 @@ class MobileRuntimeController(
             return@withLock
         }
         operations.begin()
-        try {
+        val restartFailure = try {
             onSaved(saved, true)
-            val restartFailure = try {
+            try {
                 supervisor.stop()
                 supervisor.startHarness(startEpoch)
                 null
             } catch (error: Exception) {
                 error
             }
-            onRestarted(restartFailure)
         } finally {
             operations.end()
         }
+        onRestarted(restartFailure)
     }
 
     fun stopRuntime(): RuntimeStateSnapshot {
@@ -775,12 +784,14 @@ class MobileRuntimeController(
                 { supervisor.stop() },
                 { terminals.closeAllAndWait() },
             )
-            // 重置前按更新一致流程做一次兜底备份（忽略附件）与终端插件状态收拢，再暂存 /root 后清理。
-            runCatching { snapshots.createBeforeUpdate() }
-            if (store.installedManifest() != null) {
-                runCatching {
-                    supervisor.preparePluginManagement()
-                    plugins.checkpointBeforeUpdate()
+            // 已有记录时交给重置流程处理，避免备份或插件脚本写入半成品运行时。
+            if (!installer.hasInterruptedPromotion()) {
+                runCatching { snapshots.createBeforeUpdate() }
+                if (store.installedManifest() != null) {
+                    runCatching {
+                        supervisor.preparePluginManagement()
+                        plugins.checkpointBeforeUpdate()
+                    }
                 }
             }
             installer.resetWorkspace()
@@ -805,14 +816,15 @@ class MobileRuntimeController(
     fun createTerminal(kind: String, columns: Int, rows: Int): String = withStartOperationLock {
         ensureOpen()
         if (kind == "ubuntu" && !supervisor.isRunning() && !terminals.hasRuntimeSessions()) {
-            supervisor.preparePluginManagement()
-            recoverPendingRuntimePromotion()
-            recoverPendingHarnessSwitch("terminal")
-            RuntimeSharedInbox.withLock {
-                val sharedInbox = RuntimeSharedInbox(store)
-                // 与 Harness 冷启动一致：先确认访客已停止，迁移失败不能阻断终端。
-                runCatching { sharedInbox.prepareWorkspace() }
-                sharedInbox.deliver()
+            prepareIdleRuntime()
+            if (store.installedManifest() != null) {
+                recoverPendingHarnessSwitch("terminal")
+                RuntimeSharedInbox.withLock {
+                    val sharedInbox = RuntimeSharedInbox(store)
+                    // 与 Harness 冷启动一致：先确认访客已停止，迁移失败不能阻断终端。
+                    runCatching { sharedInbox.prepareWorkspace() }
+                    sharedInbox.deliver()
+                }
             }
         }
         terminals.create(kind, columns, rows)
@@ -926,8 +938,7 @@ class MobileRuntimeController(
             try {
                 withStartOperationLock {
                     if (!supervisor.isRunning() && !terminals.hasRuntimeSessions()) {
-                        supervisor.preparePluginManagement()
-                        recoverPendingRuntimePromotion()
+                        prepareIdleRuntime()
                     }
                 }
             } catch (failure: RuntimeFailure) {
@@ -937,7 +948,8 @@ class MobileRuntimeController(
         return state()
     }
 
-    private fun recoverPendingRuntimePromotion() {
+    private fun prepareIdleRuntime() {
+        supervisor.preparePluginManagement()
         if (!installer.hasInterruptedPromotion()) return
         try {
             if (installer.recoverPendingPromotion()) status.refreshIdle()

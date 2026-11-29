@@ -28,6 +28,17 @@ class RuntimeUpdatePolicyTest {
     }
 
     @Test
+    fun previewBuildNumberRolloverOffersOnlyTheNewerRuntime() {
+        val earlier = "0.4.6-mobile-999"
+        val later = "0.4.6-mobile-1000"
+        val earlierDigest = "a".repeat(64)
+        val laterDigest = "b".repeat(64)
+        assertTrue(RuntimeUpdatePolicy.isAvailable(runtimeId, earlier, earlierDigest, runtimeId, later, laterDigest))
+        assertFalse(RuntimeUpdatePolicy.isAvailable(runtimeId, later, laterDigest, runtimeId, earlier, earlierDigest))
+        assertTrue(RuntimeUpdatePolicy.compareVersions("0.4.6", later) > 0)
+    }
+
+    @Test
     fun doesNotDowngradeANewerRemoteRelease() {
         assertFalse(
             RuntimeUpdatePolicy.isAvailable(

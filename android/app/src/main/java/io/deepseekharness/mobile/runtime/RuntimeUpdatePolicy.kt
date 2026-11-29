@@ -35,6 +35,9 @@ internal object RuntimeUpdatePolicy {
         if (leftParsed.prerelease != null && rightParsed.prerelease == null) return -1
         val leftSuffix = leftParsed.prerelease ?: emptyList()
         val rightSuffix = rightParsed.prerelease ?: emptyList()
+        val leftBuild = mobileBuildNumber(leftSuffix)
+        val rightBuild = mobileBuildNumber(rightSuffix)
+        if (leftBuild != null && rightBuild != null) return leftBuild.compareTo(rightBuild)
         for (index in 0 until maxOf(leftSuffix.size, rightSuffix.size)) {
             val leftToken = leftSuffix.getOrNull(index) ?: return -1
             val rightToken = rightSuffix.getOrNull(index) ?: return 1
@@ -57,6 +60,9 @@ internal object RuntimeUpdatePolicy {
         return ParsedVersion(core, prerelease)
     }
 
+    private fun mobileBuildNumber(prerelease: List<String>): Long? =
+        prerelease.singleOrNull()?.let(MOBILE_BUILD::matchEntire)?.groupValues?.get(1)?.toLongOrNull()
+
     private fun comparePrereleaseToken(left: String, right: String): Int {
         val leftNumber = left.toLongOrNull()
         val rightNumber = right.toLongOrNull()
@@ -71,4 +77,5 @@ internal object RuntimeUpdatePolicy {
     private const val MAX_CORE_PARTS = 4
     private val VERSION_PATTERN = Regex("^[0-9]+(?:\\.[0-9]+){0,3}(?:-[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)?$")
     private val PRERELEASE_TOKEN = Regex("^[A-Za-z0-9-]+$")
+    private val MOBILE_BUILD = Regex("mobile-([0-9]+)")
 }

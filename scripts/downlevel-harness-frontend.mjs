@@ -8,14 +8,14 @@
  * 页面白屏、控制台一行都没跑，`HarnessPolyfill` 这类注入脚本没有任何机会生效。
  * 语法层只能靠转换产物解决，API 层才归 polyfill。
  *
- * 三条边界：
+ * 四条边界：
  * 1. **绝不改原件**。`--from` 只读；产物写进 `--to`（默认仓库根的 `dist-legacy/`）。
  *    `harness-web/scripts/build-official-frontend.mjs` 的"逐字节保留官方产物"契约因此
  *    依然成立：被降级的是另一份派生目录。
  * 2. **产物不写进 `harness-web/` 子模块**：子模块的 `.gitignore` 不归本仓库管，写进去只会让
  *    `git status` 出现 `M harness-web`。派生目录因此落在仓库根，与本仓库的 `dist/` 并列。
- * 3. **文件名不变**。`index.html` 里的 `assets/index-<hash>.js` 是内容哈希命名，转换后
- *    哈希与内容不再匹配——这是可接受的：文件名只用于寻址，项目里没有基于哈希的完整性校验。
+ * 3. **派生资源使用独立的缓存地址**。静态服务会长期缓存 `assets/`，因此入口、预加载和模块
+ *    引用都使用派生的 JS 文件名。
  * 4. **不改语义**。只做 esbuild 的语法 lowering（`?.`、`??`、`??=`、class 私有成员、
  *    static block 等）。派生页面在模块入口前加载原生侧同一份 WebView API 补丁。
  *
@@ -29,10 +29,12 @@
  * 约 1 MB。降级后的产物仍要过一遍 `scripts/webview-compat-scan.mjs <--to 目录>` 确认
  * 语法残留为零，并在真机上验证启动/会话/目录选择三条主链路。
  */
+import { createHash } from 'node:crypto'
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 import { readPolyfillScript, syntaxFloor } from './webview-compat-contract.mjs'
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -110,6 +112,58 @@ function isInside(parent, child) {
   return child === parent || child.startsWith(base)
 }
 
+function assetReference(value, from, names) {
+  if (!/^(?:\.{1,2}\/|\/[^/]|assets\/)/u.test(value)) return value
+  const [path] = value.split(/[?#]/u, 1)
+  const resolved = path.startsWith('/') ? path.slice(1) : posix.join(posix.dirname(from), path)
+  const target = names.get(resolved) ?? (path.startsWith('assets/') ? names.get(path) : undefined)
+  if (target === undefined) return value
+  return path.slice(0, path.lastIndexOf('/') + 1) + posix.basename(target) + value.slice(path.length)
+}
+
+function scriptReferenceParts(code, path, names) {
+  const source = ts.createSourceFile(path, code, ts.ScriptTarget.Latest)
+  const parts = []
+  let offset = 0
+  function visit(node) {
+    // Imports, re-exports, Vite's dependency arrays and new URL() share these literal forms.
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      const reference = assetReference(node.text, path, names)
+      if (reference !== node.text) {
+        parts.push(code.slice(offset, node.getStart(source)), [reference])
+        offset = node.end
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  parts.push(code.slice(offset))
+  return parts
+}
+
+function prepareLegacyAssets(scripts) {
+  // Hash the rewritten module graph with a placeholder so it covers cross-imports without hash cycles.
+  const placeholder = '@legacy-hash@'
+  const names = new Map()
+  for (const path of scripts.keys()) {
+    if (path.startsWith('assets/')) names.set(path, path.slice(0, -3) + '-legacy-' + placeholder + '.js')
+  }
+  const pending = new Map()
+  const digest = createHash('sha256')
+  for (const [path, code] of scripts) {
+    const parts = scriptReferenceParts(code, path, names)
+    pending.set(path, parts)
+    digest.update(JSON.stringify([path, parts]))
+  }
+  const suffix = digest.digest('hex').slice(0, 16)
+  const finishName = name => name.replace('-legacy-' + placeholder + '.js', '-legacy-' + suffix + '.js')
+  for (const [path, name] of names) names.set(path, finishName(name))
+  for (const [path, parts] of pending) {
+    scripts.set(path, parts.map(part => typeof part === 'string' ? part : JSON.stringify(finishName(part[0]))).join(''))
+  }
+  return names
+}
+
 async function main() {
   let options
   try {
@@ -168,12 +222,13 @@ async function main() {
   const failures = []
   const unstable = []
   const multiPass = []
+  const scripts = new Map()
   for (const file of sourceFiles) {
-    const target = join(options.to, file.slice(options.from.length).replace(/^[\\/]/u, ''))
+    const path = relative(options.from, file).split(sep).join('/')
     const text = await readFile(file, 'utf8')
     try {
       const result = await downlevelUntilStable(text, file, options.target)
-      await writeFile(target, result.code, 'utf8')
+      scripts.set(path, result.code)
       afterBytes += Buffer.byteLength(result.code)
       if (result.passes > 1) multiPass.push({ file, passes: result.passes })
       const syntax = syntaxFloor(result.code)
@@ -201,8 +256,18 @@ async function main() {
     process.exit(1)
   }
 
+  const names = prepareLegacyAssets(scripts)
+  for (const [path, code] of scripts) {
+    const target = names.get(path) ?? path
+    await writeFile(join(options.to, target), code, { flag: target === path ? 'w' : 'wx' })
+    if (target !== path) await rm(join(options.to, path))
+  }
+
   const indexPath = join(options.to, 'index.html')
-  const indexHtml = await readFile(indexPath, 'utf8')
+  const indexHtml = (await readFile(indexPath, 'utf8')).replace(
+    /(\s(?:src|href)\s*=\s*)(["'])([^"']+)\2/giu,
+    (attribute, prefix, quote, value) => prefix + quote + assetReference(value, 'index.html', names) + quote,
+  )
   const head = /<head\b[^>]*>/iu
   if (!head.test(indexHtml)) throw new Error('派生前端缺少 <head>，无法在启动前加载 WebView 补丁')
   const polyfill = readPolyfillScript(await readFile(HARNESS_POLYFILL_SOURCE, 'utf8'))

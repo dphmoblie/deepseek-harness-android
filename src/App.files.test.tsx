@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { arriveAtSettingsHome } from './__tests__/appTestHarness'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { availableMailbox, beforeEachAppTest, bridge, openFilesPage, storageAccess } from './__tests__/appTestHarness'
+import { availableMailbox, beforeEachAppTest, bridge, openFilesPage, storageAccess, unavailableMailbox } from './__tests__/appTestHarness'
 import type { StorageDirEntry, StorageDirsState } from './platform/types'
 
 vi.mock('./platform/native', () => ({ runtimeBridge: bridge }))
@@ -194,6 +194,43 @@ describe('文件管理（投递区与共享目录同一个浏览器）', () => {
     await waitFor(() => expect(bridge.getStorageDirectory).toHaveBeenCalledWith('/mnt/user/1', '照片'))
     expect(await screen.findByText('当前目录为空')).toBeVisible()
     expect(within(await screen.findByRole('navigation', { name: '当前目录' })).getByRole('button', { name: '照片' })).toBeVisible()
+  })
+
+  it('重新授予文件访问权限后恢复原来的挂载目录和子目录', async () => {
+    const entry = dirEntry()
+    bridge.getMailboxState.mockResolvedValue(availableMailbox)
+    bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
+    bridge.getStorageDirs.mockResolvedValue(dirsState([entry]))
+    bridge.getStorageDirectory.mockImplementation((guestPath: string, path?: string) => Promise.resolve({
+      guestPath,
+      path,
+      entries: path === undefined
+        ? [{ name: 'backup', kind: 'directory', bytes: 0 }]
+        : [{ name: 'archive.tar', kind: 'file', bytes: 8192 }],
+      truncated: false,
+    }))
+    render(<App />)
+    await openFilesPage()
+    fireEvent.click(await screen.findByRole('tab', { name: 'DSH-1' }))
+    fireEvent.click(await screen.findByText('backup'))
+    await screen.findByText(/可导入的 tar：archive\.tar/)
+
+    bridge.getMailboxState.mockResolvedValue(unavailableMailbox)
+    bridge.getStorageAccessState.mockResolvedValue(storageAccess)
+    bridge.getStorageDirs.mockResolvedValue(dirsState([
+      dirEntry({ availability: 'needsPermission' }),
+    ], { granted: false }))
+    fireEvent.focus(window)
+    await waitFor(() => expect(screen.getByRole('button', { name: '导入到工作区' })).toBeDisabled())
+    bridge.getStorageDirectory.mockClear()
+
+    bridge.getMailboxState.mockResolvedValue(availableMailbox)
+    bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
+    bridge.getStorageDirs.mockResolvedValue(dirsState([entry]))
+    fireEvent.focus(window)
+    expect(await screen.findByText(/可导入的 tar：archive\.tar/)).toBeVisible()
+    expect(bridge.getStorageDirectory).toHaveBeenCalledWith('/mnt/user/1', 'backup')
+    expect(screen.getByRole('button', { name: '导入到工作区' })).toBeEnabled()
   })
 
   it('普通文件可以分享或交给其他应用打开，并按当前根传递受控相对路径', async () => {

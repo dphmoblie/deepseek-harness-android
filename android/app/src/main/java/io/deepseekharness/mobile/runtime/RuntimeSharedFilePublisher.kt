@@ -15,7 +15,7 @@ internal object RuntimeSharedFilePublisher {
     }
 
     fun publish(
-        sourceDirectory: Path?,
+        sourceDirectory: Path,
         sourceName: Path,
         runtimeAnchor: Path,
         targetDirectories: List<String>,
@@ -23,7 +23,7 @@ internal object RuntimeSharedFilePublisher {
     ): RuntimeSharedInbox.Delivery {
         if (!available) return RuntimeSharedInbox.Delivery.UNAVAILABLE
         return when (publishNative(
-            sourceDirectory?.toString()?.toByteArray(),
+            sourceDirectory.toString().toByteArray(),
             sourceName.toString().toByteArray(),
             runtimeAnchor.toString().toByteArray(),
             targetDirectories.joinToString("/").toByteArray(),
@@ -38,11 +38,13 @@ internal object RuntimeSharedFilePublisher {
     }
 
     fun publishSnapshot(temporary: File, target: File, sessionRoot: File) {
-        val anchor = sessionRoot.toPath().toAbsolutePath().normalize().parent
-        val directory = target.toPath().toAbsolutePath().normalize().parent
-        require(temporary.parentFile == target.parentFile && directory.startsWith(anchor))
+        val session = sessionRoot.toPath().toAbsolutePath().normalize()
+        val anchor = session.parent
+        val source = temporary.toPath().toAbsolutePath().normalize()
+        val destination = target.toPath().toAbsolutePath().normalize()
+        require(destination.parent.startsWith(session))
         val outcome = publish(
-            null, temporary.toPath().fileName, anchor, anchor.relativize(directory).map(Path::toString), target.toPath().fileName,
+            source.parent, source.fileName, anchor, anchor.relativize(destination.parent).map(Path::toString), destination.fileName,
         )
         if (outcome != RuntimeSharedInbox.Delivery.DELIVERED) throw IOException("Cannot publish restored file: $outcome")
     }
@@ -70,7 +72,7 @@ internal object RuntimeSharedFilePublisher {
     ): Boolean
 
     private external fun publishNative(
-        sourceDirectory: ByteArray?,
+        sourceDirectory: ByteArray,
         sourceName: ByteArray,
         runtimeAnchor: ByteArray,
         targetDirectories: ByteArray,

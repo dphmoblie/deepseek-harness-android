@@ -1126,6 +1126,7 @@ interface ConversationScreenProps {
   busy: string | null
   /** Harness 版本安装/切换还在跑：原生侧会一直持有生命周期锁，此时不能放启动请求进去排队。 */
   harnessVersionBusy: boolean
+  settingsRestarting: boolean
   keepAlive: KeepAliveState
   runtime: RuntimeState
   onInstall: () => void
@@ -1137,7 +1138,7 @@ interface ConversationScreenProps {
   onUpdate: () => void
 }
 
-function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, onInstall, onLaunch, onOpenSession, onStop, onOpenTerminal, onUpdate }: ConversationScreenProps) {
+function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, settingsRestarting, onInstall, onLaunch, onOpenSession, onStop, onOpenTerminal, onUpdate }: ConversationScreenProps) {
   const installed = runtimeInstalled(runtime)
   const transitioning = runtimeTransitioning(runtime)
   const updateAvailable = installed && runtime.updateAvailable && !transitioning
@@ -1170,11 +1171,13 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, onIn
 
       <section className="launch-panel">
         <span className="launch-icon" aria-hidden="true">
-          {busy === 'launch' || transitioning || versionBusy ? <Loader2 className="spin" size={30} /> : <img src={appMark} alt="" width={38} height={38} />}
+          {busy === 'launch' || transitioning || versionBusy || settingsRestarting ? <Loader2 className="spin" size={30} /> : <img src={appMark} alt="" width={38} height={38} />}
         </span>
         <div className="launch-copy">
           <h2>
-            {versionBusy
+            {settingsRestarting
+              ? t("正在重启 Harness")
+              : versionBusy
               ? t("版本操作进行中")
               : runtime.phase === 'error'
               ? installed
@@ -1192,7 +1195,7 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, onIn
                       : t("点击「打开对话」开始")
                 : t("首次使用需要准备运行环境")}
           </h2>
-          <p>
+          {!settingsRestarting && <p>
             {versionBusy
               ? t("版本操作完成后才能打开对话，请等待当前操作结束。")
               : runtime.phase === 'error'
@@ -1208,7 +1211,7 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, onIn
                       ? t("本机服务正在运行，打开后即可继续对话。")
                       : t("打开对话时才会启动本机服务。")
                 : t("安装时会校验运行时完整性；从网络下载的，中断后可以继续。")}
-          </p>
+          </p>}
         </div>
 
         {transitioning && (
@@ -1244,7 +1247,7 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, onIn
               <RefreshCw size={18} />{t("更新运行环境")}</button>
           )}
           {installed && !transitioning && busy !== 'launch' && (
-            <button className="button button-primary" type="button" onClick={() => onLaunch()} disabled={busy !== null || versionBusy}>
+            <button className="button button-primary" type="button" onClick={() => onLaunch()} disabled={busy !== null || versionBusy || settingsRestarting}>
               <Play size={18} fill="currentColor" />{t("打开对话")}</button>
           )}
           {runtime.phase === 'error' && installed && (
@@ -1267,7 +1270,7 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, onIn
             <strong>{t("需要重新连接")}</strong>
             <span>{t("应用进程已被系统结束，当前连接已失效。请重新连接以启动 Harness。")}</span>
           </div>
-          <button className="button button-primary compact-button" type="button" onClick={() => onLaunch()} disabled={busy !== null || versionBusy || !installed}>
+          <button className="button button-primary compact-button" type="button" onClick={() => onLaunch()} disabled={busy !== null || versionBusy || settingsRestarting || !installed}>
             {busy === 'launch' ? <Loader2 className="spin" size={18} /> : <RefreshCw size={18} />}{t("重新连接")}
           </button>
         </div>
@@ -1279,7 +1282,7 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, onIn
           <div><strong>{t("缺少本机运行组件")}</strong><span>{t("请安装支持当前 arm64 设备的新版应用。")}</span></div>
         </div>
       )}
-      {installed && !transitioning && <SessionManager embedded disabled={busy !== null || versionBusy} onBack={() => undefined} onOpenHarness={onOpenSession} />}
+      {installed && !transitioning && <SessionManager embedded disabled={busy !== null || versionBusy || settingsRestarting} onBack={() => undefined} onOpenHarness={onOpenSession} />}
     </div>
   )
 }
@@ -1307,6 +1310,7 @@ interface EnvironmentScreenProps {
   bundledSource: boolean
   /** Harness 版本长操作进行中：启动/修复都会排在它的生命周期锁后面，必须先挡住。 */
   harnessVersionBusy: boolean
+  settingsRestarting: boolean
   runtime: RuntimeState
   onBack: () => void
   onInstall: () => void
@@ -1319,7 +1323,7 @@ interface EnvironmentScreenProps {
   pageNetworkAccess?: PageNetworkAccess
 }
 
-function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, onBack, onInstall, onInstallOnline, onReset, onRepair, onStart, onStop, onUpdate, pageNetworkAccess }: EnvironmentScreenProps) {
+function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, settingsRestarting, onBack, onInstall, onInstallOnline, onReset, onRepair, onStart, onStop, onUpdate, pageNetworkAccess }: EnvironmentScreenProps) {
   const inProgress = ['preparing', 'downloading', 'verifying', 'extracting'].includes(runtime.phase)
   const installed = runtime.installedVersion !== undefined || runtime.phase === 'ready' || runtime.phase === 'running'
   const repairUnavailable = ['RUNTIME_VERSION_MISSING', 'RUNTIME_SOURCE_NEEDED', 'RUNTIME_REPAIR_UNAVAILABLE', 'RUNTIME_LIBRARY_VERSION_MISSING', 'ARCHIVE_DIGEST_MISMATCH', 'MANIFEST_INVALID', 'MANIFEST_DIGEST_MISMATCH'].includes(runtime.errorCode ?? '')
@@ -1431,7 +1435,7 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, o
             </button>
           )}
           {runtime.phase === 'ready' && (
-            <button className="button button-primary" type="button" onClick={onStart} disabled={busy !== null || harnessVersionBusy}>
+            <button className="button button-primary" type="button" onClick={onStart} disabled={busy !== null || harnessVersionBusy || settingsRestarting}>
               {busy === 'launch' ? <Loader2 className="spin" size={18} /> : <Play size={18} fill="currentColor" />}
               {t("启动")}</button>
           )}
@@ -1918,6 +1922,7 @@ interface SettingsScreenProps {
   busy: string | null
   /** Harness 版本长操作进行中：所有打开 Harness 的入口都要先禁用。 */
   harnessVersionBusy: boolean
+  settingsRestarting: boolean
   settingsReadStatus: 'idle' | 'loading' | 'failed'
   /** 诊断日志状态：与设置草稿独立，由原生侧直接管理。 */
   diagnostic: DiagnosticLogState
@@ -2009,7 +2014,7 @@ interface SettingsScreenProps {
   onShareDiagnostic: () => void
 }
 
-function SettingsScreen({ accessibility, busy, harnessVersionBusy, diagnostic, draft, keepAlive, loadDiagnosticLog, loadHarnessLog, lastStop, overlayBall, overlayBallUpdating, overlayBallReadFailed, onDraftChange, onSetOverlayBallEnabled, page, runSelfCheck, runtime, settingsReadStatus, shizuku, onAuthorize, onBack, onClearAccessibilityPassword, onClearDiagnostic, onConnect, onDiagnosticSettings, onLaunch, onLaunchConfirmed, onOpenAccessibilitySettings, onOpenDisclaimer, onOpenExternalHarness, externalBrowsers, onSelectExternalBrowser, onOpenOverlaySettings, onOpenPermissions, onOpenPromotedNotificationSettings, onOpenRootEngine, onOpenShizuku, onOpenDeviceShell, onOpenSubpage, onOpenShellView, onReloadSettings, onRequestNotificationPermission, onResetAccessibilityPassword, onSaveAccessibilityPackages, onSaveAccessibilityPassword, onSaveCredentials, settledCredentials, onSetAccessibilityRuntime, onSetAutomationRuleEnabled, onShareDiagnostic }: SettingsScreenProps) {
+function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsRestarting, diagnostic, draft, keepAlive, loadDiagnosticLog, loadHarnessLog, lastStop, overlayBall, overlayBallUpdating, overlayBallReadFailed, onDraftChange, onSetOverlayBallEnabled, page, runSelfCheck, runtime, settingsReadStatus, shizuku, onAuthorize, onBack, onClearAccessibilityPassword, onClearDiagnostic, onConnect, onDiagnosticSettings, onLaunch, onLaunchConfirmed, onOpenAccessibilitySettings, onOpenDisclaimer, onOpenExternalHarness, externalBrowsers, onSelectExternalBrowser, onOpenOverlaySettings, onOpenPermissions, onOpenPromotedNotificationSettings, onOpenRootEngine, onOpenShizuku, onOpenDeviceShell, onOpenSubpage, onOpenShellView, onReloadSettings, onRequestNotificationPermission, onResetAccessibilityPassword, onSaveAccessibilityPackages, onSaveAccessibilityPassword, onSaveCredentials, settledCredentials, onSetAccessibilityRuntime, onSetAutomationRuleEnabled, onShareDiagnostic }: SettingsScreenProps) {
   const [confirmDiagnosticExport, setConfirmDiagnosticExport] = useState(false)
   const [accessibilityDraft, setAccessibilityDraft] = useState(accessibility.allowedPackages.join('\n'))
   const [whitelistEnabledDraft, setWhitelistEnabledDraft] = useState(accessibility.whitelistEnabled ?? true)
@@ -2513,6 +2518,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, diagnostic, d
   const inputLocked = busy !== null && busy !== AUTOSAVE_BUSY_ID
   const canOpenHarness = (runtime.phase === 'ready' || runtime.phase === 'running')
     && !harnessVersionBusy
+    && !settingsRestarting
     && !inputLocked
   const keepAliveRecordedAt = formatRecordedAt(keepAlive.lastUpdatedAtMillis)
   const lastStopLabel = t(LAST_STOP_LABELS[lastStop])
@@ -2877,7 +2883,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, diagnostic, d
             <button
               className="button button-primary compact-button"
               type="button"
-              disabled={!credentialDirty || busy !== null || harnessVersionBusy}
+              disabled={!credentialDirty || busy !== null || harnessVersionBusy || settingsRestarting}
               onClick={saveCredentials}
             >
               {busy === 'save-settings' ? <Loader2 className="spin" size={16} /> : <Save size={16} />}
@@ -3251,7 +3257,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, diagnostic, d
                 <ExternalLink size={18} />{t("开启实时动态")}</button>
             )}
             {keepAlive.reconnectRequired && (
-              <button className="button button-secondary" type="button" onClick={onLaunch} disabled={busy !== null || harnessVersionBusy || !runtimeInstalled(runtime)}>
+              <button className="button button-secondary" type="button" onClick={onLaunch} disabled={busy !== null || harnessVersionBusy || settingsRestarting || !runtimeInstalled(runtime)}>
                 {busy === 'launch' ? <Loader2 className="spin" size={18} /> : <RefreshCw size={18} />}{t("重新连接")}</button>
             )}
           </div>
@@ -3309,7 +3315,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, diagnostic, d
             {t("链接附带本次运行的临时访问令牌，停止运行环境后自动失效")}
           </p>
           <div className="settings-inline-actions">
-            <button className="button button-secondary" type="button" onClick={onOpenExternalHarness} disabled={busy !== null || runtime.phase !== 'running'}>
+            <button className="button button-secondary" type="button" onClick={onOpenExternalHarness} disabled={busy !== null || settingsRestarting || runtime.phase !== 'running'}>
               <ExternalLink size={18} />{t("用系统浏览器打开 Harness")}
             </button>
           </div>
@@ -4117,7 +4123,7 @@ export function App() {
    *
    * `null` 表示还没读到过：应用冷启动时这个序号往往已经不是 0（此前跑过若干轮），
    * 首次读到只记基线、不跳视图，否则每次打开应用都会被历史完成事件拽回对话界面。
-   * 原生进程重启后序号从 0 重新计数，新值小于等于基线时同样只更新基线。
+   * 同一 WebView 对应同一原生进程，忽略晚到的旧序号，避免同一次完成重复切页。
    * 与轮询状态放在一起的原因相同：必须跨 effect 重跑保住，否则每次重跑都会退化成「首次读到」。
    */
   const lastTurnCompletionSequence = useRef<number | null>(null)
@@ -4148,6 +4154,15 @@ export function App() {
    */
   const settingsDraftDirty = useRef(false)
   const [settingsSavePending, setSettingsSavePending] = useState(false)
+  const [settingsRestarting, setSettingsRestarting] = useState(false)
+  const lastSettingsRestart = useRef<{ revision: number; errorCode?: string }>({ revision: 0 })
+  const settingsRestartTimer = useRef<number | null>(null)
+  const finishSettingsRestart = useCallback(() => {
+    if (settingsRestartTimer.current === null) return
+    window.clearTimeout(settingsRestartTimer.current)
+    settingsRestartTimer.current = null
+    setSettingsRestarting(false)
+  }, [])
   /**
    * 把当前草稿写盘的回调。
    *
@@ -4184,6 +4199,7 @@ export function App() {
    * 后者会让用户以为自己的选择被清空了。
    */
   const [storageDirs, setStorageDirs] = useState<StorageDirsState | null>(null)
+  const storageDirsRef = useRef<StorageDirsState | null>(null)
   const [mailboxReadFailed, setMailboxReadFailed] = useState(false)
   const [storageDirsReadFailed, setStorageDirsReadFailed] = useState(false)
   /**
@@ -4193,6 +4209,8 @@ export function App() {
    */
   const [filesRoot, setFilesRoot] = useState<FilesRoot>({ kind: 'mailbox', root: 'inbox' })
   const filesRootRef = useRef(filesRoot)
+  const filesDirectoryPath = useRef<string | undefined>(undefined)
+  const filesViewWasOpen = useRef(false)
   const [storageDirectory, setStorageDirectory] = useState<StorageDirectoryState | null>(null)
   const [storageDirectoryReadFailed, setStorageDirectoryReadFailed] = useState(false)
   const [failedFilesDirectoryPath, setFailedFilesDirectoryPath] = useState<string>()
@@ -4207,6 +4225,8 @@ export function App() {
    */
   const [lastMailboxImport, setLastMailboxImport] = useState<MailboxImportResult | null>(null)
   const [lastMailboxExport, setLastMailboxExport] = useState<MailboxExportResult | null>(null)
+  const [archiveTransfer, setArchiveTransfer] = useState<'import' | 'export' | null>(null)
+  const archiveTransferInFlight = useRef(false)
   const [diagnostic, setDiagnostic] = useState<DiagnosticLogState>(EMPTY_DIAGNOSTIC)
   const [booting, setBooting] = useState(true)
   /**
@@ -4438,14 +4458,15 @@ export function App() {
   const readMailbox = useCallback(async (isCurrent?: () => boolean) => {
     const revision = ++mailboxReadRevision.current
     try {
-      const [nextMailbox, nextStorage, nextDirs] = await Promise.all([
+      const [nextMailbox, nextStorage, nextDirs] = await withBridgeTimeout(Promise.all([
         runtimeBridge.getMailboxState(),
         runtimeBridge.getStorageAccessState(),
         runtimeBridge.getStorageDirs(),
-      ])
+      ]), BOOT_STATE_TIMEOUT_MS)
       if (revision === mailboxReadRevision.current && (isCurrent?.() ?? true)) {
         setMailbox(nextMailbox)
         setStorageAccess(nextStorage)
+        storageDirsRef.current = nextDirs
         setStorageDirs(nextDirs)
         const root = filesRootRef.current
         if (!nextMailbox.available) {
@@ -4466,6 +4487,7 @@ export function App() {
         storageDirectoryReadRevision.current += 1
         setMailbox(null)
         setStorageAccess(null)
+        storageDirsRef.current = null
         setStorageDirs(null)
         setMailboxDirectory(null)
         setStorageDirectory(null)
@@ -4512,7 +4534,7 @@ export function App() {
       if (next.guestPath !== guestPath || next.path !== subdirectory) throw new Error('共享目录响应与请求不一致')
       const selected = filesRootRef.current
       const selectedEntry = selected.kind === 'storage'
-        ? storageDirs?.entries.find(entry => entry.guestPath === selected.guestPath && entry.path === selected.path && entry.available)
+        ? storageDirsRef.current?.entries.find(entry => entry.guestPath === selected.guestPath && entry.path === selected.path && entry.available)
         : undefined
       if (revision === storageDirectoryReadRevision.current && selected.kind === 'storage' && selected.guestPath === guestPath && selectedEntry?.path === selected.path && (isCurrent?.() ?? true)) {
         setStorageDirectory(next)
@@ -4528,7 +4550,31 @@ export function App() {
       }
       throw error
     }
-  }, [storageDirs])
+  }, [])
+
+  const readCurrentFilesDirectory = useCallback(async (isCurrent: () => boolean = () => true) => {
+    const request = readMailbox(isCurrent)
+    const revision = mailboxReadRevision.current
+    const next = await request
+    if (revision !== mailboxReadRevision.current || !isCurrent()) return
+    const root = filesRootRef.current
+    const path = filesDirectoryPath.current
+    const stillSelected = () => isCurrent() && filesRootRef.current === root && filesDirectoryPath.current === path
+    if (root.kind === 'mailbox' && next.available) {
+      await readMailboxDirectory(root.root, path, stillSelected).catch(() => {})
+    } else if (root.kind === 'storage' && storageDirsRef.current?.entries.some(entry => entry.guestPath === root.guestPath && entry.path === root.path && entry.available)) {
+      await readStorageDirectory(root.guestPath, path, stillSelected).catch(() => {})
+    }
+  }, [readMailbox, readMailboxDirectory, readStorageDirectory])
+
+  // 授权可能发生在首次权限引导或其他页面，进入文件页时补读尚未取得的目录。
+  useEffect(() => {
+    const opened = activeView === 'files' && !filesViewWasOpen.current
+    filesViewWasOpen.current = activeView === 'files'
+    if (!opened || mailbox === null) return
+    const directory = filesRoot.kind === 'mailbox' ? mailboxDirectory : storageDirectory
+    if (directory === null) void readCurrentFilesDirectory().catch(() => {})
+  }, [activeView, filesRoot, mailbox, mailboxDirectory, readCurrentFilesDirectory, storageDirectory])
 
   /**
    * 视图导航入口（取代直接调用裸的 setState）：只有视图真的变化才写历史并重渲染。
@@ -4681,10 +4727,15 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    if (!settingsSavePending || busy !== null || busyRef.current !== null || versionOperationBusy) return
+    if (!settingsSavePending || busy !== null || busyRef.current !== null || versionOperationBusy || settingsRestarting) return
     setSettingsSavePending(false)
     if (settingsDraftDirty.current) void flushSettingsDraftRef.current?.({ background: true })
-  }, [busy, settingsSavePending, versionOperationBusy])
+  }, [busy, settingsSavePending, settingsRestarting, versionOperationBusy])
+
+  useEffect(() => () => {
+    if (settingsRestartTimer.current !== null) window.clearTimeout(settingsRestartTimer.current)
+    settingsRestartTimer.current = null
+  }, [])
 
   /**
    * 设置草稿的作用范围是**本次应用会话**，不再限定在设置区。
@@ -4773,6 +4824,8 @@ export function App() {
 
     void runtimeBridge.addSettingsHarnessRestartListener(({ state, errorCode }) => {
       if (cancelled) return
+      lastSettingsRestart.current = { revision: lastSettingsRestart.current.revision + 1, errorCode }
+      finishSettingsRestart()
       runtimeStateRevision.current += 1
       noteLivePhase(state.phase)
       setRuntime(state)
@@ -4864,12 +4917,7 @@ export function App() {
         // 悬浮球属于可选能力，错误由设置页单独显示。
       })
 
-    void readMailbox()
-      .then(next => {
-        if (next.available) void readMailboxDirectory('inbox').catch(() => {
-          // 目录浏览失败只影响文件夹列表；投递区状态本身已读取成功。
-        })
-      })
+    void readCurrentFilesDirectory(() => !cancelled)
       .catch(() => {
         // 投递区属于可选能力（无存储权限时是预期降级），错误由设置页单独显示。
       })
@@ -4886,7 +4934,7 @@ export function App() {
       if (removeSettingsRestart !== undefined) void removeSettingsRestart()
       void progressHandlePromise
     }
-  }, [noteLivePhase, notify, readMailbox, readMailboxDirectory, readOverlayBall])
+  }, [finishSettingsRestart, noteLivePhase, notify, readCurrentFilesDirectory, readOverlayBall])
 
   /*
    * 预启动本机服务（用户显式开启「打开应用时预启动服务」时才做）。
@@ -4944,7 +4992,7 @@ export function App() {
     if (runtime.phase !== 'ready') return
     // Harness 版本安装/切换期间原生生命周期锁被占着：预启动只会在启动入口被拒绝，
     // 这次由关变开留到操作结束后的渲染再触发（不消费 seen）。
-    if (versionOperationBusy) return
+    if (versionOperationBusy || settingsRestarting) return
     // 没有可投递的模型凭据时启动没有意义（含用户只在 Harness 内配过密钥的情况）。
     if (!hasConfiguredModelCredential(settings)) return
     // 资格齐了才记「已触发」：条件不满足的那几次渲染不消费这次变更。
@@ -4964,7 +5012,7 @@ export function App() {
     void attempt.finally(() => {
       if (prewarmInFlight.current === attempt) prewarmInFlight.current = null
     })
-  }, [booting, appDisclaimerOpen, firstRunPermissionsOpen, versionOperationBusy, onboardingOpen, runtime, settings])
+  }, [booting, appDisclaimerOpen, firstRunPermissionsOpen, versionOperationBusy, onboardingOpen, runtime, settings, settingsRestarting])
 
   useEffect(() => {
     let cancelled = false
@@ -5014,10 +5062,9 @@ export function App() {
     const handleTurnCompletion = (sequence: number | undefined): void => {
       const value = typeof sequence === 'number' && Number.isFinite(sequence) && sequence > 0 ? Math.floor(sequence) : 0
       const previous = lastTurnCompletionSequence.current
+      if (previous !== null && value <= previous) return
       lastTurnCompletionSequence.current = value
-      // 首次读到（previous === null）、序号没变或回退（原生进程重启）都不动视图。
-      if (previous === null || value <= previous) return
-      if (activeViewRef.current === 'conversation') return
+      if (previous === null || activeViewRef.current === 'conversation') return
       setActiveView('conversation')
     }
     // 后台保持状态同时轮询：前台服务可能被系统结束，需要通过原生端才能得知。
@@ -5056,12 +5103,13 @@ export function App() {
      * 刻意**不放进 5 秒轮询**：投递区读取会做一次真实写探测（FUSE 上 canWrite 不可信），
      * 白名单读取要对每条目录做一次真实 stat，两者都没必要每 5 秒跑一遍。
      */
-    const refreshMailbox = (): void => {
+    const refreshFiles = (): void => {
       if (document.visibilityState === 'hidden') return
-      void readMailbox()
-        .catch(() => {
-          // 设置页保留查询失败提示，不在刷新中重复弹通知。
-        })
+      const isCurrent = () => !cancelled
+      const read = activeViewRef.current === 'files' ? readCurrentFilesDirectory(isCurrent) : readMailbox(isCurrent)
+      void read.catch(() => {
+        // 文件页保留查询失败提示。
+      })
     }
     /**
      * 后台状态轮询：**真正停表 + 单飞**（登记册 5.6-C）。
@@ -5121,7 +5169,7 @@ export function App() {
         void refreshAccessibility()
         void refreshKeepAlive()
         void refreshOverlayBall()
-        refreshMailbox()
+        refreshFiles()
         startPolling()
       } else {
         // 停表：后台不轮询。回到前台时上面那一支会重新启动并立刻刷新一次。
@@ -5136,6 +5184,7 @@ export function App() {
       void refreshOverlayBall()
       // focus 与 visibilitychange 不是同一条路径：部分 ROM 从系统设置返回时只发 focus。
       // 这里补一次武装，避免「没收到 visibilitychange」导致轮询永久停在停表状态。
+      if (activeViewRef.current === 'files') refreshFiles()
       startPolling()
     }
 
@@ -5148,7 +5197,7 @@ export function App() {
       window.removeEventListener('focus', handleFocus)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [notify, readMailbox, readOverlayBall, readSettings, setActiveView])
+  }, [notify, readCurrentFilesDirectory, readMailbox, readOverlayBall, readSettings, setActiveView])
 
   /**
    * 执行一个用户动作：互斥、提示、以及**卡死自救**。
@@ -5367,7 +5416,7 @@ export function App() {
    * 用户跳过填写模型 API 与 API Key 时不再拦截，允许直接进入 Harness 后再登录账号或配置模型供应商。
    */
   const openHarness = useCallback((sessionId?: string) => {
-    if (busyRef.current !== null) return
+    if (busyRef.current !== null || settingsRestartTimer.current !== null) return
     /*
      * Harness 版本安装/切换期间不要放启动请求过桥：
      * 原生虽然已经会快速失败，但界面这一层先挡住能避免一次「操作正在进行」的报错，
@@ -5539,6 +5588,7 @@ export function App() {
   }, [notify, run])
 
   const openExternalHarness = useCallback(() => {
+    if (settingsRestartTimer.current !== null) return
     void run('harness-external-browser', async () => {
       await runtimeBridge.openHarnessExternal()
     }, t("已在系统浏览器中打开"))
@@ -5720,6 +5770,7 @@ export function App() {
     }
     let savedSuccessfully = false
     await run(background ? AUTOSAVE_BUSY_ID : 'save-settings', async isCurrent => {
+      const restartRevision = lastSettingsRestart.current.revision
       const { restartPending, restartErrorCode, ...saved } = await runtimeBridge.saveSettings(payload)
       if (!isCurrent()) return
       savedSuccessfully = true
@@ -5757,7 +5808,26 @@ export function App() {
       }
       triggerHaptic('success')
       if (restartPending === true) {
-        notify(t("设置已保存"), 'success')
+        const restart = lastSettingsRestart.current
+        // 极快的重启可能在保存回包之前已经发出完成事件。
+        if (restart.revision === restartRevision) {
+          setSettingsRestarting(true)
+          // 监听回调丢失时，启动上限过后按原生快照复核，并恢复排队的保存。
+          const timer = window.setTimeout(() => {
+            const stillWaiting = () => settingsRestartTimer.current === timer
+            const stateRevision = runtimeStateRevision.current
+            void withBridgeTimeout(runtimeBridge.getState(), BOOT_STATE_TIMEOUT_MS)
+              .then(state => {
+                if (stillWaiting() && runtimeStateRevision.current === stateRevision) setRuntime(state)
+              })
+              .catch(() => {})
+              .finally(() => {
+                if (stillWaiting()) finishSettingsRestart()
+              })
+          }, HARNESS_START_TIMEOUT_MS)
+          settingsRestartTimer.current = timer
+        }
+        if (restart.revision === restartRevision || restart.errorCode === undefined) notify(t("设置已保存"), 'success')
         return
       }
       if (restartErrorCode !== undefined) {
@@ -5804,7 +5874,7 @@ export function App() {
       }
     })
     return savedSuccessfully
-  }, [applyRefreshedSettings, notify, readOverlayBall, resyncSettingsDraft, run])
+  }, [applyRefreshedSettings, finishSettingsRestart, notify, readOverlayBall, resyncSettingsDraft, run])
 
   const setOverlayBallEnabled = useCallback((enabled: boolean): void => {
     if (overlayBallWriteInFlight.current) return
@@ -5854,8 +5924,8 @@ export function App() {
    * 不产生任何写盘。
    */
   const saveSettingsDraft = useCallback((options?: { background?: boolean }): Promise<boolean> => {
-    if (busyRef.current !== null || versionOperationBusy) {
-      if (options?.background === true) setSettingsSavePending(true)
+    if (busyRef.current !== null || versionOperationBusy || settingsRestartTimer.current !== null) {
+      if (options?.background === true || settingsRestartTimer.current !== null) setSettingsSavePending(true)
       return Promise.resolve(false)
     }
     const draft = settingsDraftRef.current
@@ -6024,11 +6094,27 @@ export function App() {
     void run('open-all-files-access', async isCurrent => {
       await runtimeBridge.openAllFilesAccessSettings()
       if (!isCurrent()) return
-      await readMailbox(isCurrent).catch(() => {
+      await readCurrentFilesDirectory(isCurrent).catch(() => {
         // 刚跳出去还没授权时会读到「需要授权」，属正常结果，不当作错误提示。
       })
     })
-  }, [readMailbox, run])
+  }, [readCurrentFilesDirectory, run])
+
+  /** 原生归档搬运可能超过通用看门狗，只在原生调用结算后开放下一次搬运。 */
+  const runArchiveTransfer = useCallback(async (transfer: 'import' | 'export', operation: () => Promise<void>, success: string) => {
+    if (busyRef.current !== null || archiveTransferInFlight.current) return
+    archiveTransferInFlight.current = true
+    setArchiveTransfer(transfer)
+    try {
+      await operation()
+      notify(success, 'success')
+    } catch (error) {
+      notify(errorMessage(error), 'error')
+    } finally {
+      archiveTransferInFlight.current = false
+      setArchiveTransfer(null)
+    }
+  }, [notify])
 
   /**
    * 一键导入：当前目录（投递区 inbox/outbox 或已授权共享目录）的 tar → 工作区 `mailbox-import/`。
@@ -6042,14 +6128,13 @@ export function App() {
       if (!entry?.available || storageDirectoryReadFailed || storageDirectory?.guestPath !== entry.guestPath) return
       const guestPath = filesRoot.guestPath
       const sourceDirectory = storageDirectory.path
-      void run('mailbox-import', async isCurrent => {
+      void runArchiveTransfer('import', async () => {
         const result = await runtimeBridge.importMailbox({
           guestPath,
           ...(sourceDirectory === undefined ? {} : { sourceDirectory }),
         })
-        if (!isCurrent()) return
         setLastMailboxImport(result)
-        await readMailbox(isCurrent).catch(() => {
+        void readMailbox().catch(() => {
           // 搬运已成功；状态重读失败不影响结果展示。
         })
       }, t("归档已导入工作区"))
@@ -6058,20 +6143,19 @@ export function App() {
     const root = filesRoot.root
     if (mailbox?.available !== true || mailboxDirectoryReadFailed || mailboxDirectory?.root !== root) return
     const sourceDirectory = mailboxDirectory.path
-    void run('mailbox-import', async isCurrent => {
+    void runArchiveTransfer('import', async () => {
       const result = root === 'inbox' && sourceDirectory === undefined
         ? await runtimeBridge.importMailbox()
         : await runtimeBridge.importMailbox({
           root,
           ...(sourceDirectory === undefined ? {} : { sourceDirectory }),
         })
-      if (!isCurrent()) return
       setLastMailboxImport(result)
-      await readMailbox(isCurrent).catch(() => {
+      void readMailbox().catch(() => {
         // 搬运已成功；状态重读失败不影响结果展示。
       })
     }, t("投递区已导入工作区"))
-  }, [filesRoot, mailbox, mailboxDirectory, mailboxDirectoryReadFailed, readMailbox, run, storageDirectory, storageDirectoryReadFailed, storageDirs])
+  }, [filesRoot, mailbox, mailboxDirectory, mailboxDirectoryReadFailed, readMailbox, runArchiveTransfer, storageDirectory, storageDirectoryReadFailed, storageDirs])
 
   /**
    * 一键导出：工作区 → 当前目录（outbox 或已授权共享目录）的 tar + manifest + sha256；
@@ -6083,52 +6167,27 @@ export function App() {
       if (!entry?.available || storageDirectoryReadFailed || storageDirectory?.guestPath !== entry.guestPath) return
       const guestPath = filesRoot.guestPath
       const destinationDirectory = storageDirectory.path
-      void run('mailbox-export', async isCurrent => {
+      void runArchiveTransfer('export', async () => {
         const result = await runtimeBridge.exportMailbox(undefined, destinationDirectory, { guestPath })
-        if (!isCurrent()) return
         setLastMailboxExport(result)
-        await readMailbox(isCurrent).catch(() => {
-          // 搬运已成功；状态重读失败不影响结果展示。
-        })
-        if (isCurrent()) {
-          await readStorageDirectory(guestPath, destinationDirectory, isCurrent).catch(() => {
-            // 产物已导出；列表重读失败可由用户手动刷新。
-          })
-        }
+        void readCurrentFilesDirectory().catch(() => {})
       }, t("工作区已导出到当前目录"))
       return
     }
     const root = filesRoot.root
     if (mailbox?.available !== true || mailboxDirectoryReadFailed || mailboxDirectory?.root !== root) return
     const destinationDirectory = root === 'outbox' ? mailboxDirectory.path : undefined
-    void run('mailbox-export', async isCurrent => {
+    void runArchiveTransfer('export', async () => {
       const result = await runtimeBridge.exportMailbox(undefined, destinationDirectory)
-      if (!isCurrent()) return
       setLastMailboxExport(result)
-      await readMailbox(isCurrent).catch(() => {
-        // 搬运已成功；状态重读失败不影响结果展示。
-      })
-      if (isCurrent() && root === 'outbox') await readMailboxDirectory(root, destinationDirectory, isCurrent).catch(() => {
-        // 产物已导出；列表重读失败可由用户手动刷新。
-      })
+      void readCurrentFilesDirectory().catch(() => {})
     }, t("投递区已导出到 outbox"))
-  }, [filesRoot, mailbox, mailboxDirectory, mailboxDirectoryReadFailed, readMailbox, readMailboxDirectory, readStorageDirectory, run, storageDirectory, storageDirectoryReadFailed, storageDirs])
+  }, [filesRoot, mailbox, mailboxDirectory, mailboxDirectoryReadFailed, readCurrentFilesDirectory, runArchiveTransfer, storageDirectory, storageDirectoryReadFailed, storageDirs])
 
   /** 重新检查文件与挂载目录可用性：用户在系统设置里授权后手动触发，避免反复进出页面。 */
   const refreshMailbox = useCallback(() => {
-    void run('mailbox-refresh', async isCurrent => {
-      const next = await readMailbox(isCurrent)
-      if (!isCurrent()) return
-      const root = filesRootRef.current
-      if (root.kind === 'mailbox' && next.available) {
-        const path = mailboxDirectoryReadFailed ? failedFilesDirectoryPath : mailboxDirectory?.path
-        await readMailboxDirectory(root.root, path, isCurrent).catch(() => {})
-      } else if (root.kind === 'storage') {
-        const path = storageDirectoryReadFailed ? failedFilesDirectoryPath : storageDirectory?.path
-        await readStorageDirectory(root.guestPath, path, isCurrent).catch(() => {})
-      }
-    })
-  }, [failedFilesDirectoryPath, mailboxDirectory, mailboxDirectoryReadFailed, readMailbox, readMailboxDirectory, readStorageDirectory, run, storageDirectory, storageDirectoryReadFailed])
+    void run('mailbox-refresh', readCurrentFilesDirectory)
+  }, [readCurrentFilesDirectory, run])
 
   /**
    * 切换「文件管理」页浏览的根。
@@ -6139,6 +6198,7 @@ export function App() {
   const selectFilesRoot = useCallback((next: FilesRoot) => {
     void run('files-root', async isCurrent => {
       filesRootRef.current = next
+      filesDirectoryPath.current = undefined
       setFilesRoot(next)
       mailboxDirectoryReadRevision.current += 1
       storageDirectoryReadRevision.current += 1
@@ -6154,6 +6214,7 @@ export function App() {
   /** 进入当前根下的子目录（不传表示回到该根目录）；路径由桥接层与原生策略再次校验。 */
   const openFilesDirectory = useCallback((path?: string) => {
     void run(filesRoot.kind === 'mailbox' ? 'mailbox-directory' : FILES_STORAGE_DIRECTORY_BUSY_ID, async isCurrent => {
+      filesDirectoryPath.current = path
       if (filesRoot.kind === 'mailbox') await readMailboxDirectory(filesRoot.root, path, isCurrent)
       else await readStorageDirectory(filesRoot.guestPath, path, isCurrent)
     })
@@ -6266,6 +6327,7 @@ export function App() {
     setBusy(id)
     try {
       const next = await operation()
+      storageDirsRef.current = next
       setStorageDirs(next)
       const root = filesRootRef.current
       if (root.kind === 'storage' && !next.entries.some(entry => entry.guestPath === root.guestPath && entry.path === root.path && entry.available)) {
@@ -6301,9 +6363,9 @@ export function App() {
   const screen = (() => {
     switch (activeView) {
       case 'conversation':
-        return <ConversationScreen busy={busy} harnessVersionBusy={versionOperationBusy} keepAlive={keepAlive} runtime={runtime} onInstall={installRuntime} onLaunch={() => launchHarness()} onOpenSession={launchHarness} onStop={stopRuntime} onOpenTerminal={() => setActiveView('terminal')} onUpdate={requestRuntimeUpdate} />
+        return <ConversationScreen busy={busy} harnessVersionBusy={versionOperationBusy} keepAlive={keepAlive} runtime={runtime} settingsRestarting={settingsRestarting} onInstall={installRuntime} onLaunch={() => launchHarness()} onOpenSession={launchHarness} onStop={stopRuntime} onOpenTerminal={() => setActiveView('terminal')} onUpdate={requestRuntimeUpdate} />
       case 'sessions':
-        return <SessionManager onBack={() => backToView('conversation')} onOpenHarness={launchHarness} />
+        return <SessionManager disabled={settingsRestarting} onBack={() => backToView('conversation')} onOpenHarness={launchHarness} />
       case 'terminal':
         return <TerminalScreen bridge={runtimeBridge} fontSize={settings?.terminalFontSize ?? 14} operationBusy={versionOperationBusy} onAuthorize={requestShizukuPermission} onBack={() => backToView(previousViewRef.current ?? 'settings-device-shizuku')} onConnect={connectShizuku} onError={terminalError} onOpenEnvironment={() => setActiveView('environment')} onOpenShizuku={openShizuku} runtime={runtime} shizuku={shizuku} />
       case 'plugins':
@@ -6311,7 +6373,7 @@ export function App() {
         // 顶部阶段徽章永远停在「正在停止」。
         return <PluginSettings bridge={runtimeBridge} runtime={runtime} onBack={() => backToView('settings')} onStopRuntime={stopRuntimeForPlugins} />
       case 'environment':
-        return <EnvironmentScreen busy={busy} bundledSource={settings === null || settings.manifestUrl.trim() === ''} harnessVersionBusy={versionOperationBusy} runtime={runtime} onBack={() => backToView('settings')} onInstall={installRuntime} onInstallOnline={installOnlineRuntime} onReset={() => setResetOpen(true)} onRepair={() => setRepairOpen(true)} onStart={() => launchHarness()} onStop={stopRuntime} onUpdate={requestRuntimeUpdate} pageNetworkAccess={settings?.pageNetworkAccess} />
+        return <EnvironmentScreen busy={busy} bundledSource={settings === null || settings.manifestUrl.trim() === ''} harnessVersionBusy={versionOperationBusy} runtime={runtime} settingsRestarting={settingsRestarting} onBack={() => backToView('settings')} onInstall={installRuntime} onInstallOnline={installOnlineRuntime} onReset={() => setResetOpen(true)} onRepair={() => setRepairOpen(true)} onStart={() => launchHarness()} onStop={stopRuntime} onUpdate={requestRuntimeUpdate} pageNetworkAccess={settings?.pageNetworkAccess} />
       case 'versions':
         return (
         <RuntimeVersionsScreen
@@ -6347,16 +6409,16 @@ export function App() {
         />
       )
       case 'files':
-        return <FilesScreen busy={busy} failedDirectoryPath={failedFilesDirectoryPath} filesRoot={filesRoot} lastMailboxExport={lastMailboxExport} lastMailboxImport={lastMailboxImport} mailbox={mailbox} mailboxDirectory={mailboxDirectory} mailboxDirectoryReadFailed={mailboxDirectoryReadFailed} mailboxReadFailed={mailboxReadFailed} storageAccess={storageAccess} storageDirectory={storageDirectory} storageDirectoryReadFailed={storageDirectoryReadFailed} storageDirs={storageDirs} storageDirsReadFailed={storageDirsReadFailed} onAddStorageDirectory={addStorageDirectory} onBack={() => backToView('settings')} onCreateFilesFolder={createFilesFolder} onExternalFileAction={externalFileAction} onExportMailbox={exportMailbox} onImportMailbox={importMailbox} onOpenAllFilesAccess={openAllFilesAccessSettings} onOpenFilesDirectory={openFilesDirectory} onRefreshMailbox={refreshMailbox} onRemoveStorageDirectory={removeStorageDirectory} onSelectFilesRoot={selectFilesRoot} />
+        return <FilesScreen archiveTransfer={archiveTransfer} busy={busy} failedDirectoryPath={failedFilesDirectoryPath} filesRoot={filesRoot} lastMailboxExport={lastMailboxExport} lastMailboxImport={lastMailboxImport} mailbox={mailbox} mailboxDirectory={mailboxDirectory} mailboxDirectoryReadFailed={mailboxDirectoryReadFailed} mailboxReadFailed={mailboxReadFailed} storageAccess={storageAccess} storageDirectory={storageDirectory} storageDirectoryReadFailed={storageDirectoryReadFailed} storageDirs={storageDirs} storageDirsReadFailed={storageDirsReadFailed} onAddStorageDirectory={addStorageDirectory} onBack={() => backToView('settings')} onCreateFilesFolder={createFilesFolder} onExternalFileAction={externalFileAction} onExportMailbox={exportMailbox} onImportMailbox={importMailbox} onOpenAllFilesAccess={openAllFilesAccessSettings} onOpenFilesDirectory={openFilesDirectory} onRefreshMailbox={refreshMailbox} onRemoveStorageDirectory={removeStorageDirectory} onSelectFilesRoot={selectFilesRoot} />
       case 'settings':
-        return <SettingsHomeScreen busy={busy} launchBlocked={versionOperationBusy} diagnostic={diagnostic} keepAlive={keepAlive} runtime={runtime} shizuku={shizuku} onLaunch={() => launchHarness()} onOpenPage={openSettings} onOpenView={setActiveView} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenDisclaimer={openDisclaimerViewer} />
+        return <SettingsHomeScreen busy={busy} launchBlocked={versionOperationBusy || settingsRestarting} diagnostic={diagnostic} keepAlive={keepAlive} runtime={runtime} shizuku={shizuku} onLaunch={() => launchHarness()} onOpenPage={openSettings} onOpenView={setActiveView} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenDisclaimer={openDisclaimerViewer} />
       default: {
         const page = settingsPageOf(activeView)
         if (page === null) return null
         /** 三级页的返回键回它的二级页；二级页照旧回设置首页。 */
         const parentPage = SETTINGS_PAGE_META[page].parent
         const backTarget: AppView = parentPage === undefined ? 'settings' : SETTINGS_PAGE_META[parentPage].view
-        return <SettingsScreen key={`${page}-${settingsReadStatus}`} accessibility={accessibility} busy={busy} harnessVersionBusy={versionOperationBusy} diagnostic={diagnostic} draft={settingsDraft} keepAlive={keepAlive} lastStop={lastStop} loadDiagnosticLog={loadDiagnosticLog} loadHarnessLog={loadHarnessLog} overlayBall={overlayBall} overlayBallUpdating={overlayBallUpdating} overlayBallReadFailed={overlayBallReadFailed} onDraftChange={updateSettingsDraft} onSetOverlayBallEnabled={setOverlayBallEnabled} page={page} runSelfCheck={runSelfCheck} runtime={runtime} settingsReadStatus={settingsReadStatus} shizuku={shizuku} onAuthorize={requestShizukuPermission} onBack={() => backToView(backTarget)} onClearDiagnostic={clearDiagnostic} onConnect={connectShizuku} onDiagnosticSettings={saveDiagnosticSettings} onLaunch={() => launchHarness()} onLaunchConfirmed={() => launchHarnessConfirmed()} onOpenAccessibilitySettings={openAccessibilitySettings} onOpenDisclaimer={openDisclaimerViewer} onOpenExternalHarness={openExternalHarness} externalBrowsers={externalBrowsers} onSelectExternalBrowser={selectExternalBrowser} onOpenOverlaySettings={openOverlaySettings} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenPromotedNotificationSettings={openPromotedNotificationSettings} onOpenRootEngine={() => setActiveView('settings-device-root')} onOpenShizuku={openShizuku} onOpenDeviceShell={() => setActiveView('settings-device-shizuku')} onOpenSubpage={target => setActiveView(SETTINGS_PAGE_META[target].view)} onOpenShellView={() => setActiveView('terminal')} onReloadSettings={() => openSettings(page)} onRequestNotificationPermission={requestNotificationPermission} onSaveCredentials={() => saveSettingsDraft()} settledCredentials={settledCredentials.current} onSaveAccessibilityPackages={saveAccessibilityPackages} onSaveAccessibilityPassword={saveAccessibilityPassword} onSetAccessibilityRuntime={setAccessibilityRuntime} onSetAutomationRuleEnabled={setAccessibilityRuleEnabled} onClearAccessibilityPassword={clearAccessibilityPassword} onResetAccessibilityPassword={resetAccessibilityPassword} onShareDiagnostic={shareDiagnostic} />
+        return <SettingsScreen key={`${page}-${settingsReadStatus}`} accessibility={accessibility} busy={busy} harnessVersionBusy={versionOperationBusy} settingsRestarting={settingsRestarting} diagnostic={diagnostic} draft={settingsDraft} keepAlive={keepAlive} lastStop={lastStop} loadDiagnosticLog={loadDiagnosticLog} loadHarnessLog={loadHarnessLog} overlayBall={overlayBall} overlayBallUpdating={overlayBallUpdating} overlayBallReadFailed={overlayBallReadFailed} onDraftChange={updateSettingsDraft} onSetOverlayBallEnabled={setOverlayBallEnabled} page={page} runSelfCheck={runSelfCheck} runtime={runtime} settingsReadStatus={settingsReadStatus} shizuku={shizuku} onAuthorize={requestShizukuPermission} onBack={() => backToView(backTarget)} onClearDiagnostic={clearDiagnostic} onConnect={connectShizuku} onDiagnosticSettings={saveDiagnosticSettings} onLaunch={() => launchHarness()} onLaunchConfirmed={() => launchHarnessConfirmed()} onOpenAccessibilitySettings={openAccessibilitySettings} onOpenDisclaimer={openDisclaimerViewer} onOpenExternalHarness={openExternalHarness} externalBrowsers={externalBrowsers} onSelectExternalBrowser={selectExternalBrowser} onOpenOverlaySettings={openOverlaySettings} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenPromotedNotificationSettings={openPromotedNotificationSettings} onOpenRootEngine={() => setActiveView('settings-device-root')} onOpenShizuku={openShizuku} onOpenDeviceShell={() => setActiveView('settings-device-shizuku')} onOpenSubpage={target => setActiveView(SETTINGS_PAGE_META[target].view)} onOpenShellView={() => setActiveView('terminal')} onReloadSettings={() => openSettings(page)} onRequestNotificationPermission={requestNotificationPermission} onSaveCredentials={() => saveSettingsDraft()} settledCredentials={settledCredentials.current} onSaveAccessibilityPackages={saveAccessibilityPackages} onSaveAccessibilityPassword={saveAccessibilityPassword} onSetAccessibilityRuntime={setAccessibilityRuntime} onSetAutomationRuleEnabled={setAccessibilityRuleEnabled} onClearAccessibilityPassword={clearAccessibilityPassword} onResetAccessibilityPassword={resetAccessibilityPassword} onShareDiagnostic={shareDiagnostic} />
       }
     }
   })()
