@@ -17,7 +17,7 @@
  * 3. **文件名不变**。`index.html` 里的 `assets/index-<hash>.js` 是内容哈希命名，转换后
  *    哈希与内容不再匹配——这是可接受的：文件名只用于寻址，项目里没有基于哈希的完整性校验。
  * 4. **不改语义**。只做 esbuild 的语法 lowering（`?.`、`??`、`??=`、class 私有成员、
- *    static block 等），不做压缩、不注入运行时。
+ *    static block 等）。派生页面在模块入口前加载原生侧同一份 WebView API 补丁。
  *
  * 用法：
  *   node scripts/downlevel-harness-frontend.mjs                     # → dist-legacy
@@ -33,12 +33,13 @@ import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promi
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { syntaxFloor } from './webview-compat-contract.mjs'
+import { readPolyfillScript, syntaxFloor } from './webview-compat-contract.mjs'
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_FROM = join(projectRoot, 'harness-web/dist')
 const DEFAULT_TO = join(projectRoot, 'dist-legacy')
 const DEFAULT_TARGET = 'chrome74'
+const HARNESS_POLYFILL_SOURCE = join(projectRoot, 'android/app/src/main/java/io/deepseekharness/mobile/HarnessPolyfill.kt')
 
 const HELP = `官方前端语法降级（派生产物）
   node scripts/downlevel-harness-frontend.mjs [选项]
@@ -199,6 +200,16 @@ async function main() {
     for (const failure of failures.slice(0, 10)) console.error(`  - ${failure}`)
     process.exit(1)
   }
+
+  const indexPath = join(options.to, 'index.html')
+  const indexHtml = await readFile(indexPath, 'utf8')
+  const head = /<head\b[^>]*>/iu
+  if (!head.test(indexHtml)) throw new Error('派生前端缺少 <head>，无法在启动前加载 WebView 补丁')
+  const polyfill = readPolyfillScript(await readFile(HARNESS_POLYFILL_SOURCE, 'utf8'))
+  await writeFile(join(options.to, 'dsh-webview-polyfill.js'), polyfill, 'utf8')
+  await writeFile(indexPath, indexHtml.replace(head, match =>
+    `${match}\n    <script src="./dsh-webview-polyfill.js"></script>`,
+  ), 'utf8')
 
   if (!options.quiet) {
     console.log(`源：${options.from}（${sourceFiles.length} 个 JS，${formatBytes(before.bytes)}）`)

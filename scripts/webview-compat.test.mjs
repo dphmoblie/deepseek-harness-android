@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import {
   BASELINES,
   SYNTAX_FEATURES,
@@ -178,4 +180,29 @@ test('降级脚本能把可选链/空值合并/逻辑赋值/static block 都降�
   // 单趟不一定够（私有成员降级出的替身本身还会被下一趟改写），判据是收敛到的那个不动点。
   const again = await downlevelCode(lowered.code, 'sample.js', 'chrome74', 'esm')
   assert.equal(again.code, lowered.code, '降级必须收敛（判定"降级到位"就靠这一点）')
+})
+
+test('派生页面在模块前加载同一份原生 polyfill，源页面保持原样', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'dsh-webview-'))
+  try {
+    const source = join(directory, 'source')
+    const output = join(directory, 'output')
+    const entry = '<script type="module" src="./entry.js"></script>'
+    const index = `<!doctype html><html><head>${entry}</head></html>`
+    mkdirSync(source)
+    writeFileSync(join(source, 'index.html'), index)
+    writeFileSync(join(source, 'entry.js'), 'export const first = [].at(0)')
+
+    execFileSync(process.execPath, [
+      resolve(appRoot, 'scripts/downlevel-harness-frontend.mjs'), '--from', source, '--to', output, '--quiet',
+    ])
+
+    const derived = readFileSync(join(output, 'index.html'), 'utf8')
+    const bootstrap = derived.indexOf('<script src="./dsh-webview-polyfill.js"></script>')
+    assert.ok(bootstrap >= 0 && bootstrap < derived.indexOf(entry))
+    assert.equal(readFileSync(join(output, 'dsh-webview-polyfill.js'), 'utf8'), harnessScript)
+    assert.equal(readFileSync(join(source, 'index.html'), 'utf8'), index)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
 })

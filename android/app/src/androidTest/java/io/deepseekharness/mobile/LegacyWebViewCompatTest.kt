@@ -82,8 +82,8 @@ class LegacyWebViewCompatTest {
                     finished.countDown()
                 }
             }
-            // 与 HarnessActivity 同一条注入路径：document-start 可用时最先执行，不支持时这里
-            // 也不会报错（provider 返回 false 后由本用例的 evaluate 兜底断言兜住缺失项）。
+            // 与 HarnessActivity 一样，支持 document-start 的内核先执行原生注入；
+            // Android 10 出厂 WebView 在首屏使用前端入口自带的脚本。
             HarnessPolyfill.installDocumentStart(view, origin)
             webView.set(view)
             view.loadUrl("$origin/index.html")
@@ -92,19 +92,12 @@ class LegacyWebViewCompatTest {
         try {
             assertTrue("页面 20 秒内没有加载完成", finished.await(20, TimeUnit.SECONDS))
             val userAgent = evaluate(webView.get()) { "navigator.userAgent" }
-            /*
-             * 与生产同一条兜底路径：Chromium 74 没有 DOCUMENT_START_SCRIPT（那是 WebView 83+
-             * 的能力），`installDocumentStart` 在它上面是空操作，HarnessActivity 靠
-             * `onMainFrameLoaded` 里的 `HarnessPolyfill.apply` 补交互期才调的 API。
-             * 用例必须复现这条路径，否则在 74 上会因为「装不上 document-start」而误判失败。
-             */
-            // 测试中的 WebView 没有挂到窗口，View.post 会把任务留到挂载后。直接在主线程执行同一段脚本。
-            evaluate(webView.get()) { HarnessPolyfill.SCRIPT }
             val rootChildren = waitForRootChildren(webView.get())
             val probes = evaluate(webView.get()) {
                 """
                 (function () {
-                  var names = ['Object.hasOwn', 'Array.prototype.at', 'String.prototype.replaceAll',
+                   var names = ['Object.hasOwn', 'Array.prototype.at', 'String.prototype.replaceAll',
+                     'Element.prototype.replaceChildren',
                     'Promise.allSettled', 'AbortSignal.any', 'AbortSignal.timeout',
                     'Promise.withResolvers', 'URL.canParse'];
                   var missing = [];

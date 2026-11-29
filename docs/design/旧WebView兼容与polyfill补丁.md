@@ -101,8 +101,9 @@ node scripts/downlevel-harness-frontend.mjs             # → dist-legacy（chro
 node scripts/webview-compat-scan.mjs --baseline android10-stock dist-legacy
 ```
 
-- 用 `vite` 的 `transformWithEsbuild` 逐文件 lowering，保持 ESM 与相对 specifier 不变，
-  `index.html` 一个字节都不用改（文件名不变）。
+- 用 `vite` 的 `transformWithEsbuild` 逐文件 lowering，保持 ESM 与相对 specifier 不变。
+  派生的 `index.html` 在模块入口前加载 `dsh-webview-polyfill.js`，内容取自
+  `HarnessPolyfill.SCRIPT`。Chromium 74 也能在模块初始化前获得补丁。
 - **判据是「不动点」**：esbuild 的 transform 幂等，反复降到某趟不再改动即认为降级到位。
   vendor 包实测要两趟（私有成员降级出的替身本身还会被下一趟改写）。
 - 实测代价（0.2.1-rc.1）：61 个 JS 从 4.58 MB 到 5.01 MB（+444 KB），耗时约 1.3 s。
@@ -156,11 +157,9 @@ node scripts/webview-compat-scan.mjs --baseline android10-stock dist-legacy
 gh workflow run android-build.yml -f webview_smoke=true
 ```
 
-仪器测试的夹具由 `android/app/build.gradle` 的 `syncHarnessWebFixture` 任务同步（`harness-web/dist`
-→ `build/generated/androidTestAssets/harnessWeb/harness`），用 `WebViewAssetLoader` 以
-`https://appassets.androidplatform.net/assets/harness/index.html` 加载：模块脚本需要可信源，
-`file://` 下 `import` 与 `crypto` 都不成立。产物没构建时用例 `assume` 跳过并打印原因，
-不会把「没夹具」算成「兼容性通过」。
+仪器测试同步与运行时打包相同的降级前端。用例从测试 APK 读取夹具，通过
+`WebViewAssetLoader` 以 `https://appassets.androidplatform.net/index.html` 加载。
+夹具缺失会使测试失败。测试在加载完成后检查页面自行获得的首屏补丁。
 
 ### 5.2 本机命令
 
