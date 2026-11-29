@@ -51,6 +51,9 @@ test('Android rootfs workflow packages the adapted official frontend at the root
   assert.match(smoke, /node scripts\/downlevel-harness-frontend\.mjs --quiet/)
   assert.match(smoke, /node scripts\/webview-compat-scan\.mjs --baseline android10-stock --strict dist-legacy/)
   assert.match(smoke, /mv dist-legacy harness-web\/dist/)
+  assert.match(smoke, /pnpm --dir scripts\/runtime-profile install --frozen-lockfile --ignore-scripts/)
+  assert.match(smoke, /node scripts\/bootstrap-wrapper\.mjs/)
+  assert.match(smoke, /cd android\s*\.\/gradlew :app:connectedDebugAndroidTest -PdshWebViewSmoke=true/)
 
   const rebuilder = await readFile(resolve(appRoot, 'scripts/rebuild-rootfs-frontend.py'), 'utf8')
   assert.match(rebuilder, /is_frontend_dist_path\(member\.name\)/)
@@ -1212,8 +1215,10 @@ test('CI toolchain versions are pinned and runners carry no floating label', asy
     assert.match(value, /^\d+\.\d+\.\d+$/u, `JDK 版本必须写全补丁号：${value}`)
   }
 
-  const gradleVersions = [...workflow.matchAll(/gradle-version:\s*([^\s']+)/gu)].map(match => match[1])
-  assert.deepEqual(gradleVersions, ['8.11.1'], 'Gradle 版本只允许以精确值出现一次（wrapper jar 由它现场生成）')
+  assert.match(workflow, /^  GRADLE_VERSION: '8\.11\.1'$/mu)
+  const gradleVersions = [...workflow.matchAll(/^\s+gradle-version: (.+)$/gmu)].map(match => match[1].trim())
+  assert.deepEqual(gradleVersions, ['${{ env.GRADLE_VERSION }}', '${{ env.GRADLE_VERSION }}'],
+    '构建与 WebView 冒烟必须使用同一固定版本生成 wrapper jar')
 
   for (const component of ['platforms;android-35', 'build-tools;35.0.0', 'cmake;3.22.1', 'ndk;27.1.12297006']) {
     assert.ok(workflow.includes(`"${component}"`), `Android SDK 组件必须显式安装：${component}`)

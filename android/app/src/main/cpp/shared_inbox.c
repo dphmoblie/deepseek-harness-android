@@ -87,7 +87,8 @@ Java_io_deepseekharness_mobile_runtime_RuntimeSharedFilePublisher_publishNative(
     char target_directories[PATH_MAX];
     char source_name[NAME_MAX + 1];
     char target_name[NAME_MAX + 1];
-    if (!read_string(env, source_directory_bytes, source_directory, sizeof(source_directory)) ||
+    if ((source_directory_bytes != NULL &&
+        !read_string(env, source_directory_bytes, source_directory, sizeof(source_directory))) ||
         !read_string(env, runtime_anchor_bytes, runtime_anchor, sizeof(runtime_anchor)) ||
         !read_string(env, target_directories_bytes, target_directories, sizeof(target_directories)) ||
         !read_string(env, source_name_bytes, source_name, sizeof(source_name)) ||
@@ -99,11 +100,12 @@ Java_io_deepseekharness_mobile_runtime_RuntimeSharedFilePublisher_publishNative(
     const int target = open_target_directory(runtime_anchor, target_directories);
     if (target < 0) return errno == ENOENT ? STAGED : UNAVAILABLE;
 
-    const int source = open(source_directory, directory_flags);
+    // Snapshot restoration publishes a temporary sibling using the same directory handle.
+    const int source = source_directory_bytes == NULL ? target : open(source_directory, directory_flags);
     jint result = UNAVAILABLE;
     if (source >= 0) {
         result = publish_file(source, source_name, target, target_name);
-        close(source);
+        if (source != target) close(source);
     }
     close(target);
     return result;

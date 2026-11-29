@@ -1,7 +1,6 @@
 package io.deepseekharness.mobile
 
 import android.graphics.Bitmap
-import android.net.Uri
 import android.os.Build
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
@@ -18,7 +17,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -45,15 +43,17 @@ class LegacyWebViewCompatTest {
     fun harnessBundleBootsInSystemWebViewWithoutMissingFunctions() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        // 产物由 build.gradle 的 syncHarnessWebFixture 同步到 androidTest 资源；没构建前端时跳过，
-        // 而不是把「没夹具」说成「兼容性通过」。
-        val assets = context.assets.list("harness")?.toList().orEmpty()
-        assumeTrue("androidTest 资源里没有 harness 产物（先构建 harness-web/dist）", assets.isNotEmpty())
+        val fixtureContext = instrumentation.context
+        assertTrue(
+            "androidTest 资源缺少 harness/index.html（先构建 harness-web/dist）",
+            fixtureContext.assets.list("harness").orEmpty().contains("index.html"),
+        )
 
         val origin = "https://appassets.androidplatform.net"
+        val fixture = WebViewAssetLoader.AssetsPathHandler(fixtureContext)
         val assetLoader = WebViewAssetLoader.Builder()
             .setDomain("appassets.androidplatform.net")
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+            .addPathHandler("/") { path -> fixture.handle("harness/$path") }
             .build()
         val console = Collections.synchronizedList(mutableListOf<String>())
         val finished = CountDownLatch(1)
@@ -86,7 +86,7 @@ class LegacyWebViewCompatTest {
             // 也不会报错（provider 返回 false 后由本用例的 evaluate 兜底断言兜住缺失项）。
             HarnessPolyfill.installDocumentStart(view, origin)
             webView.set(view)
-            view.loadUrl("$origin/assets/harness/index.html")
+            view.loadUrl("$origin/index.html")
         }
 
         try {
@@ -98,7 +98,8 @@ class LegacyWebViewCompatTest {
              * `onMainFrameLoaded` 里的 `HarnessPolyfill.apply` 补交互期才调的 API。
              * 用例必须复现这条路径，否则在 74 上会因为「装不上 document-start」而误判失败。
              */
-            HarnessPolyfill.apply(webView.get() ?: error("WebView 已被销毁"))
+            // 测试中的 WebView 没有挂到窗口，View.post 会把任务留到挂载后。直接在主线程执行同一段脚本。
+            evaluate(webView.get()) { HarnessPolyfill.SCRIPT }
             val rootChildren = waitForRootChildren(webView.get())
             val probes = evaluate(webView.get()) {
                 """

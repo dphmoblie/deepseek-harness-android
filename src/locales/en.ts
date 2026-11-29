@@ -110,7 +110,7 @@ export const english: Readonly<Record<string, string>> = {
   "开始修复": "Start repair",
   "运行环境修复完成": "Runtime repair complete",
   "找不到当前运行环境的本地安装包，暂时无法修复。请先下载或更新运行环境。": "The local runtime package is missing, so repair cannot run. Download or update the runtime first.",
-  "应用里没有可用的运行环境安装包，请在设置中配置来源后重新安装。": "No usable runtime package is available. Set a runtime source in Settings and install it again.",
+  "应用里没有可用的运行环境安装包，请在线下载并安装。": "No usable runtime package is bundled. Download and install one online.",
   "修复前已自动备份会话": "Sessions were backed up before repair",
   "修复前会话备份失败：{0}": "Session backup before repair failed: {0}",
   "常用设置": "Common settings",

@@ -177,6 +177,26 @@ class AppReleaseCatalogTest {
     }
 
     @Test
+    fun findsTheLatestStableReleaseBeyondThePreviewWindow() {
+        val previews = JSONArray().put(JSONObject())
+        val latestPreview = GitHubReleases.MAX_RELEASES - 1
+        repeat(latestPreview) { previews.put(release("v0.3.0-mobile-${it + 1}")) }
+        val stable = release("v0.2.1").toString().toByteArray()
+        var latestChecks = 0
+        val catalog = AppReleaseCatalog(
+            latestStableRelease = {
+                latestChecks++
+                GitHubReleases.parseLatestStable(stable)
+            },
+            catalogBytes = { previews.toString().toByteArray() },
+        )
+
+        assertEquals("0.2.1", catalog.availableRelease(installed, AppUpdateChannel.STABLE)?.version)
+        assertEquals("0.3.0-mobile-$latestPreview", catalog.availableRelease(installed, AppUpdateChannel.BETA)?.version)
+        assertEquals(1, latestChecks)
+    }
+
+    @Test
     fun stableChannelStillConvergesAPreviewInstallToTheSameVersionStable() {
         // 收敛路径与频道正交：切回正式版频道后仍能收到同版本正式版与更高正式版。
         val preview = InstalledAppInfo(versionName = "0.2.13-mobile-5", versionCode = 35L)

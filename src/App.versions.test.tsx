@@ -183,15 +183,25 @@ describe('版本管理：应用自身更新', () => {
     expect(screen.getByRole('button', { name: '安装更新' })).toBeDisabled()
   })
 
-  it('未授权安装未知应用时如实引导去系统设置，回来再读一次状态', async () => {
+  it('安装授权在从系统设置返回时回读，不重新请求发布目录', async () => {
     bridge.getState.mockResolvedValue({ ...readyState })
     await openVersionsPage()
 
     expect(await screen.findByText(/系统还没有允许本应用安装其它应用。/)).toBeVisible()
+    const localChecks = bridge.getAppUpdateLocalState.mock.calls.length
+    const remoteChecks = bridge.getAppUpdateState.mock.calls.length
     fireEvent.click(screen.getByRole('button', { name: '去系统设置允许安装' }))
 
     await waitFor(() => expect(bridge.openAppUpdateInstallSettings).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(bridge.getAppUpdateState).toHaveBeenCalledTimes(2))
+    expect(bridge.getAppUpdateLocalState).toHaveBeenCalledTimes(localChecks)
+    bridge.getAppUpdateLocalState.mockResolvedValue({
+      installedVersion: '0.2.0', installedVersionCode: 22, channel: 'stable', installAllowed: true,
+    })
+    fireEvent.blur(window)
+    fireEvent.focus(window)
+    expect(await screen.findByText(/下载完成后交给系统安装器安装/)).toBeVisible()
+    expect(bridge.getAppUpdateLocalState).toHaveBeenCalledTimes(localChecks + 1)
+    expect(bridge.getAppUpdateState).toHaveBeenCalledTimes(remoteChecks)
   })
 
   it('有新版本时显示版本与体积、更新说明，下载与安装如实报结果', async () => {

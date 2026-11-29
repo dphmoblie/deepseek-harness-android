@@ -11,6 +11,24 @@ vi.mock('./components/TerminalPanel', () => ({
 
 import { App } from './App'
 
+describe('首页历史会话', () => {
+  beforeEach(beforeEachAppTest)
+
+  it('打开用户选中的历史会话', async () => {
+    const sessionId = 'session-picked'
+    bridge.listSessions.mockResolvedValue({
+      status: 'ready',
+      sessions: [{ id: sessionId, title: '上一次的对话', updatedAt: 1 }],
+      truncated: false,
+    })
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /上一次的对话/ }))
+
+    await waitFor(() => expect(bridge.openHarness).toHaveBeenCalledWith(sessionId))
+  })
+})
+
 /**
  * 触发一次「切到后台」：页面隐藏时 App 会自动保存当前草稿。
  *

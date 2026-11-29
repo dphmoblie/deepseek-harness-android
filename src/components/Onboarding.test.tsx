@@ -27,7 +27,6 @@ function renderOnboarding(overrides: Partial<Parameters<typeof Onboarding>[0]> =
     runtime,
     settings,
     onInstall: vi.fn(),
-    onOpenVersions: vi.fn(),
     onDone: vi.fn(),
     onSaveSettings: vi.fn().mockResolvedValue(true),
     ...overrides,
@@ -182,15 +181,13 @@ describe('Onboarding', () => {
     expect(screen.getByLabelText('DeepSeek API Key')).toHaveValue('sk-keep-me')
   })
 
-  it('运行环境步骤可安装、可换在线版本', () => {
+  it('有预配置的在线来源时，运行环境步骤可以直接安装', () => {
     const props = renderOnboarding()
     toModel()
     next()
     expect(screen.getByText(/这次从你设置的在线地址下载/)).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: /安装运行时/ }))
     expect(props.onInstall).toHaveBeenCalledOnce()
-    fireEvent.click(screen.getByRole('button', { name: /去在线下载其它版本/ }))
-    expect(props.onOpenVersions).toHaveBeenCalledOnce()
   })
 
   it('内置来源时说明不需要联网', () => {

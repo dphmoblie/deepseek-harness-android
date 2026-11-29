@@ -90,6 +90,7 @@ import {
   MessageSquare,
 } from 'lucide-react'
 import { Onboarding, ONBOARDING_STORAGE_KEY } from './components/Onboarding'
+import { OnlineRuntimeInstall } from './components/OnlineRuntimeInstall'
 import { FirstRunPermissions, FIRST_RUN_PERMISSIONS_STORAGE_KEY } from './components/FirstRunPermissions'
 import { hasConfiguredModelCredential, MODEL_PROVIDERS } from './modelProviders'
 import { firstCatalogModelId, isValidModelId } from './platform/modelCatalog'
@@ -1128,14 +1129,15 @@ interface ConversationScreenProps {
   keepAlive: KeepAliveState
   runtime: RuntimeState
   onInstall: () => void
-  onLaunch: (sessionId?: string) => void
+  onLaunch: () => void
+  onOpenSession: (sessionId?: string) => void
   /** 启动卡片上那一格按需求从「应用设置」换成「停止」：只管停 Harness 服务。 */
   onStop: () => void
   onOpenTerminal: () => void
   onUpdate: () => void
 }
 
-function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, onInstall, onLaunch, onStop, onOpenTerminal, onUpdate }: ConversationScreenProps) {
+function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, onInstall, onLaunch, onOpenSession, onStop, onOpenTerminal, onUpdate }: ConversationScreenProps) {
   const installed = runtimeInstalled(runtime)
   const transitioning = runtimeTransitioning(runtime)
   const updateAvailable = installed && runtime.updateAvailable && !transitioning
@@ -1277,7 +1279,7 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, onIn
           <div><strong>{t("缺少本机运行组件")}</strong><span>{t("请安装支持当前 arm64 设备的新版应用。")}</span></div>
         </div>
       )}
-      {installed && !transitioning && <SessionManager embedded disabled={busy !== null || versionBusy} onBack={() => undefined} onOpenHarness={onLaunch} />}
+      {installed && !transitioning && <SessionManager embedded disabled={busy !== null || versionBusy} onBack={() => undefined} onOpenHarness={onOpenSession} />}
     </div>
   )
 }
@@ -1308,6 +1310,7 @@ interface EnvironmentScreenProps {
   runtime: RuntimeState
   onBack: () => void
   onInstall: () => void
+  onInstallOnline: (source: RuntimeSource, version: string) => void
   onReset: () => void
   onRepair: () => void
   onStart: () => void
@@ -1316,7 +1319,7 @@ interface EnvironmentScreenProps {
   pageNetworkAccess?: PageNetworkAccess
 }
 
-function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, onBack, onInstall, onReset, onRepair, onStart, onStop, onUpdate, pageNetworkAccess }: EnvironmentScreenProps) {
+function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, onBack, onInstall, onInstallOnline, onReset, onRepair, onStart, onStop, onUpdate, pageNetworkAccess }: EnvironmentScreenProps) {
   const inProgress = ['preparing', 'downloading', 'verifying', 'extracting'].includes(runtime.phase)
   const installed = runtime.installedVersion !== undefined || runtime.phase === 'ready' || runtime.phase === 'running'
   const repairUnavailable = ['RUNTIME_VERSION_MISSING', 'RUNTIME_SOURCE_NEEDED', 'RUNTIME_REPAIR_UNAVAILABLE', 'RUNTIME_LIBRARY_VERSION_MISSING', 'ARCHIVE_DIGEST_MISMATCH', 'MANIFEST_INVALID', 'MANIFEST_DIGEST_MISMATCH'].includes(runtime.errorCode ?? '')
@@ -1417,7 +1420,7 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, o
 
         <div className="runtime-actions">
           {!installed && !inProgress && (
-            <button className="button button-primary" type="button" onClick={onInstall} disabled={busy !== null || harnessVersionBusy || !runtime.runnerAvailable}>
+            <button className="button button-primary" type="button" onClick={onInstall} disabled={busy !== null || harnessVersionBusy || !runtime.runnerAvailable || (bundledSource && runtime.errorCode === 'RUNTIME_SOURCE_NEEDED')}>
               {busy === 'install' ? <Loader2 className="spin" size={18} /> : <CloudDownload size={18} />}
               {bundledSource ? t("安装内置环境") : t("下载并安装")}
             </button>
@@ -1448,6 +1451,7 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, o
               {t("重置环境")}</button>
           )}
         </div>
+        {!installed && <OnlineRuntimeInstall disabled={busy !== null || inProgress || harnessVersionBusy || !runtime.runnerAvailable} onInstall={onInstallOnline} />}
         {harnessVersionBusy && (
           <p className="settings-note" role="status">
             <Loader2 className="spin" size={16} /> {t("版本操作正在进行，完成前不能启动、修复或重置运行环境。")}
@@ -4137,6 +4141,7 @@ export function App() {
    * 它只供回调判断（离开页面时要不要写盘），不再有可渲染的「保存」按钮，因此不需要镜像 state。
    */
   const settingsDraftDirty = useRef(false)
+  const [settingsSavePending, setSettingsSavePending] = useState(false)
   /**
    * 把当前草稿写盘的回调。
    *
@@ -4646,6 +4651,12 @@ export function App() {
     document.addEventListener('visibilitychange', handleVisibility)
     return () => document.removeEventListener('visibilitychange', handleVisibility)
   }, [])
+
+  useEffect(() => {
+    if (!settingsSavePending || busy !== null || busyRef.current !== null) return
+    setSettingsSavePending(false)
+    if (settingsDraftDirty.current) void flushSettingsDraftRef.current?.({ background: true })
+  }, [busy, settingsSavePending])
 
   /**
    * 设置草稿的作用范围是**本次应用会话**，不再限定在设置区。
@@ -5235,6 +5246,10 @@ export function App() {
     }, null, false)
   }, [requestRuntimeInstall, settings])
 
+  const installOnlineRuntime = useCallback((source: RuntimeSource, version: string) => {
+    requestRuntimeInstall(source, version, false)
+  }, [requestRuntimeInstall])
+
   /** 「更新运行环境」按钮：用 APK 内置的、带摘要校验的镜像。 */
   const requestRuntimeUpdate = useCallback(() => {
     requestRuntimeInstall({ manifestUrl: '', manifestSha256: '' }, null, true)
@@ -5674,6 +5689,12 @@ export function App() {
       if (pendingCustom !== undefined && Object.keys(pendingCustom).length > 0) {
         settled.custom = { ...settled.custom, ...pendingCustom }
       }
+      const configuredCustom = saved.configuredCustomModelProviders ?? saved.customModelProviders?.map(provider => provider.id)
+      if (configuredCustom !== undefined) {
+        for (const id of Object.keys(settled.custom)) {
+          if (!configuredCustom.includes(id)) delete settled.custom[id]
+        }
+      }
       if (settingsDraftRevision.current !== draftRevisionAtStart) {
         // The user edited the form while this request was in flight. Keep those
         // edits and only refresh the read-only Harness credential status.
@@ -5782,6 +5803,10 @@ export function App() {
    * 不产生任何写盘。
    */
   const saveSettingsDraft = useCallback((options?: { background?: boolean }): Promise<boolean> => {
+    if (options?.background === true && busyRef.current !== null) {
+      setSettingsSavePending(true)
+      return Promise.resolve(false)
+    }
     const draft = settingsDraftRef.current
     if (draft === null) return Promise.resolve(false)
     return saveSettings(settingsUpdateFromDraft(draft), options)
@@ -6223,7 +6248,7 @@ export function App() {
   const screen = (() => {
     switch (activeView) {
       case 'conversation':
-        return <ConversationScreen busy={busy} harnessVersionBusy={versionOperationBusy} keepAlive={keepAlive} runtime={runtime} onInstall={installRuntime} onLaunch={() => launchHarness()} onStop={stopRuntime} onOpenTerminal={() => setActiveView('terminal')} onUpdate={requestRuntimeUpdate} />
+        return <ConversationScreen busy={busy} harnessVersionBusy={versionOperationBusy} keepAlive={keepAlive} runtime={runtime} onInstall={installRuntime} onLaunch={() => launchHarness()} onOpenSession={launchHarness} onStop={stopRuntime} onOpenTerminal={() => setActiveView('terminal')} onUpdate={requestRuntimeUpdate} />
       case 'sessions':
         return <SessionManager onBack={() => backToView('conversation')} onOpenHarness={launchHarness} />
       case 'terminal':
@@ -6233,7 +6258,7 @@ export function App() {
         // 顶部阶段徽章永远停在「正在停止」。
         return <PluginSettings bridge={runtimeBridge} runtime={runtime} onBack={() => backToView('settings')} onStopRuntime={stopRuntimeForPlugins} />
       case 'environment':
-        return <EnvironmentScreen busy={busy} bundledSource={settings === null || settings.manifestUrl.trim() === ''} harnessVersionBusy={versionOperationBusy} runtime={runtime} onBack={() => backToView('settings')} onInstall={installRuntime} onReset={() => setResetOpen(true)} onRepair={() => setRepairOpen(true)} onStart={() => launchHarness()} onStop={stopRuntime} onUpdate={requestRuntimeUpdate} pageNetworkAccess={settings?.pageNetworkAccess} />
+        return <EnvironmentScreen busy={busy} bundledSource={settings === null || settings.manifestUrl.trim() === ''} harnessVersionBusy={versionOperationBusy} runtime={runtime} onBack={() => backToView('settings')} onInstall={installRuntime} onInstallOnline={installOnlineRuntime} onReset={() => setResetOpen(true)} onRepair={() => setRepairOpen(true)} onStart={() => launchHarness()} onStop={stopRuntime} onUpdate={requestRuntimeUpdate} pageNetworkAccess={settings?.pageNetworkAccess} />
       case 'versions':
         return (
         <RuntimeVersionsScreen
@@ -6388,12 +6413,7 @@ export function App() {
           runtime={runtime}
           settings={settings}
           onInstall={installRuntime}
-          /* 没内置镜像时安装必然失败：把用户送到版本管理页在线下载一个带校验的镜像。
-             这里不写完成标记——引导还没走完，下次启动继续从这里接上。 */
-          onOpenVersions={() => {
-            setOnboardingOpen(false)
-            setActiveView('versions')
-          }}
+          onInstallOnline={installOnlineRuntime}
           onDone={() => {
             try {
               window.localStorage.setItem(ONBOARDING_STORAGE_KEY, '1')

@@ -10,6 +10,7 @@ import { ReleaseNotes } from '../components/ReleaseNotes'
 import { formatByteCount as formatBytes, formatDuration, useDownloadTelemetry } from '../downloadTelemetry'
 import { t } from '../i18n'
 import { errorMessage, type NoticeTone } from '../ui/messages'
+import { createSettingsReturnWait } from '../ui/settingsReturn'
 import type {
   AppUpdateChannel,
   AppUpdateProgress,
@@ -50,6 +51,7 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
   const [switchingChannel, setSwitchingChannel] = useState(false)
   const [progress, setProgress] = useState<AppUpdateProgress | null>(null)
   const readRevision = useRef(0)
+  const settingsWait = useRef<ReturnType<typeof createSettingsReturnWait> | null>(null)
 
   /**
    * 订阅下载进度：挂载时订阅、卸载时注销，而不是点「下载更新」时才订阅。
@@ -115,6 +117,30 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
     load()
     return () => { readRevision.current += 1 }
   }, [load])
+
+  useEffect(() => () => {
+    settingsWait.current?.finish(false)
+    settingsWait.current = null
+  }, [])
+
+  const refreshPermissionAfterSettings = async () => {
+    settingsWait.current?.finish(false)
+    const wait = createSettingsReturnWait()
+    settingsWait.current = wait
+    try {
+      await openInstallSettings()
+      if (!await wait.promise || loadLocalUpdate === undefined) return
+      const { installAllowed } = await loadLocalUpdate()
+      if (settingsWait.current === wait) {
+        setState(current => current === null ? null : { ...current, installAllowed })
+      }
+    } catch (error) {
+      if (settingsWait.current === wait) notify(errorMessage(error), 'error')
+    } finally {
+      wait.finish(false)
+      if (settingsWait.current === wait) settingsWait.current = null
+    }
+  }
 
   const runStep = (step: 'download' | 'install', action: () => Promise<void>, success: string): void => {
     if (busy !== null || switchingChannel || loading || state?.available === undefined) return
@@ -299,9 +325,7 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
                   <button
                     className="button button-secondary"
                     type="button"
-                    onClick={() => {
-                      void openInstallSettings().then(() => load()).catch(error => notify(errorMessage(error), 'error'))
-                    }}
+                    onClick={() => { void refreshPermissionAfterSettings() }}
                     disabled={loading || busy !== null || switchingChannel}
                   >
                     <ExternalLink size={18} />{t("去系统设置允许安装")}

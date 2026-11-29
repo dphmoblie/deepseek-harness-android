@@ -83,7 +83,7 @@ For full architectural and security details, see [docs/ARCHITECTURE.md](docs/ARC
 3. Open the app and follow the 3-step onboarding flow: **Free & Open-Source Notice → Model Setup → Runtime Setup**:
    - **Notice**: This app is completely free and open source, distributed exclusively through GitHub Releases. There is no paid edition or paid installation service.
    - **Model Setup**: Paste your DeepSeek API key and save it. The field stays unmasked during initial setup so you can verify your paste, and automatically strips stray whitespace, `Bearer ` prefixes, and quotes.
-   - **Runtime Setup**: Official APKs include the runtime bundle—just tap **Install runtime** and wait for it to finish offline. Self-built APKs without a bundled image can download and switch to a runtime online via **Version Management**.
+   - **Runtime Setup**: Official APKs include the runtime bundle. Tap **Install runtime** to install it offline. For self-built APKs without a bundled image, tap **Install failed? Download another version online** in the setup wizard, choose a version, and tap **Download and install**.
 4. Once setup is complete, return to the Home screen and tap **Open chat** to start.
 
 You can adjust providers later under **Settings → Models & Keys**, and manage runtime versions under **Settings → Ubuntu Runtime / Version Management**. See the [First-Time Setup Guide](docs/operations/首次配置.md) for troubleshooting tips.

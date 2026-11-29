@@ -146,7 +146,7 @@ def generateDevicePluginAssets = tasks.register('generateDevicePluginAssets', Sy
  * 由子模块 `harness-web` 构建出的 `dist/` 同步进 androidTest 资源，再用 `WebViewAssetLoader`
  * 以 https 源加载（模块脚本需要 https/localhost 这类可信源）。
  *
- * 产物不存在时任务跳过、用例 assume 失败并说明原因——不能把「没夹具」当成「兼容性通过」。
+ * 未构建产物时同步任务跳过，WebView 冒烟用例会报告夹具缺失。
  */
 def harnessWebDist = new File(appSourceRoot, 'harness-web/dist')
 def generatedHarnessWebFixtureAssetsDirectory =
@@ -235,6 +235,10 @@ android {
         debug {
             if (teamSigning != null) {
                 signingConfig signingConfigs.team
+            }
+            // API 29 WebView 冒烟在 x86_64 模拟器安装 debug APK。
+            if (project.findProperty('dshWebViewSmoke') == 'true') {
+                ndk.abiFilters.add('x86_64')
             }
             /*
              * 真机联调时设备上可能已经装着**另一个密钥签名的正式版**（CI 发布包）。

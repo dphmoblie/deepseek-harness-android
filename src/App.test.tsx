@@ -72,6 +72,40 @@ describe('App conversation gate', () => {
     expect(screen.queryByText(/未检测到模型凭据/)).not.toBeInTheDocument()
   })
 
+  it('无内置镜像时可在首次引导选择在线版本并带校验清单安装', async () => {
+    window.localStorage.removeItem('dsh-mobile-onboarding-v1')
+    const missing = { ...notInstalledState, phase: 'error' as const, errorCode: 'RUNTIME_SOURCE_NEEDED' }
+    const source = { manifestUrl: 'https://github.com/dphmoblie/deepseek-harness-android/releases/download/v0.4.6/runtime-manifest.json', manifestSha256: 'a'.repeat(64) }
+    bridge.getSettings.mockResolvedValue({ ...settings, manifestUrl: '', manifestSha256: '' })
+    bridge.getState.mockResolvedValue(missing)
+    bridge.listRuntimeReleases.mockRejectedValueOnce(new Error('目录暂不可用')).mockResolvedValueOnce({ entries: [
+      { version: '0.4.7' },
+      { version: '0.4.6', ...source },
+      { version: '0.4.5', ...source, manifestSha256: 'b'.repeat(64) },
+    ] })
+    bridge.install.mockImplementationOnce(() => {
+      bridge.getState.mockResolvedValue(readyState)
+      return Promise.resolve({})
+    })
+
+    render(<App />)
+    fireEvent.click(within(await screen.findByRole('dialog', { name: '免费声明' })).getByRole('button', { name: '我已了解' }))
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    const dialog = within(screen.getByRole('dialog', { name: '安装运行环境' }))
+    expect(dialog.getByRole('button', { name: '安装运行时' })).toBeDisabled()
+    expect(bridge.listRuntimeReleases).not.toHaveBeenCalled()
+    fireEvent.click(dialog.getByRole('button', { name: /去在线下载其它版本/ }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('目录暂不可用')
+    fireEvent.click(dialog.getByRole('button', { name: '刷新可用版本' }))
+    const versions = await dialog.findByRole('combobox', { name: '在线可用版本' })
+    expect(dialog.queryByRole('option', { name: '0.4.7' })).toBeNull()
+    fireEvent.change(versions, { target: { value: '0.4.5' } })
+    fireEvent.click(dialog.getByRole('button', { name: '下载并安装' }))
+    await waitFor(() => expect(bridge.install).toHaveBeenCalledWith({ ...source, manifestSha256: 'b'.repeat(64) }))
+    expect(await dialog.findByRole('button', { name: '已安装' })).toBeDisabled()
+    expect(bridge.startHarness).not.toHaveBeenCalled()
+  })
+
   it('未保存模型密钥时从设置页点「打开 Harness」也能直接进入', async () => {
     bridge.getSettings.mockResolvedValue({ ...settings, configuredModelProviders: [] })
 

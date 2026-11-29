@@ -8,6 +8,19 @@ import org.junit.Test
 
 class SharedFileImportBatchTest {
     @Test
+    fun reportsSelectionsOverTheBatchLimit() {
+        val imported = mutableListOf<Int>()
+        val result = SharedFileImportBatch.run((1..19).toList(), importOne = { _, item ->
+            imported += item
+            SharedFileImportBatch.Status.SUCCESS
+        }, deliver = { RuntimeSharedInbox.Delivery.DELIVERED })
+
+        assertEquals((1..16).toList(), imported)
+        assertEquals(16, result.acceptedCount)
+        assertEquals(3, result.omittedCount)
+    }
+
+    @Test
     fun sourceFailureKeepsTheAcceptedCountAndDeliveryResult() {
         val operations = mutableListOf<String>()
         val result = SharedFileImportBatch.run(listOf("first", "unreadable", "unattempted"), importOne = { _, name ->

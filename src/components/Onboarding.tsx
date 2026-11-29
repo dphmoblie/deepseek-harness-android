@@ -1,7 +1,8 @@
 import { useRef, useState } from 'react'
 import { t } from '../i18n'
 import { ArrowLeft, ArrowRight, Blocks, Check, Gift, KeyRound, Loader2, X } from 'lucide-react'
-import type { RuntimeSettings, RuntimeSettingsUpdate, RuntimeState } from '../platform/types'
+import type { RuntimeSettings, RuntimeSettingsUpdate, RuntimeSource, RuntimeState } from '../platform/types'
+import { OnlineRuntimeInstall } from './OnlineRuntimeInstall'
 
 export const ONBOARDING_STORAGE_KEY = 'dsh-mobile-onboarding-v1'
 
@@ -10,11 +11,7 @@ interface OnboardingProps {
   runtime: RuntimeState
   settings: RuntimeSettings | null
   onInstall: () => void
-  /**
-   * 在线安装入口：APK 没内置镜像时，安装按钮会失败，用户需要去版本管理里下载一个带摘要校验的版本。
-   * 缺省时不显示这个按钮（测试与嵌入式用法不需要它）。
-   */
-  onOpenVersions?: () => void
+  onInstallOnline?: (source: RuntimeSource, version: string) => void
   onDone: () => void
   onSaveSettings?: (settings: RuntimeSettingsUpdate) => Promise<boolean>
 }
@@ -55,7 +52,7 @@ function usesBundledSource(settings: RuntimeSettings | null): boolean {
 }
 
 export function Onboarding({
-  busy, runtime, settings, onInstall, onOpenVersions, onDone, onSaveSettings,
+  busy, runtime, settings, onInstall, onInstallOnline, onDone, onSaveSettings,
 }: OnboardingProps) {
   const [step, setStep] = useState(0)
   const [saving, setSaving] = useState(false)
@@ -73,8 +70,9 @@ export function Onboarding({
   const savePending = useRef(false)
   const last = step === STEPS.length - 1
 
-  const installed = ['ready', 'running'].includes(runtime.phase)
-  const installing = runtime.phase === 'downloading' || runtime.phase === 'verifying' || runtime.phase === 'extracting'
+  const installed = runtime.installedVersion !== undefined || ['ready', 'running', 'stopping'].includes(runtime.phase)
+  const installing = ['preparing', 'downloading', 'verifying', 'extracting'].includes(runtime.phase)
+  const sourceMissing = usesBundledSource(settings) && runtime.errorCode === 'RUNTIME_SOURCE_NEEDED'
   /** 凭据可能在 Harness 里配过，两条路都算「已配置」，界面上分别说明。 */
   const keyConfiguredHere = settings?.configuredModelProviders.includes('deepseek') === true
   const keyConfiguredInHarness = settings?.harnessConfiguredModelProviders?.includes('deepseek') === true
@@ -199,18 +197,15 @@ export function Onboarding({
                   <p className="onboarding-status">
                     {t("当前状态：")}{installed ? t("已安装") + (runtime.phase === 'running' ? t(" · 运行中") : '') : installing ? t("正在安装…") : t("未安装")}
                   </p>
-                  <p className="onboarding-status">{usesBundledSource(settings)
+                  {!sourceMissing && <p className="onboarding-status">{usesBundledSource(settings)
                     ? t("这次使用 APK 内置镜像，不联网也能装完。")
-                    : t("这次从你设置的在线地址下载，建议连 Wi-Fi。")}</p>
-                  <button className="button button-primary" type="button" disabled={busy !== null || installed || installing} onClick={onInstall}>
+                    : t("这次从你设置的在线地址下载，建议连 Wi-Fi。")}</p>}
+                  <button className="button button-primary" type="button" disabled={busy !== null || installed || installing || sourceMissing} onClick={onInstall}>
                     {busy === 'install' ? <Loader2 className="spin" size={18} /> : <Blocks size={18} />}
                     {installed ? t("已安装") : t("安装运行时")}
                   </button>
-                  {!installed && onOpenVersions !== undefined && (
-                    <>
-                      <button className="button button-secondary" type="button" onClick={onOpenVersions}>{t("安装失败？去在线下载其它版本")}</button>
-                      <p className="onboarding-status">{t("自行构建的 APK 里可能没有内置镜像；若没有内置版本，可在「运行环境」配置自定义 manifest 地址与 SHA-256 后安装，或到「版本管理」切换已保留版本。")}</p>
-                    </>
+                  {!installed && onInstallOnline !== undefined && (
+                    <OnlineRuntimeInstall disabled={busy !== null || installing || !runtime.runnerAvailable} onInstall={onInstallOnline} />
                   )}
                   <p className="onboarding-status">{t("内置工具已含 Node.js、Python 3、busybox、jq 与 unzip；不含 C 编译器，需要时自行安装。")}</p>
                   <p className="onboarding-status">{t("装好运行环境后打开 Harness 就能直接对话。")}</p>

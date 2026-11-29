@@ -510,6 +510,31 @@ describe('设置草稿与未保存的输入', () => {
     expect(screen.getByLabelText(/Gateway API Key/)).toBeEnabled()
   })
 
+  it('旧保存完成后补写忙碌期间离页的最新草稿', async () => {
+    let resolveFirst!: (value: RuntimeSettings) => void
+    bridge.saveSettings.mockImplementationOnce(() => new Promise<RuntimeSettings>(resolve => { resolveFirst = resolve }))
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('外观与显示', '显示与配色')
+
+    fireEvent.change(screen.getByRole('slider', { name: /字号/ }), { target: { value: '18' } })
+    await backToSettingsHome()
+    expect(bridge.saveSettings).toHaveBeenCalledTimes(1)
+    expect(bridge.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ terminalFontSize: 18 }))
+
+    await openSettingsPage('外观与显示', '显示与配色')
+    fireEvent.change(screen.getByRole('slider', { name: /字号/ }), { target: { value: '20' } })
+    await backToSettingsHome()
+    expect(bridge.saveSettings).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveFirst({ ...settings, terminalFontSize: 18 })
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(bridge.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ terminalFontSize: 20 })))
+    expect(bridge.saveSettings).toHaveBeenCalledTimes(2)
+  })
+
   it('模型页只列已配置的供应商，未配置的模板在「添加其他供应商」三级页里', async () => {
     bridge.getSettings.mockResolvedValue({
       ...settings,
@@ -1074,6 +1099,40 @@ describe('运行与网络及设备控制入口', () => {
  */
 describe('第三方供应商的输入体验', () => {
   beforeEach(beforeEachAppTest)
+
+  it('重建已删除的自定义供应商后，可以重新保存同一个密钥', async () => {
+    const custom = {
+      id: 'custom-1', name: 'Gateway', api: 'openai-completions' as const, baseUrl: 'https://gateway.example.invalid/v1',
+      models: [{ id: 'local-model', name: 'Local Model', contextWindow: 131072, maxTokens: 8192 }],
+    }
+    const key = 'unit-test-gateway-key'
+    bridge.getSettings.mockResolvedValue({ ...settings, customModelProviders: [custom], configuredCustomModelProviders: [] })
+    bridge.saveSettings
+      .mockResolvedValueOnce({ ...settings, customModelProviders: [custom], configuredCustomModelProviders: [custom.id] })
+      .mockResolvedValueOnce({ ...settings, customModelProviders: [], configuredCustomModelProviders: [] })
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('模型与密钥')
+
+    fireEvent.change(screen.getByLabelText('Gateway API Key'), { target: { value: key } })
+    await pressSave()
+    await screen.findByText('设置已保存')
+    expect(bridge.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ customProviderApiKeys: { [custom.id]: key } }))
+
+    fireEvent.click(screen.getByRole('button', { name: '删除供应商' }))
+    await pressSave()
+    expect(bridge.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ customModelProviders: [] }))
+
+    fireEvent.click(screen.getByRole('button', { name: '添加自定义供应商' }))
+    fireEvent.change(screen.getByLabelText('供应商名称'), { target: { value: custom.name } })
+    fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: custom.baseUrl } })
+    fireEvent.change(screen.getByLabelText('模型 ID'), { target: { value: custom.models[0].id } })
+    fireEvent.change(screen.getByLabelText('模型名称'), { target: { value: custom.models[0].name } })
+    fireEvent.change(screen.getByLabelText('Gateway API Key'), { target: { value: key } })
+    await pressSave()
+    expect(bridge.saveSettings).toHaveBeenCalledTimes(3)
+    expect(bridge.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ customProviderApiKeys: { [custom.id]: key } }))
+  })
 
   it('草稿里已有凭据时警告让位，单行输入里的回车也不当保存', async () => {
     bridge.getSettings.mockResolvedValue({ ...settings, configuredModelProviders: [] })

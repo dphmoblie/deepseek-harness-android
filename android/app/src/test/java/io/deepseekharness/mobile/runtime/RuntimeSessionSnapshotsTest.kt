@@ -14,6 +14,12 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+
+private fun jvmPublishSnapshot(temporary: File, target: File) {
+    Files.move(temporary.toPath(), target.toPath())
+}
 
 /**
  * 运行时会话快照的单元测试。
@@ -48,6 +54,7 @@ class RuntimeSessionSnapshotsTest {
             maxBytes = maxBytes,
             now = { clockMs },
             nonce = { "%08x".format(++sequence) },
+            publish = { temporary, target, _ -> jvmPublishSnapshot(temporary, target) },
         )
 
         fun write(relative: String, content: String) {
@@ -558,12 +565,37 @@ class RuntimeSessionSnapshotsTest {
     }
 
     @Test
-    fun runtimeSnapshotCipherEncryptsDecryptsCountsPlaintextAndEnforcesLayout2Header() {
+    fun restoreSkipsFileCreatedDuringDecryption() {
+        val harness = harness()
+        val relative = "sessions/chat.jsonl"
+        harness.write(relative, "backup")
+        val cipher = object : SnapshotCipher by PlaintextSnapshotCipher {
+            override fun decrypt(source: File, destination: File, requireEncrypted: Boolean) {
+                PlaintextSnapshotCipher.decrypt(source, destination, requireEncrypted)
+                harness.write(relative, "new")
+            }
+        }
+        val snapshots = RuntimeSessionSnapshots(
+            harness.sessionRoot, harness.snapshotsRoot, cipher = cipher,
+            publish = { temporary, target, _ -> jvmPublishSnapshot(temporary, target) },
+        )
+        val id = snapshots.create().snapshots.single().id
+        File(harness.sessionRoot, relative).delete()
+
+        val result = snapshots.restore(id)
+        assertEquals(0, result.restoredFileCount)
+        assertEquals(1, result.skippedFileCount)
+        assertEquals("new", harness.read(relative))
+        assertEquals(listOf("chat.jsonl"), File(harness.sessionRoot, "sessions").list()?.toList())
+    }
+
+    @Test
+    fun runtimeSnapshotCipherEncryptsChunksAndReadsBothLegacyLayouts() {
         val root = Files.createTempDirectory("cipher-snap-test").toFile()
         try {
             val sessionRoot = File(root, "session").apply { mkdirs() }
             val snapshotsRoot = File(root, "snapshots")
-            val keyGenerator = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }
+            val keyGenerator = KeyGenerator.getInstance("AES").apply { init(256) }
             val secretKey = keyGenerator.generateKey()
             var allowKey = true
             val cipher = RuntimeSnapshotCipher { createIfMissing ->
@@ -578,22 +610,24 @@ class RuntimeSessionSnapshotsTest {
                 now = { 1_700_000_000_000L },
                 nonce = { "cafe0001" },
                 cipher = cipher,
+                publish = { temporary, target, _ -> jvmPublishSnapshot(temporary, target) },
             )
 
-            val secretBytes = "super-secret-credentials-and-session".toByteArray(Charsets.UTF_8)
+            val secretBytes = ByteArray(2 * 1024 * 1024) { (it % 251).toByte() }
             File(sessionRoot, "sessions").mkdirs()
             File(sessionRoot, "sessions/chat.jsonl").writeBytes(secretBytes)
             File(sessionRoot, "settings.yaml").writeBytes(ByteArray(0))
 
             val state = snapshots.create()
             val meta = state.snapshots.single()
+            assertEquals(2, meta.layoutVersion)
             assertEquals(2, meta.fileCount)
-            // 元数据必须按明文字节计数，而不是加上 DSH2 头/IV/GCM Tag 后的密文大小。
+            // 按明文字节计数，覆盖整块倍数时的空结束块。
             assertEquals(secretBytes.size.toLong(), meta.totalBytes)
 
             val encryptedFile = File(snapshotsRoot, "${meta.id}/files/sessions/chat.jsonl")
             val diskBytes = encryptedFile.readBytes()
-            assertEquals("DSH2", String(diskBytes.copyOf(4), Charsets.US_ASCII))
+            assertEquals("DSH3", String(diskBytes.copyOf(4), Charsets.US_ASCII))
             assertFalse(diskBytes.contentEquals(secretBytes))
 
             // 恢复时走 decrypt，并正确按 plaintextBytes 校验；包含 0 字节文件。
@@ -616,6 +650,7 @@ class RuntimeSessionSnapshotsTest {
             assertEquals(RuntimeSessionSnapshotCodes.FAILED, keyLostError.code)
             assertTrue((keyLostError.message ?: "").contains("不可恢复"))
             assertFalse(File(sessionRoot, "sessions/chat.jsonl").exists())
+
             allowKey = true
 
             // GCM 标签损坏可能发生在部分明文已经写出之后。恢复失败时目标必须保持不存在，
@@ -639,16 +674,31 @@ class RuntimeSessionSnapshotsTest {
             File(sessionRoot, "sessions/chat.jsonl").delete()
             File(sessionRoot, "settings.yaml").delete()
 
-            // layout 2 快照缺少 DSH2 头（伪造/损坏成明文）必须直接失败，禁止把未加密内容原样拷出。
+            // 加密快照缺少对应格式的头时拒绝恢复。
             encryptedFile.writeBytes(secretBytes)
             val badHeaderError = try {
                 snapshots.restore(meta.id)
-                throw AssertionError("layout 2 缺少 DSH2 加密头时必须拒绝恢复")
+                throw AssertionError("加密快照缺少合法加密头时必须拒绝恢复")
             } catch (error: RuntimeFailure) {
                 error
             }
             assertEquals(RuntimeSessionSnapshotCodes.FAILED, badHeaderError.code)
             assertFalse(File(sessionRoot, "sessions/chat.jsonl").exists())
+
+            val legacyEncryptedBytes = "旧加密会话".toByteArray()
+            val legacyCipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, secretKey) }
+            val legacyEncrypted = "DSH2".toByteArray() + byteArrayOf(legacyCipher.iv.size.toByte()) +
+                legacyCipher.iv + legacyCipher.doFinal(legacyEncryptedBytes)
+            val legacyEncryptedDirectory = File(snapshotsRoot, meta.id)
+            encryptedFile.writeBytes(legacyEncrypted)
+            File(legacyEncryptedDirectory, "files/settings.yaml").delete()
+            File(legacyEncryptedDirectory, "snapshot.json").writeText(
+                RuntimeSessionSnapshotPolicy.metadataJson(
+                    meta.copy(layoutVersion = 2, fileCount = 1, totalBytes = legacyEncryptedBytes.size.toLong()),
+                ),
+            )
+            assertEquals(1, snapshots.restore(meta.id).restoredFileCount)
+            assertTrue(File(sessionRoot, "sessions/chat.jsonl").readBytes().contentEquals(legacyEncryptedBytes))
 
             // layout 1 旧版明文快照仍兼容只读恢复。
             val legacyId = "snap-1699999999000-00000001"

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, Loader2, ShieldCheck } from 'lucide-react'
 import { t } from '../i18n'
 import type { RuntimeBridge } from '../platform/types'
+import { createSettingsReturnWait } from '../ui/settingsReturn'
 
 type PermissionId = 'notification' | 'media' | 'applications' | 'shizuku' | 'overlay' | 'all-files' | 'accessibility' | 'install-source'
 type PermissionStatus = 'unknown' | 'granted' | 'denied' | 'unavailable' | 'failed'
@@ -74,35 +75,6 @@ const emptyStatus = (): StatusMap => Object.fromEntries(PERMISSIONS.map(item => 
 interface FirstRunPermissionsProps {
   bridge: RuntimeBridge
   onDone: () => void
-}
-
-/** 设置页跳转只代表已打开；确实离开再返回后，才能查询结果并继续。 */
-function createSettingsReturnWait() {
-  let left = false
-  let settled = false
-  let resolve!: (returned: boolean) => void
-  const promise = new Promise<boolean>(done => { resolve = done })
-  const dispose = () => {
-    document.removeEventListener('visibilitychange', onVisibility)
-    window.removeEventListener('blur', onBlur)
-    window.removeEventListener('focus', onFocus)
-  }
-  const finish = (returned: boolean) => {
-    if (settled) return
-    settled = true
-    dispose()
-    resolve(returned)
-  }
-  const onBlur = () => { left = true }
-  const onFocus = () => { if (left && document.visibilityState !== 'hidden') finish(true) }
-  const onVisibility = () => {
-    if (document.visibilityState === 'hidden') left = true
-    else if (left) finish(true)
-  }
-  document.addEventListener('visibilitychange', onVisibility)
-  window.addEventListener('blur', onBlur)
-  window.addEventListener('focus', onFocus)
-  return { promise, finish }
 }
 
 export function FirstRunPermissions({ bridge, onDone }: FirstRunPermissionsProps) {

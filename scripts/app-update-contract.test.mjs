@@ -27,8 +27,18 @@ test('应用更新写操作共用进程级更新锁，只读查询与纯本地�
   const localState = method('getAppUpdateLocalState').split('\n    }')[0]
   assert.doesNotMatch(localState, /appUpdateOperationLock|auditedOperationLock/u)
   assert.match(localState, /localState\(/u)
-  assert.match(method('startHarness'), /audited\(AuditEvent\.RUNTIME_START\)/u)
   assert.match(plugin, /private fun <T> audited\(event: AuditEvent, lock: ReentrantLock = auditedOperationLock, operation: \(\) -> T\): T \{\s*return lock\.withLock/u)
+})
+
+test('启动与打开在桥后台队列前检查长操作，启动审计不持有全局操作锁', () => {
+  for (const name of ['startHarness', 'openHarness', 'openHarnessExternal']) {
+    const body = method(name)
+    const gate = body.indexOf('checkStartOperationIdle(call')
+    assert.ok(gate >= 0 && gate < body.indexOf('execute(call)'), name)
+  }
+  const start = method('startHarness')
+  assert.match(start, /auditedUnlocked\(AuditEvent\.RUNTIME_START\)/u)
+  assert.doesNotMatch(start, /audited\(/u)
 })
 
 test('频道切换先同步落盘，远端刷新失败时返回新频道本地态而不丢弃选择或泄露旧候选', () => {

@@ -7,11 +7,14 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.nio.file.Files
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.CipherInputStream
-import javax.crypto.CipherOutputStream
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -22,6 +25,8 @@ internal class SnapshotKeyUnavailableException(
     cause: Throwable? = null,
 ) : IOException(message, cause)
 
+internal class LegacySnapshotFileTooLargeException(cause: Throwable? = null) : IOException(cause)
+
 /** 生产环境快照文件的加密边界；旧版（layout 1）明文快照仍可只读恢复。 */
 internal class RuntimeSnapshotCipher(
     private val keyProvider: (createIfMissing: Boolean) -> SecretKey = ::androidKeyStoreSecretKey,
@@ -29,95 +34,138 @@ internal class RuntimeSnapshotCipher(
 
     override fun encrypt(source: File, destination: File) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, keyProvider(true))
-        val iv = cipher.iv
-        destination.parentFile?.mkdirs()
-        BufferedOutputStream(Files.newOutputStream(destination.toPath())).use { raw ->
-            raw.write(MAGIC)
-            raw.write(iv.size)
-            raw.write(iv)
-            CipherOutputStream(raw, cipher).use { encrypted ->
-                Files.newInputStream(source.toPath()).use { input -> input.copyTo(encrypted) }
+        val key = keyProvider(true)
+        val fileId = ByteArray(FILE_ID_BYTES).also(random::nextBytes)
+        val block = ByteArray(BLOCK_BYTES)
+        Files.newInputStream(source.toPath()).use { input ->
+            BufferedOutputStream(Files.newOutputStream(destination.toPath())).use { output ->
+                output.write(CHUNKED_MAGIC)
+                output.write(fileId)
+                var index = 0
+                while (true) {
+                    val count = readUpTo(input, block)
+                    val last = count < BLOCK_BYTES
+                    cipher.init(Cipher.ENCRYPT_MODE, key)
+                    val iv = cipher.iv
+                    if (iv.size != CHUNK_IV_BYTES) throw IOException("Unexpected GCM IV length")
+                    cipher.updateAAD(chunkContext(fileId, index++, last))
+                    output.write(iv)
+                    output.write(cipher.doFinal(block, 0, count))
+                    if (last) break
+                }
             }
         }
     }
 
     override fun decrypt(source: File, destination: File, requireEncrypted: Boolean) {
-        destination.parentFile?.mkdirs()
-        BufferedInputStream(Files.newInputStream(source.toPath())).use { raw ->
-            val header = readExactOrNull(raw, MAGIC.size)
-            if (header == null || !header.contentEquals(MAGIC)) {
-                if (requireEncrypted) {
-                    throw IOException("快照文件缺少有效加密头，可能已损坏")
+        try {
+            BufferedInputStream(Files.newInputStream(source.toPath())).use { input ->
+                BufferedOutputStream(Files.newOutputStream(destination.toPath())).use { output ->
+                    if (!requireEncrypted) {
+                        input.copyTo(output)
+                    } else {
+                        val size = Files.size(source.toPath())
+                        val magic = readExactOrNull(input, MAGIC_BYTES)
+                        when {
+                            magic.contentEquals(LEGACY_MAGIC) -> decryptLegacy(input, output, size)
+                            magic.contentEquals(CHUNKED_MAGIC) -> decryptChunks(input, output, size)
+                            else -> throw IOException("Invalid snapshot header")
+                        }
+                    }
                 }
-                Files.newInputStream(source.toPath()).use { input ->
-                    Files.newOutputStream(destination.toPath()).use { input.copyTo(it) }
-                }
-                return
             }
-            val ivLength = raw.read()
-            if (ivLength !in MIN_IV_BYTES..MAX_IV_BYTES) throw IOException("快照加密头无效")
-            val iv = readExactOrNull(raw, ivLength) ?: throw IOException("快照加密头不完整")
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, keyProvider(false), GCMParameterSpec(GCM_TAG_BITS, iv))
-            CipherInputStream(raw, cipher).use { decrypted ->
-                Files.newOutputStream(destination.toPath()).use { decrypted.copyTo(it) }
-            }
+        } catch (error: GeneralSecurityException) {
+            throw IOException("Could not decrypt snapshot file", error)
         }
+    }
+
+    private fun decryptLegacy(input: InputStream, output: OutputStream, size: Long) {
+        val iv = legacyIv(input) ?: throw IOException("Invalid legacy snapshot header")
+        // Android Keystore holds the entire plaintext until the GCM tag is verified.
+        if (legacyPlaintextBytes(size, iv) > Runtime.getRuntime().maxMemory() / 4) {
+            throw LegacySnapshotFileTooLargeException()
+        }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, keyProvider(false), GCMParameterSpec(GCM_TAG_BITS, iv))
+        try {
+            CipherInputStream(input, cipher).use { it.copyTo(output) }
+        } catch (error: OutOfMemoryError) {
+            throw LegacySnapshotFileTooLargeException(error)
+        }
+    }
+
+    private fun decryptChunks(input: InputStream, output: OutputStream, size: Long) {
+        val fileId = readExactOrNull(input, FILE_ID_BYTES) ?: throw IOException("Invalid snapshot header")
+        var remaining = size - CHUNKED_HEADER_BYTES
+        if (chunkedPlaintextBytes(remaining) < 0) throw IOException("Incomplete snapshot block")
+        val key = keyProvider(false)
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        var index = 0
+        while (remaining > 0) {
+            val frameBytes = minOf(remaining, FRAME_BYTES.toLong()).toInt()
+            val iv = readExactOrNull(input, CHUNK_IV_BYTES) ?: throw IOException("Incomplete snapshot IV")
+            val encrypted = readExactOrNull(input, frameBytes - CHUNK_IV_BYTES) ?: throw IOException("Incomplete snapshot block")
+            remaining -= frameBytes
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD(chunkContext(fileId, index++, remaining == 0L))
+            output.write(cipher.doFinal(encrypted))
+        }
+        if (input.read() != -1) throw IOException("Unexpected snapshot data")
     }
 
     override fun plaintextBytes(file: File, requireEncrypted: Boolean): Long {
         val size = Files.size(file.toPath())
-        if (size < HEADER_BYTES + GCM_TAG_BYTES) {
-            return if (requireEncrypted) -1L else size
-        }
-        Files.newInputStream(file.toPath()).use { input ->
-            val header = readExactOrNull(input, MAGIC.size)
-            if (header == null || !header.contentEquals(MAGIC)) {
-                return if (requireEncrypted) -1L else size
+        if (!requireEncrypted) return size
+        return Files.newInputStream(file.toPath()).use { input ->
+            val magic = readExactOrNull(input, MAGIC_BYTES)
+            when {
+                magic.contentEquals(LEGACY_MAGIC) -> legacyIv(input)?.let { legacyPlaintextBytes(size, it) } ?: -1
+                magic.contentEquals(CHUNKED_MAGIC) -> chunkedPlaintextBytes(size - CHUNKED_HEADER_BYTES)
+                else -> -1
             }
-            val ivLength = input.read()
-            if (ivLength !in MIN_IV_BYTES..MAX_IV_BYTES) {
-                return if (requireEncrypted) -1L else size
-            }
-            if (!skipExact(input, ivLength.toLong())) {
-                return if (requireEncrypted) -1L else size
-            }
-            val minEncryptedSize = MAGIC.size + 1L + ivLength + GCM_TAG_BYTES
-            if (size < minEncryptedSize) {
-                return if (requireEncrypted) -1L else size
-            }
-            return size - minEncryptedSize
         }
     }
+
+    private fun legacyIv(input: InputStream): ByteArray? {
+        val ivLength = input.read()
+        return if (ivLength in MIN_IV_BYTES..MAX_IV_BYTES) readExactOrNull(input, ivLength) else null
+    }
+
+    private fun legacyPlaintextBytes(size: Long, iv: ByteArray): Long =
+        (size - MAGIC_BYTES - 1 - iv.size - GCM_TAG_BYTES).coerceAtLeast(-1L)
+
+    // An authenticated short final frame is mandatory, including an empty frame for exact multiples.
+    private fun chunkedPlaintextBytes(frameBytes: Long): Long {
+        val finalBytes = frameBytes % FRAME_BYTES - FRAME_OVERHEAD_BYTES
+        return if (finalBytes < 0) -1 else frameBytes / FRAME_BYTES * BLOCK_BYTES + finalBytes
+    }
+
+    private fun chunkContext(fileId: ByteArray, index: Int, last: Boolean): ByteArray =
+        ByteBuffer.allocate(FILE_ID_BYTES + Int.SIZE_BYTES + 1)
+            .put(fileId)
+            .putInt(index)
+            .put(if (last) 1.toByte() else 0.toByte())
+            .array()
 
     private fun readExactOrNull(input: InputStream, count: Int): ByteArray? {
         val buffer = ByteArray(count)
-        var offset = 0
-        while (offset < count) {
-            val read = input.read(buffer, offset, count - offset)
-            if (read <= 0) return null
-            offset += read
-        }
-        return buffer
+        return buffer.takeIf { readUpTo(input, it) == count }
     }
 
-    private fun skipExact(input: InputStream, count: Long): Boolean {
-        var remaining = count
-        while (remaining > 0L) {
-            val skipped = input.skip(remaining)
-            if (skipped > 0L) {
-                remaining -= skipped
-            } else {
-                if (input.read() < 0) return false
-                remaining -= 1L
-            }
+    private fun readUpTo(input: InputStream, buffer: ByteArray): Int {
+        var offset = 0
+        while (offset < buffer.size) {
+            val read = input.read(buffer, offset, buffer.size - offset)
+            if (read < 0) break
+            offset += read
         }
-        return true
+        return offset
     }
 
     private companion object {
-        val MAGIC = byteArrayOf('D'.code.toByte(), 'S'.code.toByte(), 'H'.code.toByte(), '2'.code.toByte())
+        val LEGACY_MAGIC = "DSH2".toByteArray(Charsets.US_ASCII)
+        val CHUNKED_MAGIC = "DSH3".toByteArray(Charsets.US_ASCII)
+        val random = SecureRandom()
         const val ANDROID_KEY_STORE = "AndroidKeyStore"
         const val KEY_ALIAS = "dsh-mobile-runtime-snapshots-v1"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -125,7 +173,13 @@ internal class RuntimeSnapshotCipher(
         const val GCM_TAG_BYTES = 16
         const val MIN_IV_BYTES = 12
         const val MAX_IV_BYTES = 32
-        const val HEADER_BYTES = 4 + 1 + MIN_IV_BYTES
+        const val BLOCK_BYTES = 1024 * 1024
+        const val FILE_ID_BYTES = 16
+        const val CHUNK_IV_BYTES = 12
+        const val MAGIC_BYTES = 4
+        const val CHUNKED_HEADER_BYTES = MAGIC_BYTES + FILE_ID_BYTES
+        const val FRAME_OVERHEAD_BYTES = CHUNK_IV_BYTES + GCM_TAG_BYTES
+        const val FRAME_BYTES = BLOCK_BYTES + FRAME_OVERHEAD_BYTES
         val KEY_LOCK = Any()
 
         fun androidKeyStoreSecretKey(createIfMissing: Boolean): SecretKey = synchronized(KEY_LOCK) {

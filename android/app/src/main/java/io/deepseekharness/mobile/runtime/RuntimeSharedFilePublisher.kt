@@ -1,5 +1,7 @@
 package io.deepseekharness.mobile.runtime
 
+import java.io.File
+import java.io.IOException
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Path
 
@@ -13,7 +15,7 @@ internal object RuntimeSharedFilePublisher {
     }
 
     fun publish(
-        sourceDirectory: Path,
+        sourceDirectory: Path?,
         sourceName: Path,
         runtimeAnchor: Path,
         targetDirectories: List<String>,
@@ -21,7 +23,7 @@ internal object RuntimeSharedFilePublisher {
     ): RuntimeSharedInbox.Delivery {
         if (!available) return RuntimeSharedInbox.Delivery.UNAVAILABLE
         return when (publishNative(
-            sourceDirectory.toString().toByteArray(),
+            sourceDirectory?.toString()?.toByteArray(),
             sourceName.toString().toByteArray(),
             runtimeAnchor.toString().toByteArray(),
             targetDirectories.joinToString("/").toByteArray(),
@@ -35,8 +37,18 @@ internal object RuntimeSharedFilePublisher {
         }
     }
 
+    fun publishSnapshot(temporary: File, target: File, sessionRoot: File) {
+        val anchor = sessionRoot.toPath().toAbsolutePath().normalize().parent
+        val directory = target.toPath().toAbsolutePath().normalize().parent
+        require(temporary.parentFile == target.parentFile && directory.startsWith(anchor))
+        val outcome = publish(
+            null, temporary.toPath().fileName, anchor, anchor.relativize(directory).map(Path::toString), target.toPath().fileName,
+        )
+        if (outcome != RuntimeSharedInbox.Delivery.DELIVERED) throw IOException("Cannot publish restored file: $outcome")
+    }
+
     private external fun publishNative(
-        sourceDirectory: ByteArray,
+        sourceDirectory: ByteArray?,
         sourceName: ByteArray,
         runtimeAnchor: ByteArray,
         targetDirectories: ByteArray,

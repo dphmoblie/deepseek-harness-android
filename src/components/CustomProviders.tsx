@@ -3,7 +3,7 @@ import { AlertTriangle, Loader2, Plus, RefreshCw, RotateCcw, Trash2, Wifi } from
 import { t } from '../i18n'
 import type { CustomModelProvider, CustomProviderApi, CustomProviderModel, ModelCatalogResult, ModelConnectivityResult } from '../platform/types'
 import { MAX_CUSTOM_MODELS, MAX_CUSTOM_PROVIDERS } from '../platform/customProviders'
-import { mergeCatalogModels } from '../platform/modelCatalog'
+import { EMPTY_CUSTOM_MODEL, mergeCatalogModels } from '../platform/modelCatalog'
 import { ApiKeyInput } from './ApiKeyInput'
 
 interface Props {
@@ -321,13 +321,13 @@ export function CustomProviders({
           <button type="button" className="icon-button" title={t('删除模型')} aria-label={t('删除模型')} disabled={provider.models.length === 1} onClick={() => update(index, { models: provider.models.filter((_, i) => i !== modelIndex) })}><Trash2 size={16} /></button>
         </div>
       </fieldset>)}
-      <button type="button" className="button button-secondary compact-button" disabled={provider.models.length >= MAX_CUSTOM_MODELS} onClick={() => update(index, { models: [...provider.models, { id: '', name: '', contextWindow: 131072, maxTokens: 8192 }] })}><Plus size={16} />{t('添加模型')}</button>
+      <button type="button" className="button button-secondary compact-button" disabled={provider.models.length >= MAX_CUSTOM_MODELS} onClick={() => update(index, { models: [...provider.models, { ...EMPTY_CUSTOM_MODEL }] })}><Plus size={16} />{t('添加模型')}</button>
     </div>})}
     <button type="button" className="button button-secondary" disabled={providers.length >= MAX_CUSTOM_PROVIDERS} onClick={() => {
       let number = 1
       while (providers.some(provider => provider.id === `custom-${number}`)) number++
       cardKeysRef.current.push(`custom-provider-${nextCardKeyRef.current++}`)
-      onChange([...providers, { id: `custom-${number}`, name: '', api: 'openai-completions', baseUrl: '', models: [{ id: '', name: '', contextWindow: 131072, maxTokens: 8192 }] }])
+      onChange([...providers, { id: `custom-${number}`, name: '', api: 'openai-completions', baseUrl: '', models: [{ ...EMPTY_CUSTOM_MODEL }] }])
     }}><Plus size={18} />{t('添加自定义供应商')}</button>
   </div>
 }
