@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, Plus, RefreshCw, RotateCcw, Trash2, Wifi } from 'lucide-react'
 import { t } from '../i18n'
 import type { CustomModelProvider, CustomProviderApi, CustomProviderModel, ModelCatalogResult, ModelConnectivityResult } from '../platform/types'
@@ -53,6 +53,11 @@ export function CustomProviders({
   const credentialsRef = useRef(credentials)
   providersRef.current = providers
   credentialsRef.current = credentials
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   const cardKeyAt = (index: number): string => {
     const existing = cardKeysRef.current[index]
@@ -84,6 +89,7 @@ export function CustomProviders({
   }
 
   const isCurrentRequest = (kind: 'test' | 'fetch', cardKey: string, version: number): boolean => {
+    if (!mounted.current) return false
     if (requestVersionsRef.current[kind].get(cardKey) !== version) return false
     const index = cardKeysRef.current.indexOf(cardKey)
     return index >= 0 && providersRef.current[index] !== undefined
@@ -119,7 +125,7 @@ export function CustomProviders({
       if (!currentProvider || currentProvider.id !== snapshot.id || currentProvider.api !== snapshot.api || currentProvider.baseUrl !== snapshot.baseUrl || credentialsRef.current[currentProvider.id] !== snapshot.draftKey) return
       setTestResults(current => ({ ...current, [cardKey]: res }))
     } finally {
-      if (loadingVersionsRef.current.test.get(cardKey) === version) {
+      if (mounted.current && loadingVersionsRef.current.test.get(cardKey) === version) {
         loadingVersionsRef.current.test.delete(cardKey)
         setTestingId(current => current === cardKey ? null : current)
       }
@@ -142,15 +148,16 @@ export function CustomProviders({
     try {
       const result = await onFetchModels(provider, snapshot.draftKey)
       if (!isCurrentRequest('fetch', cardKey, version)) return
-      const currentIndex = cardKeysRef.current.indexOf(cardKey)
-      const currentProvider = currentIndex >= 0 ? providersRef.current[currentIndex] : undefined
-      if (!currentProvider || currentProvider.id !== snapshot.id || currentProvider.api !== snapshot.api || currentProvider.baseUrl !== snapshot.baseUrl || credentialsRef.current[currentProvider.id] !== snapshot.draftKey) return
+      const matchesProvider = (current: CustomModelProvider | undefined): current is CustomModelProvider =>
+        current !== undefined && current.id === snapshot.id && current.api === snapshot.api && current.baseUrl === snapshot.baseUrl
+      const currentProvider = providersRef.current[cardKeysRef.current.indexOf(cardKey)]
+      if (!matchesProvider(currentProvider) || credentialsRef.current[currentProvider.id] !== snapshot.draftKey) return
       setCatalogResults(current => ({ ...current, [cardKey]: result }))
       if (result.ok && result.models.length > 0) {
         const updateModelsFromLatest = (current: CustomModelProvider[]): CustomModelProvider[] => {
           const latestIndex = cardKeysRef.current.indexOf(cardKey)
-          if (latestIndex < 0 || !current[latestIndex]) return current
           const latest = current[latestIndex]
+          if (!mounted.current || !matchesProvider(latest)) return current
           const models = mergeCatalogModels(latest.models, result.models)
           return current.map((item, i) => i === latestIndex ? { ...item, models } : item)
         }
@@ -158,7 +165,7 @@ export function CustomProviders({
         else onChange(updateModelsFromLatest(providersRef.current))
       }
     } finally {
-      if (loadingVersionsRef.current.fetch.get(cardKey) === version) {
+      if (mounted.current && loadingVersionsRef.current.fetch.get(cardKey) === version) {
         loadingVersionsRef.current.fetch.delete(cardKey)
         setFetchingId(current => current === cardKey ? null : current)
       }

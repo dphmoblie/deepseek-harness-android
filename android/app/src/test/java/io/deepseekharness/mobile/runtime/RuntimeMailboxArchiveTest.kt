@@ -500,7 +500,8 @@ class RuntimeMailboxArchiveTest {
         repeat(2) { round ->
             val staging = stagingParent.resolve("staging-$round")
             MailboxArchiveExtractor().extract(tar, importPlan, staging)
-            MailboxTree.replaceDirectory(staging, destination, stagingParent)
+            MailboxTree.replaceDirectory(staging, destination, ::exchangeDirectoriesOnJvm)
+            MailboxTree.deleteTreeQuietly(staging)
         }
 
         assertEquals(listOf("file only.txt ${sha256Of("only\n")}"), treeOf(destination))
@@ -520,7 +521,9 @@ class RuntimeMailboxArchiveTest {
         val stagingParent = temporaryFolder.newFolder("rollback-staging").toPath()
 
         val failure = assertThrows(RuntimeFailure::class.java) {
-            MailboxTree.replaceDirectory(stagingParent.resolve("missing"), destination, stagingParent)
+            MailboxTree.replaceDirectory(stagingParent.resolve("missing"), destination) { _, _ ->
+                throw RuntimeFailure(MailboxCodes.FILESYSTEM_ERROR, "交换失败")
+            }
         }
         assertEquals(MailboxCodes.FILESYSTEM_ERROR, failure.code)
         assertEquals(listOf("file keep.txt ${sha256Of("keep\n")}"), treeOf(destination))

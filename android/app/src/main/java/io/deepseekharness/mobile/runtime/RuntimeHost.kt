@@ -121,8 +121,12 @@ object RuntimeHost {
                 teardownPending = false
             }
         }
-        sinks.add(sink)
-        controller ?: createLocked(context)
+        (controller ?: createLocked(context)).also { sinks.add(sink) }
+    }
+
+    /** Queues a handoff behind any teardown already running on the host. */
+    fun afterTeardown(action: () -> Unit) {
+        teardownExecutor.execute(action)
     }
 
     /**

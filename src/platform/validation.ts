@@ -1999,6 +1999,11 @@ export function validateMailboxExportResult(value: unknown): MailboxExportResult
   if (typeof source.tarSha256 !== 'string' || !SHA256_PATTERN.test(source.tarSha256)) {
     throw new Error('投递区导出摘要格式无效')
   }
+  const exportDirectoryName = source.exportDirectoryName
+  if (exportDirectoryName !== undefined && (typeof exportDirectoryName !== 'string' ||
+      !/^dsh-workspace-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(exportDirectoryName))) {
+    throw new Error('投递区导出目录名称格式无效')
+  }
   return {
     entryCount: byteCount(source.entryCount, '投递区导出条目数'),
     bytes: byteCount(source.bytes, '投递区导出字节数'),
@@ -2016,6 +2021,7 @@ export function validateMailboxExportResult(value: unknown): MailboxExportResult
       : typeof source.destinationDirectory === 'string'
         ? assertMailboxSubdirectory(source.destinationDirectory)
         : (() => { throw new Error('投递区导出目标目录格式无效') })(),
+    ...(exportDirectoryName === undefined ? {} : { exportDirectoryName }),
     skippedLinks: byteCount(source.skippedLinks, '投递区跳过链接数'),
     skippedSpecial: byteCount(source.skippedSpecial, '投递区跳过特殊条目数'),
   }

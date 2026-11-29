@@ -10,6 +10,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.UUID
 
@@ -106,8 +107,10 @@ internal data class MailboxExportOutcome(
     val manifestName: String,
     /** 导出起点相对工作区的路径；null 表示整个工作区。 */
     val subdirectory: String?,
-    /** 产物落在 outbox 下的相对目录；null 表示 outbox 根目录。 */
+    /** 用户选择的相对父目录；null 表示所选根目录。 */
     val destinationDirectory: String?,
+    /** 三个导出产物共同所在的子目录。 */
+    val exportDirectoryName: String,
     /** 因目标越出导出起点而被跳过的符号链接数。 */
     val skippedLinks: Int,
     /** 因类型无法表达（FIFO / 设备节点 / 套接字）而被跳过的条目数。 */
@@ -612,6 +615,8 @@ internal class MailboxTransferEngine(
     private val workspace: File,
     private val stagingParent: File,
     private val recordOutcome: (DiagnosticEvent, Map<String, String>) -> Unit = { _, _ -> },
+    private val exchangeImport: (java.nio.file.Path, java.nio.file.Path) -> Unit =
+        RuntimeSharedFilePublisher::exchangeMailbox,
 ) {
     fun importFromDirectory(sourceDirectory: File): MailboxImportOutcome {
         val target = requireWorkspace()
@@ -641,7 +646,7 @@ internal class MailboxTransferEngine(
         val staging = File(stagingParent, STAGING_PREFIX + UUID.randomUUID())
         try {
             MailboxArchiveExtractor().extract(input.tar, plan, staging.toPath())
-            MailboxTree.replaceDirectory(staging.toPath(), destination.toPath(), stagingParent.toPath())
+            MailboxTree.replaceDirectory(staging.toPath(), destination.toPath(), exchangeImport)
         } finally {
             MailboxTree.deleteTreeQuietly(staging.toPath())
         }
@@ -679,6 +684,12 @@ internal class MailboxTransferEngine(
         val target = requireWorkspace()
         val normalized = RuntimeMailboxPolicy.normalizeSubdirectory(subdirectory)
         val normalizedDestination = RuntimeMailboxPolicy.normalizeSubdirectory(destinationDirectory)
+        val bundleName = "dsh-workspace-${UUID.randomUUID()}"
+        // 目录浏览和文件分享使用同一个相对路径上限，发布前校验最长的产物路径。
+        RuntimeMailboxPolicy.normalizeEntryName(
+            listOfNotNull(normalizedDestination, bundleName, RuntimeMailboxLayout.EXPORT_MANIFEST_NAME).joinToString("/"),
+            message = "请选用层级更少或路径更短的导出目录",
+        )
         if (!MailboxTree.isRealDirectory(outputDirectory.toPath()) || !writeProbe(outputDirectory)) {
             throw RuntimeFailure(MailboxCodes.UNAVAILABLE, "导出目标目录不可写")
         }
@@ -687,11 +698,15 @@ internal class MailboxTransferEngine(
         // 因此写盘时必须以导出起点（而不是工作区）为基准解析源文件。
         val exportRoot = normalized?.let { File(target, it) } ?: target
 
-        val suffix = UUID.randomUUID().toString()
-        val tarTemp = File(outputDirectory, ".dsh-export-$suffix.tar.tmp")
-        val manifestTemp = File(outputDirectory, ".dsh-export-$suffix.manifest.tmp")
-        val shaTemp = File(outputDirectory, ".dsh-export-$suffix.sha256.tmp")
+        val outputPath = outputDirectory.toPath()
+        val staging = try {
+            Files.createTempDirectory(outputPath, ".dsh-export-")
+        } catch (error: IOException) {
+            throw RuntimeFailure(MailboxCodes.FILESYSTEM_ERROR, "无法建立导出暂存目录", error)
+        }
+        var published = false
         try {
+            val tarTemp = staging.resolve(RuntimeMailboxLayout.EXPORT_TAR_NAME).toFile()
             MailboxArchiveWriter().write(exportRoot.toPath(), plan, tarTemp)
             val (tarBytes, tarSha256) = MailboxDigest.bytesAndSha256(tarTemp)
             val manifestText = MailboxManifestCodec.render(
@@ -700,8 +715,11 @@ internal class MailboxTransferEngine(
                 tarSha256,
                 RuntimeMailboxLayout.EXPORT_TAR_NAME,
             )
-            writeTextAtomic(manifestTemp, manifestText)
-            writeTextAtomic(shaTemp, "$tarSha256  ${RuntimeMailboxLayout.EXPORT_TAR_NAME}\n")
+            writeTextAtomic(staging.resolve(RuntimeMailboxLayout.EXPORT_MANIFEST_NAME).toFile(), manifestText)
+            writeTextAtomic(
+                staging.resolve(RuntimeMailboxLayout.EXPORT_SHA256_NAME).toFile(),
+                "$tarSha256  ${RuntimeMailboxLayout.EXPORT_TAR_NAME}\n",
+            )
             // 导出自证：把刚写出的归档重新读一遍，用同一份 manifest 逐条比对。
             // 工作区在「扫描」与「写盘」之间被改动时（Agent 正在写文件），这里会失败并
             // 丢掉临时产物，而不是留下一个 manifest 与 tar 不符的产物让导入端去拒。
@@ -709,16 +727,13 @@ internal class MailboxTransferEngine(
                 MailboxManifestCodec.parse(manifestText),
                 MailboxArchiveReader().plan(tarTemp, stagingParent.toPath()),
             )
-            // 三个产物全部写完之后才改名：中途失败只会留下临时文件，不会留下半个产物。
-            MailboxTree.move(tarTemp.toPath(), File(outputDirectory, RuntimeMailboxLayout.EXPORT_TAR_NAME).toPath())
-            MailboxTree.move(
-                manifestTemp.toPath(),
-                File(outputDirectory, RuntimeMailboxLayout.EXPORT_MANIFEST_NAME).toPath(),
-            )
-            MailboxTree.move(
-                shaTemp.toPath(),
-                File(outputDirectory, RuntimeMailboxLayout.EXPORT_SHA256_NAME).toPath(),
-            )
+            // 同一目录下的一次原子改名会同时发布归档、清单和摘要。
+            try {
+                Files.move(staging, outputPath.resolve(bundleName), StandardCopyOption.ATOMIC_MOVE)
+            } catch (error: IOException) {
+                throw RuntimeFailure(MailboxCodes.FILESYSTEM_ERROR, "无法发布导出目录", error)
+            }
+            published = true
             recordOutcome(
                 DiagnosticEvent.MAILBOX,
                 mapOf(
@@ -738,13 +753,12 @@ internal class MailboxTransferEngine(
                 manifestName = RuntimeMailboxLayout.EXPORT_MANIFEST_NAME,
                 subdirectory = normalized,
                 destinationDirectory = normalizedDestination,
+                exportDirectoryName = bundleName,
                 skippedLinks = plan.skippedLinks,
                 skippedSpecial = plan.skippedSpecial,
             )
         } finally {
-            MailboxTree.deleteQuietly(tarTemp.toPath())
-            MailboxTree.deleteQuietly(manifestTemp.toPath())
-            MailboxTree.deleteQuietly(shaTemp.toPath())
+            if (!published) MailboxTree.deleteTreeQuietly(staging)
         }
     }
 

@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 const appRoot = resolve(import.meta.dirname, '..')
+const publishEvent = 'patch:{"draft":false,"tag_name":"v0.0.0","target_commitish":"' + 'a'.repeat(40) + '"}'
 const bash = process.platform === 'win32'
   ? [process.env.ProgramFiles, 'C:/Program Files']
     .filter(Boolean).map(root => join(root, 'Git/bin/bash.exe')).find(existsSync) ?? 'bash'
@@ -23,7 +24,7 @@ function releaseSteps(workflow) {
       if (!script) return []
       return [{
         name,
-        onFailure: /^        if: failure\(\)$/mu.test(body),
+        onFailure: /^        if: failure\(\)(?: \|\| cancelled\(\))?$/mu.test(body),
         script: script.split('\n').map(line => line.replace(/^          /u, '')).join('\n')
           .replace(/\$\{\{ github\.repository \}\}/gu, 'example/release-fixture')
           .replace(/\$\{\{ github\.event\.inputs\.release_type \}\}/gu, 'stable')
@@ -36,6 +37,24 @@ function releaseSteps(workflow) {
 const mocks = String.raw`
 git() {
   if [ "$1" = log ]; then printf '%s\n' '- fixture change'; fi
+  if [ "$1" = ls-remote ]; then
+    [ "$*" = 'ls-remote origin refs/tags/v0.0.0 refs/tags/v0.0.0^{}' ] || return 96
+    case "$DSH_RELEASE_SCENARIO" in
+      tag-mismatch) printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/tags/v0.0.0\n' ;;
+      annotated-tag)
+        printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/tags/v0.0.0\n'
+        printf '%s\trefs/tags/v0.0.0^{}\n' "$GITHUB_SHA" ;;
+      tag-query-failed) return 1 ;;
+      *)
+        if [ -f "$DSH_RELEASE_TAG_STATE" ]; then
+          if [ "$DSH_RELEASE_SCENARIO" = tag-moved-after-publication ] && [ "$(<"$DSH_RELEASE_STATE")" = false ]; then
+            printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/tags/v0.0.0\n'
+          else
+            printf '%s\trefs/tags/v0.0.0\n' "$(<"$DSH_RELEASE_TAG_STATE")"
+          fi
+        fi ;;
+    esac
+  fi
 }
 jq() {
   local last
@@ -44,10 +63,15 @@ jq() {
     local response
     read -r response
     if [[ "$response" = *'"id":123'* ]]; then printf '123\n'; else printf 'null\n'; fi
+  elif [ "$1" = -e ]; then
+    local release
+    read -r release
+    [ "$release" = '{"draft":false,"tag_name":"v0.0.0"}' ]
   elif [[ "$last" = *'draft:true'* ]]; then
     printf '{"draft":true}\n'
   else
-    printf '{"draft":false}\n'
+    [ "$2 $3 $4 $5 $6 $7" = "--arg tag v0.0.0 --arg sha $GITHUB_SHA" ] || return 97
+    printf '{"draft":false,"tag_name":"v0.0.0","target_commitish":"%s"}\n' "$GITHUB_SHA"
   fi
 }
 curl() {
@@ -76,19 +100,42 @@ curl() {
     printf '{}\n'
   elif [[ "$url" = */releases/123 && "$method" = PATCH ]]; then
     printf 'patch:%s\n' "$body" >> "$DSH_RELEASE_EVENTS"
-    if [ "$body" = '{"draft":false}' ]; then
+    if [[ "$body" = '{"draft":false,'* ]]; then
       printf 'false\n' > "$DSH_RELEASE_STATE"
       if [ "$DSH_RELEASE_SCENARIO" = publish ]; then return 22; fi
+      if [ "$DSH_RELEASE_SCENARIO" = wrong-published-tag ]; then
+        printf '{"draft":false,"tag_name":"v0.0.1"}\n'
+      else
+        printf '{"draft":false,"tag_name":"v0.0.0"}\n'
+      fi
     else
       printf 'true\n' > "$DSH_RELEASE_STATE"
+      printf '{}\n'
     fi
-    printf '{}\n'
   else
     printf 'unexpected-request:%s:%s\n' "$method" "$url" >> "$DSH_RELEASE_EVENTS"
     return 93
   fi
 }
-gh() { printf 'download\n' >> "$DSH_RELEASE_EVENTS"; }
+gh() {
+  case "$1" in
+    release) printf 'download\n' >> "$DSH_RELEASE_EVENTS" ;;
+    api)
+      [ "$*" = "api --method POST repos/example/release-fixture/git/refs -f ref=refs/tags/v0.0.0 -f sha=$GITHUB_SHA" ] || return 98
+      printf 'create-tag\n' >> "$DSH_RELEASE_EVENTS"
+      case "$DSH_RELEASE_SCENARIO" in
+        tag-create-failed) return 1 ;;
+        tag-create-race)
+          printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' > "$DSH_RELEASE_TAG_STATE"
+          return 1 ;;
+        tag-create-race-same-commit)
+          printf '%s\n' "$GITHUB_SHA" > "$DSH_RELEASE_TAG_STATE"
+          return 1 ;;
+        *) printf '%s\n' "$GITHUB_SHA" > "$DSH_RELEASE_TAG_STATE" ;;
+      esac ;;
+    *) return 99 ;;
+  esac
+}
 python3() {
   if [[ "$1" = *release-manifest.py ]]; then
     shift
@@ -143,6 +190,7 @@ async function runLifecycle(t, scenario) {
     DSH_RELEASE_TEST_TMP: bashDir,
     DSH_RELEASE_EVENTS: eventsPath.replaceAll('\\', '/'),
     DSH_RELEASE_STATE: statePath.replaceAll('\\', '/'),
+    DSH_RELEASE_TAG_STATE: join(dir, 'tag').replaceAll('\\', '/'),
     DSH_RELEASE_SCENARIO: scenario,
   }
   const workflow = (await readFile(resolve(appRoot, '.github/workflows/android-build.yml'), 'utf8')).replaceAll('\r\n', '\n')
@@ -179,7 +227,7 @@ test('release is public only after every draft upload, download and verification
     'upload:app-release.apk', 'upload:rootfs.bundle', 'upload:runtime-manifest.json',
     'upload:corresponding-source.tar.gz',
     'upload:release-manifest.json', 'upload:checksums.txt',
-    'download', 'verify', 'patch:{"draft":false}',
+    'download', 'verify', 'create-tag', publishEvent,
   ])
   assert.equal(result.draft, 'false')
 })
@@ -195,16 +243,48 @@ test('verification failure cannot expose the release', async t => {
   const result = await runLifecycle(t, 'verify')
   assert.equal(result.failed, true)
   assert.deepEqual(result.events.slice(-3), ['download', 'verify', 'patch:{"draft":true}'])
-  assert.equal(result.events.includes('patch:{"draft":false}'), false)
+  assert.equal(result.events.includes(publishEvent), false)
   assert.equal(result.draft, 'true')
 })
 
 test('ambiguous publish response is followed by re-drafting only the newly created release', async t => {
   const result = await runLifecycle(t, 'publish')
   assert.equal(result.failed, true)
-  assert.deepEqual(result.events.slice(-2), ['patch:{"draft":false}', 'patch:{"draft":true}'])
+  assert.deepEqual(result.events.slice(-2), [publishEvent, 'patch:{"draft":true}'])
   assert.equal(result.draft, 'true')
 })
+
+test('an annotated release tag may point at the build commit through its tag object', async t => {
+  const result = await runLifecycle(t, 'annotated-tag')
+  assert.equal(result.failed, false, JSON.stringify(result.executed))
+  assert.equal(result.events.includes('create-tag'), false)
+  assert.equal(result.draft, 'false')
+})
+
+test('a racing creator of the correct commit can be reused', async t => {
+  const result = await runLifecycle(t, 'tag-create-race-same-commit')
+  assert.equal(result.failed, false, JSON.stringify(result.executed))
+  assert.deepEqual(result.events.slice(-2), ['create-tag', publishEvent])
+})
+
+for (const scenario of ['tag-moved-after-publication', 'wrong-published-tag']) {
+  test(`a tag that changes during publication returns the release to draft (${scenario})`, async t => {
+    const result = await runLifecycle(t, scenario)
+    assert.equal(result.failed, true)
+    assert.deepEqual(result.events.slice(-2), [publishEvent, 'patch:{"draft":true}'])
+    assert.equal(result.draft, 'true')
+  })
+}
+
+for (const scenario of ['tag-mismatch', 'tag-query-failed', 'tag-create-failed', 'tag-create-race']) {
+  test(`publication preserves the draft when its tag cannot be verified (${scenario})`, async t => {
+    const result = await runLifecycle(t, scenario)
+    assert.equal(result.failed, true)
+    assert.equal(result.events.includes(publishEvent), false)
+    assert.equal(result.events.at(-1), 'patch:{"draft":true}')
+    assert.equal(result.draft, 'true')
+  })
+}
 
 for (const scenario of ['existing', 'malformed']) {
   test(`creation failure (${scenario}) never looks up or patches another release`, async t => {

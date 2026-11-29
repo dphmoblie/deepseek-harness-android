@@ -21,6 +21,7 @@ import { errorMessage, type NoticeTone } from '../ui/messages'
 import { PhaseBadge } from '../ui/phase'
 import type {
   AppUpdateState,
+  AppUpdateCandidate,
   ListenerHandle,
   RuntimeBridge,
   RuntimeSessionSnapshotRestoreResult,
@@ -301,8 +302,8 @@ interface RuntimeVersionsScreenProps extends RuntimeVersionsPanelProps {
   loadLocalUpdate?: () => Promise<AppUpdateState>
   /** 应用更新频道切换，只透传给 [AppUpdateSection]。 */
   setUpdateChannel: (channel: AppUpdateChannel) => Promise<AppUpdateState>
-  downloadUpdate: () => Promise<void>
-  installUpdate: () => Promise<void>
+  downloadUpdate: (candidate: AppUpdateCandidate) => Promise<void>
+  installUpdate: (candidate: AppUpdateCandidate) => Promise<void>
   /** 应用更新包的下载进度订阅，只透传给 [AppUpdateSection]。 */
   subscribeUpdateProgress: (listener: (event: AppUpdateProgress) => void) => Promise<ListenerHandle>
   openInstallSettings: () => Promise<void>

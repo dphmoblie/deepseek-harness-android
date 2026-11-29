@@ -69,9 +69,11 @@ test('安装权限查询只读取本地状态，不触发远端更新检查', ()
 
 test('安装必须核对当前发布，并只读取对应版本的已下载包', () => {
   const install = method('installAppUpdate')
-  assert.match(install, /val release = requireAppUpdate\(\)/u)
+  assert.match(method('downloadAppUpdate'), /val release = requireAppUpdate\(call\)/u)
+  assert.match(install, /val release = requireAppUpdate\(call\)/u)
   assert.match(install, /AppUpdateInstallPolicy\.requireInstallable\(\s*AppReleaseCatalog\.installAllowed\(context\),\s*AppUpdateStorage\.downloaded\(context\.cacheDir, release\.version\),\s*release,/u)
-  assert.ok(install.indexOf('requireAppUpdate()') < install.indexOf('AppUpdateInstallPolicy.requireInstallable('))
+  assert.ok(install.indexOf('requireAppUpdate(call)') < install.indexOf('AppUpdateInstallPolicy.requireInstallable('))
+  assert.match(plugin, /AppUpdateInstallPolicy\.requireCandidate\(release, call\.data\.opt\("version"\), call\.data\.opt\("sha256"\)\)/u)
 })
 
 test('测试频道在更新后有独立的冗余持久化与恢复路径', () => {

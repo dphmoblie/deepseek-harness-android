@@ -122,6 +122,7 @@ describe('文件管理（投递区与共享目录同一个浏览器）', () => {
       tarSha256: 'c'.repeat(64),
       manifestName: 'dsh-workspace.manifest.json',
       destinationDirectory: 'backup',
+      exportDirectoryName: 'dsh-workspace-12345678-1234-1234-1234-123456789abc',
       skippedLinks: 0,
       skippedSpecial: 0,
     })
@@ -155,7 +156,8 @@ describe('文件管理（投递区与共享目录同一个浏览器）', () => {
       'backup',
       { guestPath: '/mnt/user/1' },
     ))
-    // 导出后自动刷新当前共享目录列表，让新生成的 tar 立即可见。
+    expect(await screen.findByText(/backup\/dsh-workspace-12345678-1234-1234-1234-123456789abc/)).toBeVisible()
+    // 导出后刷新共享目录列表，让新生成的目录立即可见。
     await waitFor(() => expect(bridge.getStorageDirectory).toHaveBeenCalledTimes(3))
   })
 

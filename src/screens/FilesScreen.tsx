@@ -120,6 +120,7 @@ export function FilesScreen({
   const allFilesSupported = mailbox?.supported ?? storageDirs?.supported ?? storageAccess?.allFilesSupported ?? false
   const allFilesGranted = mailbox?.granted ?? storageDirs?.granted ?? storageAccess?.allFilesGranted ?? false
   const mailboxAvailable = mailbox?.available === true
+  const lastExportPath = [lastMailboxExport?.destinationDirectory, lastMailboxExport?.exportDirectoryName].filter(Boolean).join('/')
 
   // 统一外部存储状态徽章（卡片 1 头部唯一一份权限/可用状态）。
   const overallStatus: { label: string; tone: 'ready' | 'warning' | 'danger' | 'neutral' } = anyReadFailed
@@ -551,7 +552,7 @@ export function FilesScreen({
                 formatBytes(lastMailboxExport.bytes),
                 lastMailboxExport.manifestName,
               )}
-              {lastMailboxExport.destinationDirectory ? ` · ${lastMailboxExport.destinationDirectory}` : ''}
+              {lastExportPath ? ` · ${lastExportPath}` : ''}
             </p>
           )}
           {mailboxBusy && !activeRootAvailable && (

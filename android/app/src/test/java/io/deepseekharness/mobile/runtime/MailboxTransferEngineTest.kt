@@ -10,6 +10,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 
 /**
  * 投递区与共享目录合并搬运核心（[MailboxTransferEngine]）及桥参数解析的真实文件系统测试。
@@ -36,6 +39,7 @@ class MailboxTransferEngineTest {
             workspace = workspace,
             stagingParent = runtimeParent,
             recordOutcome = { _, fields -> events += fields },
+            exchangeImport = ::exchangeDirectoriesOnJvm,
         )
 
         val exported = engine.exportWorkspaceToDirectory(
@@ -47,12 +51,17 @@ class MailboxTransferEngineTest {
         assertEquals(RuntimeMailboxLayout.EXPORT_MANIFEST_NAME, exported.manifestName)
         assertEquals("snapshots/2026", exported.destinationDirectory)
         assertEquals(3, exported.entryCount)
-        assertTrue(File(subDir, RuntimeMailboxLayout.EXPORT_TAR_NAME).isFile)
-        assertTrue(File(subDir, RuntimeMailboxLayout.EXPORT_MANIFEST_NAME).isFile)
-        assertTrue(File(subDir, RuntimeMailboxLayout.EXPORT_SHA256_NAME).isFile)
+        val bundle = File(subDir, exported.exportDirectoryName)
+        assertTrue(bundle.name.startsWith("dsh-workspace-"))
+        assertTrue(File(bundle, RuntimeMailboxLayout.EXPORT_TAR_NAME).isFile)
+        assertTrue(File(bundle, RuntimeMailboxLayout.EXPORT_MANIFEST_NAME).isFile)
+        assertEquals(
+            "${exported.tarSha256}  ${exported.tarName}\n",
+            File(bundle, RuntimeMailboxLayout.EXPORT_SHA256_NAME).readText(),
+        )
 
         // 把同一共享目录里的归档导回工作区的 mailbox-import/，验证端到端闭环。
-        val imported = engine.importFromDirectory(subDir)
+        val imported = engine.importFromDirectory(bundle)
         assertTrue(imported.verified)
         assertEquals(RuntimeMailboxLayout.EXPORT_TAR_NAME, imported.tarName)
         assertEquals(RuntimeMailboxLayout.EXPORT_MANIFEST_NAME, imported.manifestName)
@@ -63,6 +72,46 @@ class MailboxTransferEngineTest {
         assertTrue(restored.isFile)
         assertEquals("# 计划\n完成合并\n", restored.readText(Charsets.UTF_8))
         assertEquals(listOf("export", "import"), events.map { it["reason"] })
+    }
+
+    @Test
+    fun `repeated export publishes independent bundles and preserves flat files`() {
+        val workspace = temporaryFolder.newFolder("repeat-workspace")
+        File(workspace, "note.txt").writeText("same contents")
+        val parent = temporaryFolder.newFolder("repeat-parent")
+        val output = temporaryFolder.newFolder("repeat-output")
+        val artifactNames = setOf(
+            RuntimeMailboxLayout.EXPORT_TAR_NAME,
+            RuntimeMailboxLayout.EXPORT_MANIFEST_NAME,
+            RuntimeMailboxLayout.EXPORT_SHA256_NAME,
+        )
+        artifactNames.forEach { File(output, it).writeText("existing $it") }
+        val engine = MailboxTransferEngine(workspace, parent)
+
+        val first = engine.exportWorkspaceToDirectory(null, output)
+        val second = engine.exportWorkspaceToDirectory(null, output)
+
+        val bundles = setOf(first.exportDirectoryName, second.exportDirectoryName)
+        assertEquals(2, bundles.size)
+        assertEquals(first.tarSha256, second.tarSha256)
+        assertEquals(artifactNames + bundles, output.list().orEmpty().toSet())
+        bundles.forEach { name -> assertEquals(artifactNames, File(output, name).list().orEmpty().toSet()) }
+        artifactNames.forEach { assertEquals("existing $it", File(output, it).readText()) }
+    }
+
+    @Test
+    fun `export rejects a parent that would leave the published files outside the browser path limits`() {
+        val workspace = temporaryFolder.newFolder("limit-workspace")
+        val parent = temporaryFolder.newFolder("limit-parent")
+        val output = temporaryFolder.newFolder("limit-output")
+        val engine = MailboxTransferEngine(workspace, parent)
+
+        val failure = assertThrows(RuntimeFailure::class.java) {
+            engine.exportWorkspaceToDirectory(null, output, "x".repeat(RuntimeMailboxLimits.MAX_PATH_CHARS - 30))
+        }
+
+        assertEquals(MailboxCodes.PATH_INVALID, failure.code)
+        assertTrue(output.list().orEmpty().isEmpty())
     }
 
     @Test
@@ -130,9 +179,9 @@ class MailboxTransferEngineTest {
         File(sub, "fresh.txt").writeText("fresh", Charsets.UTF_8)
 
         val sharedDir = temporaryFolder.newFolder("shared-replace")
-        val engine = MailboxTransferEngine(workspace, runtimeParent)
-        engine.exportWorkspaceToDirectory("bundle", sharedDir)
-        engine.importFromDirectory(sharedDir)
+        val engine = MailboxTransferEngine(workspace, runtimeParent, exchangeImport = ::exchangeDirectoriesOnJvm)
+        val exported = engine.exportWorkspaceToDirectory("bundle", sharedDir)
+        engine.importFromDirectory(File(sharedDir, exported.exportDirectoryName))
 
         assertTrue(!prior.exists())
         assertEquals(
@@ -140,4 +189,12 @@ class MailboxTransferEngineTest {
             File(workspace, "${RuntimeMailboxLayout.IMPORT_DIRECTORY}/bundle/fresh.txt").readText(Charsets.UTF_8),
         )
     }
+}
+
+/** JVM fixture for the Android-only directory exchange syscall. */
+internal fun exchangeDirectoriesOnJvm(source: Path, destination: Path) {
+    val previous = source.resolveSibling("${source.fileName}.previous")
+    if (Files.exists(destination)) Files.move(destination, previous, StandardCopyOption.ATOMIC_MOVE)
+    Files.move(source, destination, StandardCopyOption.ATOMIC_MOVE)
+    if (Files.exists(previous)) Files.move(previous, source, StandardCopyOption.ATOMIC_MOVE)
 }

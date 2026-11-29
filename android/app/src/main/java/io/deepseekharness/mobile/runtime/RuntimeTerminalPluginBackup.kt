@@ -35,18 +35,22 @@ internal object RuntimeTerminalPluginBackup {
 
     private data class PackageEntry(val relative: String, val name: String, val targetRelative: String? = null)
 
-    fun backup(runtimeParent: File, sourceRoot: File): Handle? {
+    fun handle(runtimeParent: File, nonce: String): Handle = Handle(File(runtimeParent, PREFIX + nonce))
+
+    fun backup(runtimeParent: File, sourceRoot: File, nonce: String = UUID.randomUUID().toString()): Handle? {
         if (!RuntimeFiles.isDirectoryNoFollow(sourceRoot)) return null
         val candidates = mutableListOf<PackageEntry>()
         collectCandidates(sourceRoot, WEB_MODULES, candidates)
         collectCandidates(sourceRoot, FALLBACK_MODULES, candidates)
         if (candidates.isEmpty()) return null
 
-        val directory = File(runtimeParent, PREFIX + UUID.randomUUID().toString())
+        val backup = handle(runtimeParent, nonce)
+        val directory = backup.directory
         ensureDirectory(directory, runtimeParent)
         val moved = mutableListOf<PackageEntry>()
         val movedTargets = mutableSetOf<String>()
         try {
+            writeSnapshot(directory, sourceRoot, candidates)
             for (entry in candidates) {
                 val source = File(sourceRoot, entry.relative)
                 val target = File(directory, entry.relative)
@@ -74,8 +78,7 @@ internal object RuntimeTerminalPluginBackup {
                 Os.rename(source.absolutePath, target.absolutePath)
                 if (entry.targetRelative == null) moved += entry
             }
-            writeSnapshot(directory, sourceRoot, moved)
-            return Handle(directory)
+            return backup
         } catch (error: Throwable) {
             // A failed backup must not turn into a silent loss.  Best-effort rollback leaves the
             // backup directory in place if a move cannot be undone, so recovery can retry it.
@@ -102,42 +105,53 @@ internal object RuntimeTerminalPluginBackup {
     }
 
     /** Restores one backup.  A conflict is reported without replacing the new runtime's files. */
-    fun restore(handle: Handle, targetRoot: File, strict: Boolean): Int {
+    fun restore(handle: Handle, targetRoot: File, strict: Boolean, resuming: Boolean = false): Int {
         val directory = handle.directory
         if (!isBackupDirectoryName(directory.name) || !RuntimeFiles.isDirectoryNoFollow(directory)) return 0
         // 新根目录尚未就位时保留备份，交给下一次恢复流程；不要在别处创建回填目录。
         if (!RuntimeFiles.isDirectoryNoFollow(targetRoot)) return 0
         val entries = listBackupPackages(directory)
         if (entries.isEmpty()) {
-            removeQuietly(directory)
+            // New backups journal their plan before the first move. Keep legacy orphaned data
+            // if an older APK stopped before saving its journal.
+            if (directory.list().orEmpty().all { it.startsWith(".profile.json.") }) removeQuietly(directory)
             return 0
         }
         val moved = mutableListOf<PackageEntry>()
         val movedTargets = mutableSetOf<String>()
+        val restoredNames = mutableSetOf<String>()
         try {
             for (entry in entries) {
                 val source = File(directory, entry.relative)
                 val target = File(targetRoot, entry.relative)
                 ensureInside(directory, source)
                 ensureInside(targetRoot, target)
-                if (RuntimeFiles.existsNoFollow(target)) throw failure("终端插件与新运行时冲突：${entry.name}")
-                ensureDirectory(target.parentFile ?: throw failure("插件回填路径无效"), targetRoot)
+                val hasSource = RuntimeFiles.existsNoFollow(source)
+                if ((!resuming || hasSource) && RuntimeFiles.existsNoFollow(target)) {
+                    throw failure("终端插件与新运行时冲突：${entry.name}")
+                }
                 entry.targetRelative?.let { targetRelative ->
                     if (movedTargets.add(targetRelative)) {
                         val targetSource = File(directory, targetRelative)
                         val targetRestore = File(targetRoot, targetRelative)
                         ensureInside(directory, targetSource)
                         ensureInside(targetRoot, targetRestore)
-                        if (RuntimeFiles.existsNoFollow(targetRestore)) throw failure("终端插件依赖与新运行时冲突：${entry.name}")
-                        ensureDirectory(targetRestore.parentFile ?: throw failure("插件回填路径无效"), targetRoot)
-                        Os.rename(targetSource.absolutePath, targetRestore.absolutePath)
+                        if (!resuming || RuntimeFiles.existsNoFollow(targetSource)) {
+                            if (RuntimeFiles.existsNoFollow(targetRestore)) throw failure("终端插件依赖与新运行时冲突：${entry.name}")
+                            ensureDirectory(targetRestore.parentFile ?: throw failure("插件回填路径无效"), targetRoot)
+                            Os.rename(targetSource.absolutePath, targetRestore.absolutePath)
+                            moved += entry
+                        }
                     }
-                    moved += entry
                 }
-                Os.rename(source.absolutePath, target.absolutePath)
-                if (entry.targetRelative == null) moved += entry
+                if (!resuming || hasSource) {
+                    ensureDirectory(target.parentFile ?: throw failure("插件回填路径无效"), targetRoot)
+                    Os.rename(source.absolutePath, target.absolutePath)
+                    if (moved.lastOrNull() != entry) moved += entry
+                }
+                if (RuntimeFiles.existsNoFollow(target)) restoredNames.add(entry.name)
             }
-            mergeProfile(directory, targetRoot, moved.map { it.name }.distinct())
+            mergeProfile(directory, targetRoot, restoredNames.toList())
             removeQuietly(directory)
             return moved.size
         } catch (error: Throwable) {
@@ -286,7 +300,7 @@ internal object RuntimeTerminalPluginBackup {
         for (index in 0 until bundles.length()) merged.put(bundles.opt(index))
         for (index in 0 until savedBundles.length()) {
             val name = savedBundles.optString(index)
-            if (PACKAGE_NAME.matches(name) && !isOfficial(name) && present.add(name)) merged.put(name)
+            if (name in names && isAllowedUserPackageName(name) && present.add(name)) merged.put(name)
         }
         val dsh = value.optJSONObject("dsh") ?: JSONObject().also { value.put("dsh", it) }
         val profileObject = dsh.optJSONObject("profile") ?: JSONObject().also { dsh.put("profile", it) }

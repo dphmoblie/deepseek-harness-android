@@ -211,6 +211,37 @@ class RuntimeSessionSnapshotsTest {
     }
 
     @Test
+    fun createMeasuresFilesThatGrowAfterListingAndPreservesOldSnapshotOnFailure() {
+        val harness = harness(maxCount = 1, maxBytes = 8)
+        val relative = "sessions/chat.jsonl"
+        harness.write(relative, "old")
+        val old = harness.snapshots.create().snapshots.single().id
+        var append = "-grows-too-large"
+        val cipher = object : SnapshotCipher by PlaintextSnapshotCipher {
+            override fun encrypt(source: File, destination: File) {
+                source.appendText(append)
+                PlaintextSnapshotCipher.encrypt(source, destination)
+            }
+        }
+        val snapshots = RuntimeSessionSnapshots(
+            harness.sessionRoot, harness.snapshotsRoot, maxCount = 1, maxBytes = 8,
+            cipher = cipher, publish = { temporary, target, _ -> jvmPublishSnapshot(temporary, target) },
+        )
+
+        harness.write(relative, "new")
+        assertEquals(RuntimeSessionSnapshotCodes.TOO_LARGE, harness.codeOf { snapshots.create() })
+        assertEquals(old, snapshots.state().snapshots.single().id)
+
+        append = "-log"
+        harness.write(relative, "new")
+        val created = snapshots.create().snapshots.single()
+        assertEquals(7L, created.totalBytes)
+        File(harness.sessionRoot, relative).delete()
+        assertEquals(1, snapshots.restore(created.id).restoredFileCount)
+        assertEquals("new-log", harness.read(relative))
+    }
+
+    @Test
     fun restoreMergesWithoutOverwritingExistingFiles() {
         val harness = harness()
         harness.write("sessions/a.jsonl", "旧-a")

@@ -24,7 +24,7 @@ import { RuntimeSelfCheckPanel } from './screens/RuntimeSelfCheckPanel'
 import { PermissionGuideDialog, RepairDialog, ResetDialog, UpdateDialog } from './screens/Dialogs'
 import { keepAliveGuideResolved, overlayFailureGuide, overlayGuideResolved, type PermissionGuide } from './ui/permissionGuide'
 import { RuntimeVersionsScreen } from './screens/RuntimeVersionsScreen'
-import { lazy, Suspense, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { triggerHaptic } from './platform/haptics'
 import { errorMessage, runtimeErrorMessage, type NoticeTone } from './ui/messages'
 import { formatRecordedAt } from './ui/formatTime'
@@ -1236,7 +1236,7 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, onIn
           {!installed && !transitioning && (
             <button className="button button-primary" type="button" onClick={onInstall} disabled={busy !== null || versionBusy || !runtime.runnerAvailable}>
               {busy === 'install' ? <Loader2 className="spin" size={18} /> : <Download size={18} />}
-              {runtime.phase === 'error' ? t("重试安装") : t("安装并进入对话")}
+              {runtime.phase === 'error' ? t("重试安装") : t("安装运行环境")}
             </button>
           )}
           {updateAvailable && (
@@ -2031,6 +2031,11 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, diagnostic, d
   const connectivityRequestGeneration = useRef<Record<string, number>>({})
   const catalogRequestGeneration = useRef<Record<string, number>>({})
   const credentialDraftsRef = useRef<Record<string, string>>({})
+  const modelPageActive = useRef(false)
+  useLayoutEffect(() => {
+    modelPageActive.current = true
+    return () => { modelPageActive.current = false }
+  }, [])
   /** 默认模型输入框里的原始文本（可能还没成为合法 id，因此不一定已写进草稿）。 */
   const [modelInputs, setModelInputs] = useState<Record<string, string>>({})
   /** 密钥「立即保存」的反馈：只影响模型与密钥页那颗按钮旁边的状态。 */
@@ -2600,13 +2605,13 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, diagnostic, d
         providerId,
         apiKey,
       })
-      if (requestGeneration !== connectivityRequestGeneration.current[providerId]
+      if (!modelPageActive.current || requestGeneration !== connectivityRequestGeneration.current[providerId]
         || credentialDraftsRef.current[providerId] !== apiKey) return
       setConnectivityResults(current => ({ ...current, [providerId]: result }))
       if (result.ok) triggerHaptic('success')
       else triggerHaptic('warning')
     } catch (error) {
-      if (requestGeneration !== connectivityRequestGeneration.current[providerId]
+      if (!modelPageActive.current || requestGeneration !== connectivityRequestGeneration.current[providerId]
         || credentialDraftsRef.current[providerId] !== apiKey) return
       setConnectivityResults(current => ({
         ...current,
@@ -2614,7 +2619,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, diagnostic, d
       }))
       triggerHaptic('error')
     } finally {
-      if (requestGeneration === connectivityRequestGeneration.current[providerId]) setTestingProvider(null)
+      if (modelPageActive.current && requestGeneration === connectivityRequestGeneration.current[providerId]) setTestingProvider(null)
     }
   }
 
@@ -2706,7 +2711,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, diagnostic, d
         providerId,
         apiKey,
       })
-      if (requestGeneration !== catalogRequestGeneration.current[providerId]
+      if (!modelPageActive.current || requestGeneration !== catalogRequestGeneration.current[providerId]
         || credentialDraftsRef.current[providerId] !== apiKey) return
       setCatalogResults(current => ({ ...current, [providerId]: result }))
       // 新一轮结果默认只展开第一条：上一轮点开的「显示全部」不该沿用到新列表上。
@@ -2720,7 +2725,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, diagnostic, d
         triggerHaptic('warning')
       }
     } catch (error) {
-      if (requestGeneration !== catalogRequestGeneration.current[providerId]
+      if (!modelPageActive.current || requestGeneration !== catalogRequestGeneration.current[providerId]
         || credentialDraftsRef.current[providerId] !== apiKey) return
       setCatalogResults(current => ({
         ...current,
@@ -2728,7 +2733,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, diagnostic, d
       }))
       triggerHaptic('error')
     } finally {
-      if (requestGeneration === catalogRequestGeneration.current[providerId]) setLoadingCatalog(null)
+      if (modelPageActive.current && requestGeneration === catalogRequestGeneration.current[providerId]) setLoadingCatalog(null)
     }
   }
 
@@ -2872,7 +2877,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, diagnostic, d
             <button
               className="button button-primary compact-button"
               type="button"
-              disabled={!credentialDirty || busy !== null}
+              disabled={!credentialDirty || busy !== null || harnessVersionBusy}
               onClick={saveCredentials}
             >
               {busy === 'save-settings' ? <Loader2 className="spin" size={16} /> : <Save size={16} />}
@@ -4089,6 +4094,7 @@ export function App() {
   /** 系统浏览器清单与选择；只在该页面需要，读不到时隐藏选择器。 */
   const [externalBrowsers, setExternalBrowsers] = useState<ExternalBrowserState | null>(null)
   const settingsReadRevision = useRef(0)
+  const settingsPageReadPending = useRef(false)
   /**
    * 后台轮询的两件状态必须放在 ref 里，**不能放在 effect 闭包里**：
    * 这个 effect 的依赖里有若干 `useCallback`，桥调用引起的状态更新会让它们换标识、
@@ -4385,6 +4391,23 @@ export function App() {
     refreshDraftPresence(next)
   }, [refreshDraftPresence, resyncSettingsDraft])
 
+  const readSettings = useCallback(() => {
+    const revision = ++settingsReadRevision.current
+    void withBridgeTimeout(runtimeBridge.getSettings(), BOOT_STATE_TIMEOUT_MS)
+      .then(next => {
+        if (revision !== settingsReadRevision.current) return
+        const pageRead = settingsPageReadPending.current
+        settingsPageReadPending.current = false
+        applyRefreshedSettings(next, { rebuildDraft: pageRead })
+        if (pageRead) setSettingsReadStatus('idle')
+      })
+      .catch(() => {
+        if (revision !== settingsReadRevision.current || !settingsPageReadPending.current) return
+        settingsPageReadPending.current = false
+        setSettingsReadStatus('failed')
+      })
+  }, [applyRefreshedSettings])
+
   const readOverlayBall = useCallback(async (isCurrent?: () => boolean) => {
     const revision = ++overlayBallReadRevision.current
     try {
@@ -4653,10 +4676,10 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    if (!settingsSavePending || busy !== null || busyRef.current !== null) return
+    if (!settingsSavePending || busy !== null || busyRef.current !== null || versionOperationBusy) return
     setSettingsSavePending(false)
     if (settingsDraftDirty.current) void flushSettingsDraftRef.current?.({ background: true })
-  }, [busy, settingsSavePending])
+  }, [busy, settingsSavePending, versionOperationBusy])
 
   /**
    * 设置草稿的作用范围是**本次应用会话**，不再限定在设置区。
@@ -4918,16 +4941,7 @@ export function App() {
      * 让原生侧识别到的「已配置」状态及时进入管理界面；用户正在编辑的草稿仍优先保留。
      */
     const refreshSettings = (): void => {
-      if (document.visibilityState === 'hidden') return
-      const revision = ++settingsReadRevision.current
-      void runtimeBridge.getSettings()
-        .then(next => {
-          if (cancelled || revision !== settingsReadRevision.current) return
-          applyRefreshedSettings(next)
-        })
-        .catch(() => {
-          // 前台恢复属于后台同步；读取失败时保留最近一次设置快照，不弹重复错误。
-        })
+      if (document.visibilityState !== 'hidden') readSettings()
     }
 
     const refreshShizuku = (reportError = true): Promise<void> => {
@@ -5101,7 +5115,7 @@ export function App() {
       window.removeEventListener('focus', handleFocus)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [applyRefreshedSettings, notify, readMailbox, readOverlayBall, setActiveView])
+  }, [notify, readMailbox, readOverlayBall, readSettings, setActiveView])
 
   /**
    * 执行一个用户动作：互斥、提示、以及**卡死自救**。
@@ -5204,21 +5218,20 @@ export function App() {
       setPendingInstall(null)
       setActiveView('conversation')
       const outcome = result.autoSnapshot
-      if (outcome === undefined) return
-      if (outcome.status === 'created') {
-        if (outcome.evictedIds !== undefined && outcome.evictedIds.length > 0) {
-          notify(t("安装前已自动备份数据（{0}）；为满足保留限制，已删除 {1} 份最旧的备份。", outcome.snapshotId ?? '', String(outcome.evictedIds.length)), 'success')
-          return
-        }
-        notify(t("安装前已自动备份数据（{0}）", outcome.snapshotId ?? ''), 'success')
-        return
+      if (outcome === undefined) {
+        notify(successMessage, 'success')
+      } else if (outcome.status === 'created') {
+        const evicted = outcome.evictedIds?.length ?? 0
+        const backupMessage = evicted > 0
+          ? t("安装前已自动备份数据（{0}）；为满足保留限制，已删除 {1} 份最旧的备份。", outcome.snapshotId ?? '', String(evicted))
+          : t("安装前已自动备份数据（{0}）", outcome.snapshotId ?? '')
+        notify(`${successMessage} · ${backupMessage}`, 'success')
+      } else if (outcome.status === 'skipped') {
+        notify(`${successMessage} · ${outcome.message ?? t("没有需要备份的数据，这次没有生成备份。")}`, 'info')
+      } else {
+        notify(`${successMessage} · ${t("自动数据备份失败：{0}", outcome.message ?? t("原因未提供"))}`, 'error')
       }
-      if (outcome.status === 'skipped') {
-        notify(outcome.message ?? t("没有需要备份的数据，这次没有生成备份。"), 'info')
-        return
-      }
-      notify(t("自动数据备份失败：{0}", outcome.message ?? t("原因未提供")), 'error')
-    }, successMessage, undefined, INSTALL_WATCHDOG_MS)
+    }, undefined, undefined, INSTALL_WATCHDOG_MS)
   }, [notify, run, setActiveView])
 
   /**
@@ -5280,9 +5293,15 @@ export function App() {
       if (!isCurrent()) return
       setRuntime(next)
       const outcome = result.autoSnapshot
-      if (outcome?.status === 'failed') notify(t("修复前自动备份失败：{0}", outcome.message ?? t("原因未提供")), 'error')
-      else if (outcome?.status === 'created') notify(t("修复前已自动备份数据"), 'success')
-    }, t("运行环境修复完成"), undefined, INSTALL_WATCHDOG_MS)
+      const success = t("运行环境修复完成")
+      if (outcome?.status === 'failed') {
+        notify(`${success} · ${t("修复前自动备份失败：{0}", outcome.message ?? t("原因未提供"))}`, 'error')
+      } else if (outcome?.status === 'created') {
+        notify(`${success} · ${t("修复前已自动备份数据")}`, 'success')
+      } else {
+        notify(success, 'success')
+      }
+    }, undefined, undefined, INSTALL_WATCHDOG_MS)
   }, [versionOperationBusy, notify, run])
 
   const confirmPendingInstall = useCallback(() => {
@@ -5307,8 +5326,6 @@ export function App() {
   const appUpdateReminder = useAppUpdateReminder(language !== null && !booting && !appDisclaimerOpen && !onboardingOpen && !firstRunPermissionsOpen, loadAppUpdate)
   const { changeChannel } = appUpdateReminder
   const setAppUpdateChannel = useCallback((channel: AppUpdateChannel) => changeChannel(() => runtimeBridge.setAppUpdateChannel(channel)), [changeChannel])
-  const downloadAppUpdate = useCallback(() => runtimeBridge.downloadAppUpdate(), [])
-  const installAppUpdate = useCallback(() => runtimeBridge.installAppUpdate(), [])
   const openAppUpdateInstallSettings = useCallback(() => runtimeBridge.openAppUpdateInstallSettings(), [])
 
   /**
@@ -5450,24 +5467,15 @@ export function App() {
 
   const openSettings = useCallback((page: SettingsPage) => {
     // 最新设置读完之前不展示可编辑的旧草稿，避免迟到响应清空刚输入的内容。
-    const revision = ++settingsReadRevision.current
+    settingsPageReadPending.current = true
     setSettingsReadStatus('loading')
-    void runtimeBridge.getSettings()
-      .then(next => {
-        if (revision !== settingsReadRevision.current) return
-        // 进入二级页是「用户要看落盘值」：草稿干净时按落盘值重建（本次会话输入的凭据保留，显示为掩码）。
-        applyRefreshedSettings(next, { rebuildDraft: true })
-        setSettingsReadStatus('idle')
-      })
-      .catch(() => {
-        if (revision === settingsReadRevision.current) setSettingsReadStatus('failed')
-      })
+    readSettings()
     void readOverlayBall()
       .catch(() => {
         // 悬浮球查询失败不阻塞其他设置。
       })
     setActiveView(SETTINGS_PAGE_META[page].view)
-  }, [applyRefreshedSettings, readOverlayBall, setActiveView])
+  }, [readOverlayBall, readSettings, setActiveView])
 
   /** 更新诊断日志采集开关与保留天数；原生侧会再次夹取保留范围。 */
   const saveDiagnosticSettings = useCallback((enabled: boolean, retentionDays: number, includeHarnessLog: boolean) => {
@@ -5679,7 +5687,7 @@ export function App() {
     }
     let savedSuccessfully = false
     await run(background ? AUTOSAVE_BUSY_ID : 'save-settings', async isCurrent => {
-      const saved = await runtimeBridge.saveSettings(payload)
+      const { restartErrorCode, ...saved } = await runtimeBridge.saveSettings(payload)
       if (!isCurrent()) return
       savedSuccessfully = true
       setSettings(saved)
@@ -5715,13 +5723,19 @@ export function App() {
         resyncSettingsDraft(saved)
       }
       triggerHaptic('success')
+      if (restartErrorCode !== undefined) {
+        notify(t("设置已保存，但 Harness 重启失败（{0}）", restartErrorCode), 'error')
+      }
       // 落盘成功后，状态查询失败不能被当成保存失败；三项查询互不阻塞。
       const [runtimeResult, keepAliveResult, overlayResult] = await Promise.allSettled([
-        runtimeBridge.getState(), runtimeBridge.getKeepAliveState(), readOverlayBall(isCurrent),
+        withBridgeTimeout(runtimeBridge.getState(), BOOT_STATE_TIMEOUT_MS),
+        withBridgeTimeout(runtimeBridge.getKeepAliveState(), BOOT_STATE_TIMEOUT_MS),
+        withBridgeTimeout(readOverlayBall(isCurrent), BOOT_STATE_TIMEOUT_MS),
       ])
       if (!isCurrent()) return
       if (runtimeResult.status === 'fulfilled') setRuntime(runtimeResult.value)
       if (keepAliveResult.status === 'fulfilled') setKeepAlive(keepAliveResult.value)
+      if (restartErrorCode !== undefined) return
       if ([runtimeResult, keepAliveResult, overlayResult].some(result => result.status === 'rejected')) {
         notify(t("设置已保存，但部分状态暂时无法确认，请稍后重试"), 'info')
       } else {
@@ -5803,14 +5817,14 @@ export function App() {
    * 不产生任何写盘。
    */
   const saveSettingsDraft = useCallback((options?: { background?: boolean }): Promise<boolean> => {
-    if (options?.background === true && busyRef.current !== null) {
-      setSettingsSavePending(true)
+    if (busyRef.current !== null || versionOperationBusy) {
+      if (options?.background === true) setSettingsSavePending(true)
       return Promise.resolve(false)
     }
     const draft = settingsDraftRef.current
     if (draft === null) return Promise.resolve(false)
     return saveSettings(settingsUpdateFromDraft(draft), options)
-  }, [saveSettings])
+  }, [saveSettings, versionOperationBusy])
   flushSettingsDraftRef.current = saveSettingsDraft
   /**
    * 申请前台服务通知权限。
@@ -6284,8 +6298,8 @@ export function App() {
           loadUpdate={loadAppUpdate}
           loadLocalUpdate={loadAppUpdateLocal}
           setUpdateChannel={setAppUpdateChannel}
-          downloadUpdate={downloadAppUpdate}
-          installUpdate={installAppUpdate}
+          downloadUpdate={runtimeBridge.downloadAppUpdate}
+          installUpdate={runtimeBridge.installAppUpdate}
           subscribeUpdateProgress={runtimeBridge.addAppUpdateProgressListener}
           openInstallSettings={openAppUpdateInstallSettings}
           reminderEnabled={appUpdateReminder.enabled}

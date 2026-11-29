@@ -213,6 +213,7 @@ internal fun MailboxExportOutcome.toJs(): JSObject = JSObject()
     .put("tarBytes", tarBytes)
     .put("tarSha256", tarSha256)
     .put("manifestName", manifestName)
+    .put("exportDirectoryName", exportDirectoryName)
     .put("skippedLinks", skippedLinks)
     .put("skippedSpecial", skippedSpecial)
     .also { json -> subdirectory?.let { json.put("subdirectory", it) } }

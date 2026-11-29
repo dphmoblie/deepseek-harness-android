@@ -208,37 +208,12 @@ internal object MailboxTree {
         }
     }
 
-    /**
-     * 用 [source] 整体替换 [destination]（导入提交的唯一入口）。
-     *
-     * 三步：旧内容改名到 [stagingParent] 下的临时名 → 新内容改名就位 → 删除旧内容。
-     * 这样做的两个性质都是验收要求的：
-     *  - **幂等/可重入**：落点被整体替换，重复导入不会累积出第二份条目；
-     *  - **失败不留半截产物**：改名失败时把旧内容放回原位，落点要么是旧的完整内容，
-     *    要么是新的完整内容，不会出现合并后的中间态。
-     */
-    fun replaceDirectory(source: Path, destination: Path, stagingParent: Path) {
-        val backup = stagingParent.resolve("mailbox-previous-${java.util.UUID.randomUUID()}")
-        val replaced = Files.exists(destination, LinkOption.NOFOLLOW_LINKS)
-        if (replaced) {
-            if (!isRealDirectory(destination)) {
-                throw RuntimeFailure(MailboxCodes.WORKSPACE_UNAVAILABLE, "导入落点被非目录条目占用")
-            }
-            move(destination, backup)
+    /** 交换后旧目录落在原暂存路径，由调用方清理。 */
+    fun replaceDirectory(source: Path, destination: Path, exchange: (Path, Path) -> Unit) {
+        if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS) && !isRealDirectory(destination)) {
+            throw RuntimeFailure(MailboxCodes.WORKSPACE_UNAVAILABLE, "导入落点被非目录条目占用")
         }
-        try {
-            move(source, destination)
-        } catch (error: Throwable) {
-            if (replaced) {
-                try {
-                    move(backup, destination)
-                } catch (_: Throwable) {
-                    // 回滚也失败：旧内容仍在 stagingParent 里，不会被删除；如实抛出原始失败。
-                }
-            }
-            throw error
-        }
-        if (replaced) deleteTreeQuietly(backup)
+        exchange(source, destination)
     }
 
     fun deleteQuietly(path: Path) {

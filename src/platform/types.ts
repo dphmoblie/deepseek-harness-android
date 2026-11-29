@@ -565,6 +565,8 @@ export interface AppUpdateRelease {
   notes: string
 }
 
+export type AppUpdateCandidate = Pick<AppUpdateRelease, 'version' | 'sha256'>
+
 /**
  * 应用自身（APK）的更新频道。
  *
@@ -668,6 +670,10 @@ export interface RuntimeSettings extends RuntimeSource {
    * 图片、媒体与 fetch 能连哪里。缺省/旧存储按 `app` 处理，升级后行为不变。
    */
   pageNetworkAccess?: PageNetworkAccess
+}
+
+export interface RuntimeSettingsSaveResult extends RuntimeSettings {
+  restartErrorCode?: string
 }
 
 export interface RuntimeSettingsUpdate extends RuntimeSettings {
@@ -1660,8 +1666,10 @@ export interface MailboxExportResult {
   manifestName: string
   /** 导出起点相对工作区的路径；整个工作区时为 undefined。 */
   subdirectory?: string
-  /** 产物所在的 outbox 相对目录；省略表示 outbox 根目录。 */
+  /** 用户选择的相对父目录；省略表示所选根目录。 */
   destinationDirectory?: string
+  /** 新桥返回的导出子目录名。旧桥直接把产物写到父目录。 */
+  exportDirectoryName?: string
   /** 因目标越出导出起点而被跳过的符号链接数。 */
   skippedLinks: number
   /** 因类型无法表达（FIFO / 设备节点）而被跳过的条目数。 */
@@ -1865,7 +1873,7 @@ export interface RuntimeBridge {
   harnessThemeState: () => Promise<HarnessBackgroundState>
   getState: () => Promise<RuntimeState>
   getSettings: () => Promise<RuntimeSettings>
-  saveSettings: (settings: RuntimeSettingsUpdate) => Promise<RuntimeSettings>
+  saveSettings: (settings: RuntimeSettingsUpdate) => Promise<RuntimeSettingsSaveResult>
   /**
    * 安装（或更新到）[source] 指定的运行时镜像；省略 `source` 表示用内置/已下载的镜像。
    *
@@ -2408,19 +2416,19 @@ export interface RuntimeBridge {
    */
   setAppUpdateChannel: (channel: AppUpdateChannel) => Promise<AppUpdateState>
   /**
-   * 下载应用更新包（目标是原生侧当前认定的那个可用更新）。
+   * 下载界面显示的更新包，原生核对版本与摘要后决定下载地址。
    *
    * **不接受 URL**：下载地址由原生侧自己决定，前端不能指定任意地址——
    * 否则等于给 WebView 开了一个「下载并安装任意 APK」的口子。
    */
-  downloadAppUpdate: () => Promise<void>
+  downloadAppUpdate: (candidate: AppUpdateCandidate) => Promise<void>
   /**
    * 安装当前频道的更新包，版本、长度与摘要必须匹配当前发布信息，再交给系统安装器。
    *
    * 未授予「安装未知应用」权限时原生侧会拒绝（错误码 `APP_UPDATE_INSTALL_PERMISSION`）：
    * 界面如实显示中文错误并引导授权即可，不要重试或绕过。
    */
-  installAppUpdate: () => Promise<void>
+  installAppUpdate: (candidate: AppUpdateCandidate) => Promise<void>
   /**
    * 跳转系统「安装未知应用」授权页。
    *

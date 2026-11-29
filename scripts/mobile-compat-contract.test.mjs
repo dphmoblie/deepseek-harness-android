@@ -873,6 +873,7 @@ test('background keep-alive delegates the shared runtime and never claims to def
   assert.match(nativePlugin, /override fun handleOnDestroy\(\)[\s\S]*?RuntimeHost\.detachPluginSink\(eventSink\)/)
   assert.doesNotMatch(nativePlugin, /controller\.shutdown\(\)/)
   assert.match(nativePlugin, /controller = RuntimeHost\.acquire\(context, eventSink\)/)
+  assert.match(nativePlugin, /error\.code == "RUNTIME_CLOSING"[\s\S]{0,220}?RuntimeHost\.afterTeardown \{[\s\S]{0,120}?attachRuntime\(\)/)
   // 显式停止与重置都必须撤销前台服务。
   assert.match(nativePlugin, /fun stopRuntime[\s\S]*?stopKeepAliveService\(\)/)
   assert.match(nativePlugin, /fun reset\(call: PluginCall\)[\s\S]*?stopKeepAliveService\(\)/)

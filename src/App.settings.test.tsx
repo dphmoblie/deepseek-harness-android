@@ -349,6 +349,18 @@ describe('悬浮球设置', () => {
     expect(screen.getByRole('slider', { name: /字号/ })).toHaveValue('20')
   })
 
+  it('保存成功后重启失败仍保留已保存设置并显示失败码', async () => {
+    bridge.saveSettings.mockResolvedValueOnce({ ...settings, terminalFontSize: 20, restartErrorCode: 'HARNESS_START_FAILED' })
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('外观与显示', '显示与配色')
+    bridge.getKeepAliveState.mockImplementationOnce(() => new Promise(() => {}))
+    fireEvent.change(screen.getByRole('slider', { name: /字号/ }), { target: { value: '20' } })
+    await pressSave()
+    expect(await screen.findByText('设置已保存，但 Harness 重启失败（HARNESS_START_FAILED）')).toBeVisible()
+    expect(screen.getByRole('slider', { name: /字号/ })).toHaveValue('20')
+  })
+
   it('主题页的字号落到整个壳子的根字号上', async () => {
     document.documentElement.style.removeProperty('--app-font-scale')
     render(<App />)
@@ -1168,6 +1180,44 @@ describe('第三方供应商的输入体验', () => {
  */
 describe('内置供应商获取上游模型', () => {
   beforeEach(beforeEachAppTest)
+
+  it('设置页读取未结束时，前台刷新可以接替并结束加载', async () => {
+    render(<App />)
+    await arriveAtSettingsHome()
+    let resolvePageRead!: (value: RuntimeSettings) => void
+    bridge.getSettings.mockImplementationOnce(() => new Promise(resolve => { resolvePageRead = resolve }))
+    bridge.getSettings.mockResolvedValueOnce({ ...settings, defaultModels: { deepseek: 'refreshed-model' } })
+    fireEvent.click(screen.getByRole('button', { name: /模型与密钥/ }))
+    expect(screen.getByText('正在读取设置')).toBeVisible()
+
+    fireEvent.focus(window)
+    const model = await screen.findByLabelText('默认模型')
+    expect(model).toHaveValue('refreshed-model')
+
+    await act(async () => { resolvePageRead(settings); await Promise.resolve() })
+    expect(model).toHaveValue('refreshed-model')
+  })
+
+  it('离开并重新进入模型页后，旧目录响应不能覆盖当前草稿', async () => {
+    let resolveCatalog!: (result: ModelCatalogResult) => void
+    bridge.listModelCatalog.mockImplementationOnce(() => new Promise(resolve => { resolveCatalog = resolve }))
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('模型与密钥')
+    fireEvent.click(screen.getByRole('button', { name: '获取模型' }))
+
+    fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
+    await screen.findByRole('heading', { name: '设置' })
+    await openSettingsPage('模型与密钥')
+    fireEvent.change(screen.getByLabelText('默认模型'), { target: { value: 'model-picked-by-user' } })
+
+    await act(async () => {
+      resolveCatalog({ ok: true, status: 200, latencyMs: 10, message: '已获取 1 个模型 (10ms)', models: [{ id: 'stale-model', name: 'Stale Model' }] })
+      await Promise.resolve()
+    })
+    await pressSave()
+    expect(bridge.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ defaultModels: { deepseek: 'model-picked-by-user' } }))
+  })
 
   it('获取模型响应迟到时不会覆盖期间修改的密钥或默认模型', async () => {
     let resolveCatalog!: (result: ModelCatalogResult) => void
