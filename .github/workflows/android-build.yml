@@ -1289,11 +1289,10 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: |
-            set -eu
-            cd android
-            ./gradlew :app:connectedDebugAndroidTest -PdshWebViewSmoke=true \
-              -Pandroid.testInstrumentationRunnerArguments.class=io.deepseekharness.mobile.LegacyWebViewCompatTest
+          working-directory: android
+          script: >-
+            ./gradlew :app:connectedDebugAndroidTest -PdshWebViewSmoke=true
+            -Pandroid.testInstrumentationRunnerArguments.class=io.deepseekharness.mobile.LegacyWebViewCompatTest
 
       - name: Upload instrumented test reports
         if: failure()

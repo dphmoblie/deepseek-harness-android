@@ -53,7 +53,7 @@ test('Android rootfs workflow packages the adapted official frontend at the root
   assert.match(smoke, /mv dist-legacy harness-web\/dist/)
   assert.match(smoke, /pnpm --dir scripts\/runtime-profile install --frozen-lockfile --ignore-scripts/)
   assert.match(smoke, /node scripts\/bootstrap-wrapper\.mjs/)
-  assert.match(smoke, /cd android\s*\.\/gradlew :app:connectedDebugAndroidTest -PdshWebViewSmoke=true/)
+  assert.match(smoke, /working-directory: android\s*script: >-\s*\.\/gradlew :app:connectedDebugAndroidTest -PdshWebViewSmoke=true/)
 
   const rebuilder = await readFile(resolve(appRoot, 'scripts/rebuild-rootfs-frontend.py'), 'utf8')
   assert.match(rebuilder, /is_frontend_dist_path\(member\.name\)/)
