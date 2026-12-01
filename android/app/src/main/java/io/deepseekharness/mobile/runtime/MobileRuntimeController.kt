@@ -720,7 +720,7 @@ class MobileRuntimeController(
         pageNetworkAccessUpdate: PageNetworkAccess? = settings.pageNetworkAccess,
         onSaved: (RuntimeSettings, Boolean) -> Unit,
         onRestarted: (Exception?) -> Unit,
-    ) = lifecycleLock.withLock {
+    ) = operations.withStartLock(lifecycleLock) {
         ensureOpen()
         val modelConfigurationChanged = providerApiKeyUpdates.isNotEmpty() || clearedProviderApiKeys.isNotEmpty() ||
             customProviderApiKeyUpdates.isNotEmpty() || clearedCustomProviderApiKeys.isNotEmpty() ||
@@ -741,7 +741,7 @@ class MobileRuntimeController(
         )
         if (!restartHarness) {
             onSaved(saved, false)
-            return@withLock
+            return@withStartLock
         }
         operations.begin()
         val restartFailure = try {

@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { beforeEachAppTest, bridge, keepAlive, settings } from './__tests__/appTestHarness'
+import { arriveAtSettingsHome, beforeEachAppTest, bridge, keepAlive, openSettingsPage, settings } from './__tests__/appTestHarness'
 
 vi.mock('./platform/native', () => ({ runtimeBridge: bridge }))
 vi.mock('./components/TerminalPanel', () => ({
@@ -134,6 +134,39 @@ describe('后台状态轮询（5.6-C）', () => {
       vi.useRealTimers()
       setVisibility('visible')
     }
+  })
+
+  it('迟到的旧 keep-alive 回包不能覆盖较新的服务状态', async () => {
+    let resolveFirst!: (value: typeof keepAlive) => void
+    let resolveSecond!: (value: typeof keepAlive) => void
+    let calls = 0
+    bridge.getKeepAliveState.mockImplementation(() => {
+      calls += 1
+      if (calls === 1) return new Promise(resolve => { resolveFirst = resolve })
+      if (calls === 2) return new Promise(resolve => { resolveSecond = resolve })
+      return Promise.resolve({ ...keepAlive })
+    })
+    render(<App />)
+    await waitFor(() => expect(bridge.getKeepAliveState).toHaveBeenCalledTimes(1))
+
+    fireEvent.focus(window)
+    await waitFor(() => expect(bridge.getKeepAliveState).toHaveBeenCalledTimes(2))
+    await act(async () => {
+      resolveSecond({ ...keepAlive, foregroundServiceActive: true, keepRuntimeInBackground: true })
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(bridge.getKeepAliveState).toHaveBeenCalledTimes(2))
+
+    await act(async () => {
+      resolveFirst({ ...keepAlive, foregroundServiceActive: false, keepRuntimeInBackground: true })
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(bridge.getKeepAliveState).toHaveBeenCalledTimes(2))
+
+    fireEvent.click(await screen.findByRole('button', { name: '设置' }))
+    await arriveAtSettingsHome()
+    await openSettingsPage('运行与网络', '后台保活与悬浮球')
+    expect(screen.getByText('前台服务运行中')).toBeVisible()
   })
 
   /**

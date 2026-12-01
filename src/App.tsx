@@ -4178,6 +4178,8 @@ export function App() {
   const [shizuku, setShizuku] = useState<ShizukuState>(EMPTY_SHIZUKU)
   const [accessibility, setAccessibility] = useState<AccessibilityAutomationState>(EMPTY_ACCESSIBILITY)
   const [keepAlive, setKeepAlive] = useState<KeepAliveState>(EMPTY_KEEP_ALIVE)
+  /** 只接受最新一轮后台状态读取，旧桥回包不能覆盖前台刚读到的状态。 */
+  const keepAliveReadRevision = useRef(0)
   // 查询失败与「没有权限」分开记录，保留最近一次快照供开关关闭操作使用。
   const [overlayBall, setOverlayBall] = useState<OverlayBallState | null>(null)
   const [overlayBallUpdating, setOverlayBallUpdating] = useState(false)
@@ -4727,10 +4729,10 @@ export function App() {
   }, [])
 
   useEffect(() => {
-    if (!settingsSavePending || busy !== null || busyRef.current !== null || versionOperationBusy || settingsRestarting) return
+    if (!settingsSavePending || archiveTransfer !== null || busy !== null || busyRef.current !== null || versionOperationBusy || settingsRestarting) return
     setSettingsSavePending(false)
     if (settingsDraftDirty.current) void flushSettingsDraftRef.current?.({ background: true })
-  }, [busy, settingsSavePending, settingsRestarting, versionOperationBusy])
+  }, [archiveTransfer, busy, settingsSavePending, settingsRestarting, versionOperationBusy])
 
   useEffect(() => () => {
     if (settingsRestartTimer.current !== null) window.clearTimeout(settingsRestartTimer.current)
@@ -4830,8 +4832,9 @@ export function App() {
       noteLivePhase(state.phase)
       setRuntime(state)
       if (errorCode !== undefined) notify(t("设置已保存，但 Harness 重启失败（{0}）", errorCode), 'error')
+      const restartKeepAliveRevision = ++keepAliveReadRevision.current
       void runtimeBridge.getKeepAliveState()
-        .then(next => { if (!cancelled) setKeepAlive(next) })
+        .then(next => { if (!cancelled && restartKeepAliveRevision === keepAliveReadRevision.current) setKeepAlive(next) })
         .catch(() => {})
     }).then(handle => {
       if (cancelled) return handle.remove()
@@ -4897,9 +4900,10 @@ export function App() {
         // 无障碍是可选能力；读取失败时保持关闭且不阻塞 Harness。
       })
 
+    const initialKeepAliveRevision = ++keepAliveReadRevision.current
     void runtimeBridge.getKeepAliveState()
       .then(next => {
-        if (cancelled) return
+        if (cancelled || initialKeepAliveRevision !== keepAliveReadRevision.current) return
         setKeepAlive(next)
         // 用户已在系统设置里补齐权限/后台策略后返回时，关闭滞留的指引弹窗。
         setPermissionGuide(previous => (keepAliveGuideResolved(previous, next) ? null : previous))
@@ -5070,9 +5074,10 @@ export function App() {
     // 后台保持状态同时轮询：前台服务可能被系统结束，需要通过原生端才能得知。
     const refreshKeepAlive = (): Promise<void> => {
       if (document.visibilityState === 'hidden') return Promise.resolve()
+      const revision = ++keepAliveReadRevision.current
       return runtimeBridge.getKeepAliveState()
         .then(next => {
-          if (cancelled) return
+          if (cancelled || revision !== keepAliveReadRevision.current) return
           setKeepAlive(previous => (sameSnapshot(previous, next) ? previous : next))
           handleTurnCompletion(next.turnCompletionSequence)
           setPermissionGuide(previous => (keepAliveGuideResolved(previous, next) ? null : previous))
@@ -5476,8 +5481,9 @@ export function App() {
         setActiveView('settings')
         await withBridgeTimeout(runtimeBridge.openHarness(targetSessionId), ACTION_WATCHDOG_MS)
         // 先打开页面，再刷新可选状态，避免它抢占原生运行时锁。
+        const openedKeepAliveRevision = ++keepAliveReadRevision.current
         void runtimeBridge.getKeepAliveState()
-          .then(setKeepAlive)
+          .then(next => { if (openedKeepAliveRevision === keepAliveReadRevision.current) setKeepAlive(next) })
           .catch(() => { /* 保留上一次已知状态。 */ })
       }
 
@@ -5704,8 +5710,9 @@ export function App() {
       // 即使原生侧没有推送阶段变化，用户主动停止也要在「上次停止」里留下记录。
       setLastStop('user')
       // 显式停止已撤销前台服务，辅助状态后台回填，不占用操作按钮。
+      const stoppedKeepAliveRevision = ++keepAliveReadRevision.current
       void runtimeBridge.getKeepAliveState()
-        .then(latest => { if (isCurrent()) setKeepAlive(latest) })
+        .then(latest => { if (isCurrent() && stoppedKeepAliveRevision === keepAliveReadRevision.current) setKeepAlive(latest) })
         .catch(() => { /* 保留上一次已知状态。 */ })
       if (returnToSettings) setActiveView('settings')
     }, t("运行环境已停止"))
@@ -5728,8 +5735,9 @@ export function App() {
       setActiveView('conversation')
       // Reset success is authoritative; an optional keep-alive read must not keep
       // the confirmation dialog open when the service/Binder is slow or unavailable.
+      const resetKeepAliveRevision = ++keepAliveReadRevision.current
       void runtimeBridge.getKeepAliveState()
-        .then(latest => { if (isCurrent()) setKeepAlive(latest) })
+        .then(latest => { if (isCurrent() && resetKeepAliveRevision === keepAliveReadRevision.current) setKeepAlive(latest) })
         .catch(() => { /* keep the last known auxiliary state */ })
     }, t("运行环境已重置"))
   }, [run, setActiveView])
@@ -5930,7 +5938,10 @@ export function App() {
     }
     const draft = settingsDraftRef.current
     if (draft === null) return Promise.resolve(false)
-    return saveSettings(settingsUpdateFromDraft(draft), options)
+    return saveSettings(settingsUpdateFromDraft(draft), options).then(saved => {
+      if (!saved && options?.background === true) setSettingsSavePending(true)
+      return saved
+    })
   }, [saveSettings, versionOperationBusy])
   flushSettingsDraftRef.current = saveSettingsDraft
   /**

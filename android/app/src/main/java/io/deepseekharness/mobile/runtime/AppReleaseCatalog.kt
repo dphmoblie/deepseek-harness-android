@@ -231,9 +231,9 @@ internal class AppReleaseCatalog(
         val installedVersion = AppUpdateVersion.parse(installed.versionName) ?: return null
         val catalog = GitHubReleases.parseCatalog(catalogBytes())
         val best = bestUpdate(catalog.releases, installedVersion, channel)
-        // 已到列表上限时，正式版可能被较新的测试构建挤出窗口。
-        if (best == null && channel == AppUpdateChannel.STABLE && catalog.mayHaveMore) {
-            return bestUpdate(listOfNotNull(latestStableRelease()), installedVersion, channel)
+        // 已到列表上限时，正式版可能被较新的测试构建挤出窗口，且窗口内可能已有旧正式版。
+        if (channel == AppUpdateChannel.STABLE && catalog.mayHaveMore) {
+            return bestUpdate(catalog.releases + listOfNotNull(latestStableRelease()), installedVersion, channel)
         }
         return best
     }

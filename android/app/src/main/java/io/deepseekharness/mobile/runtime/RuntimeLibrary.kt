@@ -301,7 +301,7 @@ class RuntimeLibrary(private val store: RuntimeStore) {
             Files.write(pending, manifest.rawBytes)
             if (!validArchive(destination.toFile(), manifest)) {
                 if (moveArchive) {
-                    Files.move(archive.toPath(), destination, StandardCopyOption.ATOMIC_MOVE)
+                    Files.move(archive.toPath(), destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
                 } else {
                     val temporary = Files.createTempFile(directory.toPath(), "download-", ".part")
                     try {
@@ -312,7 +312,7 @@ class RuntimeLibrary(private val store: RuntimeStore) {
                             }
                         }
                         verify(temporary.toFile(), manifest)
-                        Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE)
+                        Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
                     } finally { Files.deleteIfExists(temporary) }
                 }
             }
