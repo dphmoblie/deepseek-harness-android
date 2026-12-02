@@ -82,3 +82,47 @@ it('日语词典读取失败后，重新选择日语会尝试加载恢复的资�
   expect(recovered).toHaveBeenCalledOnce()
   expect(t('设置')).toBe('設定')
 })
+
+it.each(['失败', '仍在等待'] as const)('重试%s时，超时的首次请求仍可补上日语词典', async retryState => {
+  const first = deferred<typeof japanese>()
+  const retry = deferred<typeof japanese>()
+  // Vitest 缓存同一模块，按每次导入读取导出值的顺序控制两个请求的返回时机。
+  const load = vi.fn<() => Promise<typeof japanese>>()
+    .mockReturnValueOnce(first.promise)
+    .mockImplementationOnce(() => retryState === '失败'
+      ? Promise.reject(new Error('日语重试失败'))
+      : retry.promise)
+  vi.doMock('./locales/ja', () => ({ get japanese() { return load() } }))
+  vi.doMock('./locales/en', () => ({ english }))
+  const { LANGUAGE_STORAGE_KEY, saveLanguage, t, useLanguage } = await import('./i18n')
+  window.localStorage.setItem(LANGUAGE_STORAGE_KEY, 'ja')
+  const view = renderHook(() => [useLanguage(), t('设置')])
+
+  await act(async () => {
+    await import('./locales/en')
+    await vi.advanceTimersByTimeAsync(3000)
+  })
+  expect(view.result.current).toEqual(['ja', 'Settings'])
+  const retrySelection = saveLanguage('ja')
+  await vi.dynamicImportSettled()
+  expect(load).toHaveBeenCalledTimes(2)
+  if (retryState === '失败') await retrySelection
+
+  try {
+    await act(async () => {
+      first.resolve(japanese)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(view.result.current).toEqual(['ja', '設定'])
+    await act(async () => { await saveLanguage('en') })
+  } finally {
+    await act(async () => {
+      retry.resolve({ '设置': '別の訳' })
+      await retrySelection
+      await vi.dynamicImportSettled()
+    })
+  }
+  expect(view.result.current).toEqual(['en', 'Settings'])
+  await act(async () => { await saveLanguage('ja') })
+  expect(view.result.current).toEqual(['ja', '設定'])
+})

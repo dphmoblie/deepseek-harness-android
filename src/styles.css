@@ -3237,6 +3237,7 @@ button:disabled {
 }
 .language-settings .language-copy h2 { margin: 0; font-size: 0.9375rem; }
 .language-settings .language-copy p { margin: 3px 0 0; font-size: 0.75rem; }
+.language-settings > button { grid-column: 1 / -1; }
 .language-settings > [role='alert'] { grid-column: 1 / -1; margin: 0; }
 /* 拉丁字母、谚文与日文可能比中文长，允许换行；标题同理允许任意断行，避免撑破容器。
    繁体中文长度与简体相当、CJK 本身可逐字断行，不需要额外放宽。 */

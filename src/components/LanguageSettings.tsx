@@ -1,7 +1,7 @@
 import { runtimeBridge } from '../platform/native'
 import { useState } from 'react'
 import { Languages } from 'lucide-react'
-import { LANGUAGES, type Language, isLanguage, saveLanguage, t, useLanguage } from '../i18n'
+import { getLanguageDictionaryRetryStatus, LANGUAGES, type Language, isLanguage, retryLanguageDictionary, saveLanguage, t, useLanguage } from '../i18n'
 
 /**
  * 语言选项：名称一律用**该语言自己的写法**，不做翻译。
@@ -17,6 +17,7 @@ const LANGUAGE_NAMES: Readonly<Record<Language, string>> = {
 
 export function LanguageSettings({ initial = false }: { initial?: boolean }) {
   const language = useLanguage()
+  const dictionaryStatus = getLanguageDictionaryRetryStatus(language)
   const [selected, setSelected] = useState<Language>(language ?? 'zh-CN')
   const [failed, setFailed] = useState(false)
 
@@ -70,6 +71,12 @@ export function LanguageSettings({ initial = false }: { initial?: boolean }) {
           {LANGUAGES.map(item => <option key={item} value={item} lang={item}>{LANGUAGE_NAMES[item]}</option>)}
         </select>
       </div>
+      {language && dictionaryStatus && (
+        <button className="button button-secondary" type="button" disabled={saving || dictionaryStatus === 'loading'}
+          onClick={() => void retryLanguageDictionary(language)}>
+          {dictionaryStatus === 'loading' ? t('正在加载语言包…') : t('重新加载语言包')}
+        </button>
+      )}
       {failed && <p role="alert">{t('语言已切换，但本机存储不可用，下次启动可能再次询问。')}</p>}
       {initial && (
         <>
