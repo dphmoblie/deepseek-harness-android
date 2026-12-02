@@ -140,25 +140,25 @@ describe('formatDuration', () => {
     expect(formatDuration((2 * 3600 + 15 * 60) * 1000)).toBe('2 小时 15 分')
   })
 
-  it('英文模式使用紧凑英文单位', () => {
-    expect(saveLanguage('en')).toBe(true)
+  it('英文模式使用紧凑英文单位', async () => {
+    expect(await saveLanguage('en')).toBe(true)
     expect(formatDuration(45_000)).toBe('45s')
     expect(formatDuration(3 * 60_000)).toBe('3m')
     expect(formatDuration(185_000)).toBe('3m 05s')
     expect(formatDuration((2 * 3600 + 15 * 60) * 1000)).toBe('2h 15m')
   })
 
-  it('繁体、日文、韩文各用本地单位，不混入简体用词', () => {
-    expect(saveLanguage('zh-TW')).toBe(true)
+  it('繁体、日文、韩文各用本地单位，不混入简体用词', async () => {
+    expect(await saveLanguage('zh-TW')).toBe(true)
     expect(formatDuration(45_000)).toBe('45秒')
     expect(formatDuration(3 * 60_000)).toBe('3分鐘')
     expect(formatDuration(185_000)).toBe('3分 05秒')
-    expect(saveLanguage('ja')).toBe(true)
+    expect(await saveLanguage('ja')).toBe(true)
     expect(formatDuration(45_000)).toBe('45秒')
     expect(formatDuration(3 * 60_000)).toBe('3分')
     expect(formatDuration(185_000)).toBe('3分 05秒')
     expect(formatDuration((2 * 3600 + 15 * 60) * 1000)).toBe('2時間 15分')
-    expect(saveLanguage('ko')).toBe(true)
+    expect(await saveLanguage('ko')).toBe(true)
     expect(formatDuration(45_000)).toBe('45초')
     expect(formatDuration(3 * 60_000)).toBe('3분')
     expect(formatDuration(185_000)).toBe('3분 05초')

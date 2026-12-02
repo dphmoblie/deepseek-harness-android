@@ -6,8 +6,8 @@ import { saveLanguage } from '../i18n'
 const video = () => new Blob(['video-bytes'], { type: 'video/mp4' })
 
 describe('背景选择状态文案', () => {
-  beforeEach(() => {
-    saveLanguage('zh-CN')
+  beforeEach(async () => {
+    await saveLanguage('zh-CN')
     window.localStorage.clear()
   })
 

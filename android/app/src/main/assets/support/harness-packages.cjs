@@ -424,14 +424,17 @@ function createManager(root, execute = spawnSync, report = () => {}) {
       const base = directory(profiles, relative)
       for (const [name, source] of packages) {
         const target = path.join(base, name)
-        fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
         // 已有插件实体保留；核心包实体拒绝静默替换，避免出现两套核心服务。
-        if (fs.existsSync(target) || fs.lstatSync(target, { throwIfNoEntry: false })) {
-          if (!fs.lstatSync(target).isSymbolicLink()) {
+        const existing = fs.lstatSync(target, { throwIfNoEntry: false })
+        if (existing) {
+          if (!existing.isSymbolicLink()) {
             if (CORE.test(name)) fail('HARNESS_PROFILE_CONFLICT')
             continue
           }
+          if (fs.readlinkSync(target) === source) continue
           fs.unlinkSync(target)
+        } else {
+          fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
         }
         fs.symlinkSync(source, target, 'junction')
       }

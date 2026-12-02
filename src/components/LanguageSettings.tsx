@@ -35,7 +35,7 @@ export function LanguageSettings({ initial = false }: { initial?: boolean }) {
        */
     }
     // 无论原生结果如何都先让界面切过去：点了没反应比「下次再问一次」更糟。
-    if (!saveLanguage(value)) setFailed(true)
+    if (!await saveLanguage(value)) setFailed(true)
     setSaving(false)
   }
 

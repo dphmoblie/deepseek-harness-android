@@ -61,9 +61,9 @@ it('导出失败时明确报错，不静默当成成功', async () => {
   expect(screen.getByRole('button', { name: '导出诊断日志' })).not.toBeDisabled()
 })
 
-it('崩溃界面的文案跟随应用语言，不写死中文', () => {
+it('崩溃界面的文案跟随应用语言，不写死中文', async () => {
   window.localStorage.setItem(LANGUAGE_STORAGE_KEY, 'en')
   render(<AppErrorBoundary><Exploding /></AppErrorBoundary>)
-  expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Reload' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Export diagnostic log' })).toBeTruthy()
 })

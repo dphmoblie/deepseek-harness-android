@@ -42,7 +42,7 @@ const next = (times = 1) => {
 }
 
 describe('Onboarding', () => {
-  beforeEach(() => { saveLanguage('zh-CN') })
+  beforeEach(async () => { await saveLanguage('zh-CN') })
 
   it('首屏先给免费声明，确认后才进模型步骤', () => {
     renderOnboarding()

@@ -9,8 +9,8 @@ vi.mock('../platform/native', () => ({ runtimeBridge: api }))
 import { AppOrientationSettings } from './AppOrientationSettings'
 
 describe('应用方向设置', () => {
-  beforeEach(() => {
-    saveLanguage('zh-CN')
+  beforeEach(async () => {
+    await saveLanguage('zh-CN')
     vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true)
     api.getAppOrientation.mockReset().mockResolvedValue('system')
     api.setAppOrientation.mockReset().mockImplementation((mode: AppOrientationMode) => Promise.resolve(mode))

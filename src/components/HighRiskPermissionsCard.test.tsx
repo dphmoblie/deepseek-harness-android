@@ -44,10 +44,10 @@ function makeBridge(initial: HighRiskPermissions = makePermissions()) {
 }
 
 describe('HighRiskPermissionsCard', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     window.localStorage.clear()
     resetLanguageSession()
-    saveLanguage('zh-CN')
+    await saveLanguage('zh-CN')
   })
 
   afterEach(() => {
@@ -159,7 +159,7 @@ describe('HighRiskPermissionsCard', () => {
   })
 
   it('英文界面完整翻译标题、总开关与 25 项细分项', async () => {
-    saveLanguage('en')
+    await saveLanguage('en')
     const { bridge } = makeBridge(makePermissions(true, { core_partition_write: true, storage_full_sdcard_mount: true }))
     render(<HighRiskPermissionsCard bridge={bridge} />)
 

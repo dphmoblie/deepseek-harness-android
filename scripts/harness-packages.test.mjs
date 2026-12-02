@@ -87,6 +87,31 @@ test('profile 重新接链支持 pnpm 隔离布局并保留用户插件和配置
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'root/.dsh/profiles/web/package.json'), 'utf8')).dsh.profile.bundles, ['custom-plugin'])
 })
 
+test('重复准备 profile 只换指向旧包的链接', t => {
+  const { root, write } = fixture(t)
+  write('opt/dsh/package.json', { dependencies: { dep: '1.0.0' } })
+  write('opt/dsh/node_modules/dep/package.json', { name: 'dep' })
+  write('old/dep/package.json', { name: 'dep' })
+  const manager = createManager(root)
+  manager.prepare()
+
+  const stale = path.join(fs.realpathSync(root), 'root/.dsh/profiles/web/node_modules/dep')
+  fs.unlinkSync(stale)
+  fs.symlinkSync(path.join(root, 'old/dep'), stale, 'junction')
+  const unlink = t.mock.method(fs, 'unlinkSync')
+  const symlink = t.mock.method(fs, 'symlinkSync')
+  manager.prepare()
+  assert.deepEqual(unlink.mock.calls.map(call => call.arguments[0]), [stale])
+  assert.deepEqual(symlink.mock.calls.map(call => call.arguments[1]), [stale])
+  assert.equal(fs.realpathSync(stale), fs.realpathSync(path.join(root, 'opt/dsh/node_modules/dep')))
+
+  unlink.mock.resetCalls()
+  symlink.mock.resetCalls()
+  manager.prepare()
+  assert.equal(unlink.mock.callCount(), 0)
+  assert.equal(symlink.mock.callCount(), 0)
+})
+
 test('安装按阶段上报进度，失败时标出停在哪一步', t => {
   const { root, write } = fixture(t)
   write('opt/dsh-bundled/package.json', { dependencies: {} })

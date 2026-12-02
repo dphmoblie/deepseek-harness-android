@@ -593,6 +593,18 @@ describe('App conversation gate', () => {
 describe('应用语言', () => {
   beforeEach(beforeEachAppTest)
 
+  it('另一窗口切换到未载入的韩文后自动刷新当前页面', async () => {
+    render(<App />)
+    await screen.findByRole('button', { name: '打开对话' })
+    act(() => {
+      const key = 'dsh-mobile-language-v1'
+      window.localStorage.setItem(key, 'ko')
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'ko' }))
+    })
+    expect(await screen.findByRole('button', { name: '대화 열기' })).toBeVisible()
+    expect(document.documentElement.lang).toBe('ko')
+  })
+
   it('首次选择语言前不自动打开 Harness，选择英语后显示英文免责条款与英文引导', async () => {
     window.localStorage.clear()
     render(<App />)
