@@ -39,6 +39,7 @@ jobs:
   # 快速静态检查与单测从一开始就与 build-runners / build-rootfs 并行执行，
   # 避免前端类型、lint、单测或脚本契约失败还要苦等十几分钟的 ARM64 rootfs 构建。
   checks:
+    if: github.ref != 'refs/heads/codex/release-0.4.6' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/release-0.4.6' && inputs.release_type == 'stable' && inputs.webview_smoke != true)
     name: Fast checks (web build / tests / lint / scripts)
     runs-on: ubuntu-24.04
     steps:
@@ -114,7 +115,7 @@ jobs:
     needs: [checks, build-runners, build-rootfs]
     # 兼容冒烟（workflow_dispatch + webview_smoke）只关心旧内核跑不跑得起来，
     # 不必为它重建 rootfs 与 APK；推送 / PR / 正常发布流程不受影响。
-    if: inputs.webview_smoke != true
+    if: inputs.webview_smoke != true && (github.ref != 'refs/heads/codex/release-0.4.6' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/release-0.4.6' && inputs.release_type == 'stable' && inputs.webview_smoke != true))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -270,7 +271,7 @@ jobs:
         run: cp .wrapper-bootstrap/gradle/wrapper/gradle-wrapper.jar android/gradle/wrapper/gradle-wrapper.jar
 
       - name: Build signed release APK + lint + unit tests + instrumented test APK
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/release-0.4.6' && inputs.release_type == 'stable' && inputs.webview_smoke != true)
         env:
           # Secrets exist only for this trusted step; PR jobs never receive them.
           DSH_KEYSTORE_BASE64: ${{ secrets.DSH_KEYSTORE_BASE64 }}
@@ -286,24 +287,35 @@ jobs:
           ./gradlew assembleRelease lintRelease testDebugUnitTest assembleDebugAndroidTest --no-daemon
 
       - name: Build unsigned debug APK + lint + unit tests + instrumented test APK (PR)
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/codex/release-0.4.6')
         working-directory: android
         run: ./gradlew assembleDebug lintDebug lintRelease testDebugUnitTest assembleDebugAndroidTest --no-daemon
 
       - name: 校验 APK 团队签名（证书指纹与团队密钥库一致）
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/release-0.4.6' && inputs.release_type == 'stable' && inputs.webview_smoke != true)
         run: python3 scripts/verify-apk-signature.py --apk android/app/build/outputs/apk/release/app-release.apk
 
+      - name: 核对正式版 APK 包名、版本号与第 696 次构建一致
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/release-0.4.6' && inputs.release_type == 'stable' && inputs.webview_smoke != true
+        run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          "${ANDROID_HOME}/build-tools/35.0.0/aapt" dump badging "$APK" |
+            awk -v expected="package: name='io.deepseekharness.mobile' versionCode='54' versionName='${APP_VERSION}'" '
+              /^package:/ { matched = index($0, expected " ") == 1 }
+              END { exit !matched }
+            '
+
       - name: Verify the final APK bundled runtime integrity
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/release-0.4.6' && inputs.release_type == 'stable' && inputs.webview_smoke != true)
         run: python3 scripts/verify-bundle.py --apk android/app/build/outputs/apk/release/app-release.apk
 
       - name: Verify the unsigned debug APK bundled runtime integrity (PR)
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/codex/release-0.4.6')
         run: python3 scripts/verify-bundle.py --apk android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload release APK
-        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        if: (github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/release-0.4.6' && inputs.release_type == 'stable' && inputs.webview_smoke != true)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dsh-harness-android-release
@@ -311,7 +323,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload unsigned debug APK (PR)
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref != 'refs/heads/codex/release-0.4.6')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dsh-harness-android-debug-pr
@@ -319,6 +331,7 @@ jobs:
           if-no-files-found: error
 
   build-runners:
+    if: github.ref != 'refs/heads/codex/release-0.4.6' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/release-0.4.6' && inputs.release_type == 'stable' && inputs.webview_smoke != true)
     name: Build PRoot runners (Operit2 toolchain, arm64-v8a)
     runs-on: ubuntu-24.04
     env:
@@ -382,7 +395,7 @@ jobs:
 
   build-rootfs:
     name: Build embedded runtime bundle (Ubuntu 24.04 ARM64 + Node 24.19 + dsh)
-    if: inputs.webview_smoke != true
+    if: inputs.webview_smoke != true && (github.ref != 'refs/heads/codex/release-0.4.6' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/release-0.4.6' && inputs.release_type == 'stable' && inputs.webview_smoke != true))
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -892,7 +905,8 @@ jobs:
     permissions:
       contents: write
     # 推送分支只做构建与验证；发布必须手动 workflow_dispatch 并选择 release_type
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.release_type != '' && inputs.webview_smoke != true
+    # 第 696 次构建的专用分支只接受手动正式发布。
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.event.inputs.release_type != '' && inputs.webview_smoke != true) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/release-0.4.6' && inputs.release_type == 'stable' && inputs.webview_smoke != true)
     runs-on: ubuntu-24.04
     steps:
       # 需要完整历史与标签：Release 说明里的「变更内容」由上一个发布标签到本次提交的
@@ -1124,6 +1138,7 @@ jobs:
   # （见那边的 needs 注释）：gitleaks 命中就是密钥已经在仓库历史里，这种失败必须在
   # 产物上传之前发生，不能只把 run 变红。
   gates:
+    if: github.ref != 'refs/heads/codex/release-0.4.6' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/release-0.4.6' && inputs.release_type == 'stable' && inputs.webview_smoke != true)
     name: Quality gates (whitespace / Android resources / manifest schema / secrets)
     runs-on: ubuntu-24.04
     steps:
@@ -1207,7 +1222,7 @@ jobs:
   # 挂在每次推送里不划算；每次推送的静态口径检查在 checks 作业里（约 5 秒）。
   webview-android10:
     name: Legacy WebView smoke (Android 10 / API 29)
-    if: github.event_name == 'workflow_dispatch' && inputs.webview_smoke
+    if: github.event_name == 'workflow_dispatch' && inputs.webview_smoke && github.ref != 'refs/heads/codex/release-0.4.6'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

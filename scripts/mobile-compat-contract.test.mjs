@@ -441,12 +441,20 @@ test('mobile session persistence ships an atomic no-replace fallback with privat
   assert.match(publisher, /source_stat\.st_mode & 0o077/)
 })
 
-test('stable releases are main-only and bind the release to the built commit', async () => {
-  const workflow = await readFile(resolve(appRoot, '.github/workflows/android-build.yml'), 'utf8')
-  assert.match(workflow, /^permissions:\s*\r?\n\s+contents: read$/m)
-  assert.match(workflow, /github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/)
-  assert.match(workflow, /permissions:\s*\r?\n\s+contents: write\s*\r?\n\s+# \u63a8\u9001\u5206\u652f/m)
-  assert.match(workflow, /target_commitish:\$sha/)
+test('发布作业绑定构建提交，且第 696 次构建的专用分支只允许手动正式发布', async () => {
+  const workflow = (await readFile(resolve(appRoot, '.github/workflows/android-build.yml'), 'utf8')).replaceAll('\r\n', '\n')
+  assert.match(workflow, /^permissions:\s*\n\s+contents: read$/mu)
+  const build = workflow.split('  build:\n')[1]?.split('  build-runners:\n')[0]
+  const release = workflow.split('  publish-release:\n')[1]?.split('  gates:\n')[0]
+  assert.ok(build && release)
+  const approvedRelease = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/release-0.4.6' && inputs.release_type == 'stable' && inputs.webview_smoke != true"
+  const signing = build.split('- name: Build signed release APK')[1]?.split('        env:')[0]
+  assert.ok(signing?.includes('(' + approvedRelease + ')'))
+  assert.match(release, /permissions:\s*\n\s+contents: write/u)
+  assert.match(release, /needs: \[checks, build, build-rootfs, gates\]/u)
+  assert.ok(release.includes('(' + approvedRelease + ')'))
+  assert.match(release, /target_commitish:\$sha/u)
+  assert.match(build, /versionCode='54' versionName='\$\{APP_VERSION\}'/u)
 })
 
 test('the default mobile profile avoids a second root-layout plugin', async () => {
