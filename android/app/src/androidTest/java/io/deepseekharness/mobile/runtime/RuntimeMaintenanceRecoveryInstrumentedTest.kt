@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.net.URI
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,6 +46,32 @@ class RuntimeMaintenanceRecoveryInstrumentedTest {
         assertFalse(store.backupManifest.exists())
         assertFalse(journal.exists())
         assertFalse(installer.recoverPendingPromotion())
+    }
+
+    @Test
+    fun verifiedArchiveReplacesCorruptBundleInTheSameSlot() = withStore { store, _ ->
+        val archive = File(store.runtimeParent, "test-download").apply { writeText("verified contents") }
+        val (bytes, digest) = MailboxDigest.bytesAndSha256(archive)
+        val manifest = RuntimeManifest(
+            rawBytes = "manifest".toByteArray(),
+            runtimeId = "test-runtime",
+            version = "1.0.0",
+            architecture = "arm64-v8a",
+            rootfs = RootfsArtifact(URI("https://example.com/runtime.tar.gz"), digest, bytes, bytes, RootfsCompression.GZIP),
+            shellArgv = listOf("/bin/bash", "--login"),
+            harnessArgv = listOf("/usr/local/bin/dsh", "web", "--host", "127.0.0.1", "--port", "3080"),
+            harnessUri = URI("http://127.0.0.1:3080"),
+            harnessPort = 3080,
+        )
+        val library = RuntimeLibrary(store)
+        library.retain(manifest, archive)
+        val cachedArchive = File(store.runtimeParent, "library/$digest.bundle")
+        cachedArchive.writeText("corrupted content")
+
+        library.retain(manifest, archive)
+
+        assertEquals("verified contents", cachedArchive.readText())
+        assertEquals("manifest", File(store.runtimeParent, "library/$digest.json").readText())
     }
 
     private fun withStore(action: (RuntimeStore, RuntimeInstaller) -> Unit) {

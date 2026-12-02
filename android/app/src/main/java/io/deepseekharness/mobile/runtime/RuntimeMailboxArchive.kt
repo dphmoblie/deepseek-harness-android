@@ -506,7 +506,8 @@ internal class MailboxArchiveExtractor(private val limits: MailboxLimits = Mailb
         var failure: Throwable? = null
         try {
             FileChannel.open(archive.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { channel ->
-                BufferedInputStream(Channels.newInputStream(channel), BUFFER_SIZE).use { buffered ->
+                val verified = VerifiedArchiveInputStream(Channels.newInputStream(channel), plan.tarBytes, plan.tarSha256)
+                BufferedInputStream(verified, BUFFER_SIZE).use { buffered ->
                     TarArchiveInputStream(buffered, TAR_ENCODING).use { tar ->
                         val planned = plan.entries.iterator()
                         while (true) {
@@ -517,7 +518,6 @@ internal class MailboxArchiveExtractor(private val limits: MailboxLimits = Mailb
                                 throw RuntimeFailure(MailboxCodes.CONTENT_MISMATCH, "归档在两次读取之间被改动")
                             }
                             val expected = planned.next()
-                            verifyEntryMatchesPlan(entry, expected, root)
                             val target = RuntimeMailboxPolicy.resolveEntry(root, expected.name)
                             when (expected.kind) {
                                 MailboxEntryKind.DIRECTORY -> {
@@ -543,6 +543,8 @@ internal class MailboxArchiveExtractor(private val limits: MailboxLimits = Mailb
                         if (planned.hasNext()) {
                             throw RuntimeFailure(MailboxCodes.CONTENT_MISMATCH, "归档在两次读取之间被改动")
                         }
+                        // Verify the exact bytes read for extraction before publishing the staging tree.
+                        verified.drainAndVerify()
                     }
                 }
             }
@@ -552,6 +554,12 @@ internal class MailboxArchiveExtractor(private val limits: MailboxLimits = Mailb
             directories.sortedByDescending { depthOf(root, it.first) }.forEach { (path, mode) ->
                 MailboxTree.applyMode(path, mode)
             }
+        } catch (error: RuntimeFailure) {
+            failure = error
+            if (error.code == "ARCHIVE_SOURCE_SIZE_MISMATCH" || error.code == "ARCHIVE_SOURCE_DIGEST_MISMATCH") {
+                throw RuntimeFailure(MailboxCodes.CONTENT_MISMATCH, "归档在两次读取之间被改动", error)
+            }
+            throw error
         } catch (error: Throwable) {
             failure = error
             throw error
@@ -560,34 +568,6 @@ internal class MailboxArchiveExtractor(private val limits: MailboxLimits = Mailb
                 // 失败不留半截产物：暂存目录整体删除，由调用方决定是否重试。
                 MailboxTree.deleteTreeQuietly(root)
             }
-        }
-    }
-
-    private fun verifyEntryMatchesPlan(entry: TarArchiveEntry, expected: MailboxEntry, root: Path) {
-        val actualName = RuntimeMailboxPolicy.normalizeEntryName(entry.name)
-        if (actualName != expected.name) throw RuntimeFailure(MailboxCodes.CONTENT_MISMATCH, "归档条目路径在两次读取之间被改动")
-        val actualKind = classifyEntry(entry)
-        val expectedKind = when (expected.kind) {
-            MailboxEntryKind.DIRECTORY -> ArchiveEntryKind.DIRECTORY
-            MailboxEntryKind.FILE -> ArchiveEntryKind.FILE
-            MailboxEntryKind.SYMLINK -> ArchiveEntryKind.SYMBOLIC_LINK
-            MailboxEntryKind.HARDLINK -> ArchiveEntryKind.HARD_LINK
-        }
-        if (actualKind != expectedKind) throw RuntimeFailure(MailboxCodes.CONTENT_MISMATCH, "归档条目类型在两次读取之间被改动")
-        when (expected.kind) {
-            MailboxEntryKind.FILE -> if (entry.size != expected.bytes) throw RuntimeFailure(MailboxCodes.CONTENT_MISMATCH, "归档文件大小在两次读取之间被改动")
-            MailboxEntryKind.SYMLINK -> {
-                if (expected.linkTarget?.startsWith("/") == true) {
-                    throw RuntimeFailure(MailboxCodes.LINK_ABSOLUTE, "归档符号链接使用绝对目标，已拒绝")
-                }
-                val actualTarget = RuntimeMailboxPolicy.normalizeLinkTarget(root, actualName, entry.linkName)
-                if (actualTarget != expected.linkTarget) throw RuntimeFailure(MailboxCodes.CONTENT_MISMATCH, "归档符号链接目标在两次读取之间被改动")
-            }
-            MailboxEntryKind.HARDLINK -> {
-                val actualTarget = RuntimeMailboxPolicy.normalizeHardlinkSource(entry.linkName)
-                if (actualTarget != expected.hardlinkTarget) throw RuntimeFailure(MailboxCodes.CONTENT_MISMATCH, "归档硬链接目标在两次读取之间被改动")
-            }
-            MailboxEntryKind.DIRECTORY -> Unit
         }
     }
 

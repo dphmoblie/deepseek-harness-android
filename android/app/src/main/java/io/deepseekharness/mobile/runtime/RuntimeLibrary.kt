@@ -300,8 +300,9 @@ class RuntimeLibrary(private val store: RuntimeStore) {
             Os.chmod(pending.toString(), 0x180)
             Files.write(pending, manifest.rawBytes)
             if (!validArchive(destination.toFile(), manifest)) {
+                // POSIX rename atomically replaces an existing archive in the same directory.
                 if (moveArchive) {
-                    Files.move(archive.toPath(), destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                    Os.rename(archive.absolutePath, destination.toString())
                 } else {
                     val temporary = Files.createTempFile(directory.toPath(), "download-", ".part")
                     try {
@@ -312,12 +313,12 @@ class RuntimeLibrary(private val store: RuntimeStore) {
                             }
                         }
                         verify(temporary.toFile(), manifest)
-                        Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                        Os.rename(temporary.toString(), destination.toString())
                     } finally { Files.deleteIfExists(temporary) }
                 }
             }
             // 已验证归档落盘后才出版清单，旧候选仍完整保留。
-            Files.move(pending, target, StandardCopyOption.ATOMIC_MOVE)
+            Os.rename(pending.toString(), target.toString())
         } finally { Files.deleteIfExists(pending) }
         // 无 sidecar 的新条目以归档时间排序。旧条目的锁定状态与首次下载时间保持原样。
         evictedId?.let { delete(it) }

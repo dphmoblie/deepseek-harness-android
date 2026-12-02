@@ -5842,6 +5842,7 @@ export function App() {
         notify(t("设置已保存，但 Harness 重启失败（{0}）", restartErrorCode), 'error')
       }
       // 落盘成功后，状态查询失败不能被当成保存失败；三项查询互不阻塞。
+      const savedKeepAliveRevision = ++keepAliveReadRevision.current
       const [runtimeResult, keepAliveResult, overlayResult] = await Promise.allSettled([
         withBridgeTimeout(runtimeBridge.getState(), BOOT_STATE_TIMEOUT_MS),
         withBridgeTimeout(runtimeBridge.getKeepAliveState(), BOOT_STATE_TIMEOUT_MS),
@@ -5849,21 +5850,27 @@ export function App() {
       ])
       if (!isCurrent()) return
       if (runtimeResult.status === 'fulfilled') setRuntime(runtimeResult.value)
-      if (keepAliveResult.status === 'fulfilled') setKeepAlive(keepAliveResult.value)
+      const keepAliveIsCurrent = savedKeepAliveRevision === keepAliveReadRevision.current
+      if (keepAliveIsCurrent && keepAliveResult.status === 'fulfilled') setKeepAlive(keepAliveResult.value)
       if (restartErrorCode !== undefined) return
       if ([runtimeResult, keepAliveResult, overlayResult].some(result => result.status === 'rejected')) {
         notify(t("设置已保存，但部分状态暂时无法确认，请稍后重试"), 'info')
       } else {
         notify(t("设置已保存"), 'success')
       }
-      if (saved.keepRuntimeInBackground === true && keepAliveResult.status === 'fulfilled' && !keepAliveResult.value.foregroundServiceActive) {
+      if (keepAliveIsCurrent && saved.keepRuntimeInBackground === true && keepAliveResult.status === 'fulfilled' && !keepAliveResult.value.foregroundServiceActive) {
         // 服务可能只是还在启动中，等宽限期过后用原生状态复核：
         // 仍为「未运行」时，按通知权限 / 厂商后台限制分流，弹窗给出可操作的跳转，
         // 而不是只弹一条没有入口的 toast（缺通知权限、自启动被禁、省电策略都会停在这里）。
         recheckForegroundServiceAfterSettle(
-          () => runtimeBridge.getKeepAliveState(),
-          latest => {
+          async () => {
             if (!isCurrent()) return
+            const revision = ++keepAliveReadRevision.current
+            return { revision, latest: await runtimeBridge.getKeepAliveState() }
+          },
+          result => {
+            if (!isCurrent() || result === undefined || result.revision !== keepAliveReadRevision.current) return
+            const { latest } = result
             setKeepAlive(latest)
             if (latest.keepRuntimeInBackground === true && !latest.foregroundServiceActive) {
               // 原生侧只在真正失败时下发受控令牌（foreground_declined / start_disallowed），
@@ -5932,17 +5939,19 @@ export function App() {
    * 不产生任何写盘。
    */
   const saveSettingsDraft = useCallback((options?: { background?: boolean }): Promise<boolean> => {
+    if (archiveTransferInFlight.current) {
+      if (options?.background === true) setSettingsSavePending(true)
+      else notify(runtimeErrorMessage('RUNTIME_OPERATION_BUSY'), 'error')
+      return Promise.resolve(false)
+    }
     if (busyRef.current !== null || versionOperationBusy || settingsRestartTimer.current !== null) {
       if (options?.background === true || settingsRestartTimer.current !== null) setSettingsSavePending(true)
       return Promise.resolve(false)
     }
     const draft = settingsDraftRef.current
     if (draft === null) return Promise.resolve(false)
-    return saveSettings(settingsUpdateFromDraft(draft), options).then(saved => {
-      if (!saved && options?.background === true) setSettingsSavePending(true)
-      return saved
-    })
-  }, [saveSettings, versionOperationBusy])
+    return saveSettings(settingsUpdateFromDraft(draft), options)
+  }, [notify, saveSettings, versionOperationBusy])
   flushSettingsDraftRef.current = saveSettingsDraft
   /**
    * 申请前台服务通知权限。
@@ -5959,8 +5968,9 @@ export function App() {
         NOTIFICATION_PERMISSION_TIMEOUT_MS,
       )
       if (!isCurrent()) return
+      const revision = ++keepAliveReadRevision.current
       const next = await runtimeBridge.getKeepAliveState()
-      if (!isCurrent()) return
+      if (!isCurrent() || revision !== keepAliveReadRevision.current) return
       setKeepAlive(next)
       if (result === null || (!result.granted && result.supported)) {
         setPermissionGuide({ kind: 'notification-permission' })

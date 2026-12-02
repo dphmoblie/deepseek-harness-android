@@ -407,6 +407,23 @@ describe('悬浮球设置', () => {
     expect(bridge.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ terminalFontSize: 22 }))
   })
 
+  it('后台保存失败时保留草稿，等用户再次触发保存', async () => {
+    bridge.saveSettings.mockRejectedValueOnce(new Error('write failed'))
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('外观与显示', '显示与配色')
+    const slider = screen.getByRole('slider', { name: /字号/ })
+    fireEvent.change(slider, { target: { value: '20' } })
+    await pressSave()
+    expect(await screen.findByText('write failed')).toBeVisible()
+    expect(bridge.saveSettings).toHaveBeenCalledTimes(1)
+    expect(slider).toHaveValue('20')
+
+    await pressSave()
+    await waitFor(() => expect(bridge.saveSettings).toHaveBeenCalledTimes(2))
+    expect(bridge.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ terminalFontSize: 20 }))
+  })
+
   it('重启完成事件先于保存回包时立即恢复后续保存', async () => {
     let finishRestart!: (result: SettingsHarnessRestart) => void
     let finishSave!: (result: RuntimeSettings & { restartPending: true }) => void

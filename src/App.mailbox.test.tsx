@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { availableMailbox, beforeEachAppTest, bridge, openFilesPage, storageAccess, unavailableMailbox } from './__tests__/appTestHarness'
+import { availableMailbox, beforeEachAppTest, bridge, openFilesPage, openSettingsPage, storageAccess, unavailableMailbox } from './__tests__/appTestHarness'
 import type { MailboxImportResult } from './platform/types'
 
 vi.mock('./platform/native', () => ({ runtimeBridge: bridge }))
@@ -136,6 +136,48 @@ describe('投递区', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('归档期间手动保存立即提示忙碌，离页后等归档完成再保存草稿', async () => {
+    bridge.getMailboxState.mockResolvedValue(availableMailbox)
+    bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
+    let finishImport!: (result: MailboxImportResult) => void
+    bridge.importMailbox.mockImplementationOnce(() => new Promise<MailboxImportResult>(resolve => { finishImport = resolve }))
+    render(<App />)
+    await openFilesPage()
+    fireEvent.click(await screen.findByRole('button', { name: '导入到工作区' }))
+    fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
+    await openSettingsPage('模型与密钥')
+
+    const key = screen.getByLabelText(/DeepSeek API Key/)
+    fireEvent.change(key, { target: { value: 'unit-test-archive-draft' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存密钥' }))
+    expect(await screen.findByText('运行环境或 Harness 版本操作正在进行，请完成后再试。')).toBeVisible()
+    expect(key).toHaveValue('unit-test-archive-draft')
+    expect(bridge.saveSettings).not.toHaveBeenCalled()
+    await openSettingsPage('外观与显示', '显示与配色')
+    expect(bridge.saveSettings).not.toHaveBeenCalled()
+
+    await act(async () => {
+      finishImport({
+        entryCount: 1,
+        fileCount: 1,
+        directoryCount: 0,
+        symlinkCount: 0,
+        hardlinkCount: 0,
+        bytes: 1024,
+        tarName: 'workspace.tar',
+        tarBytes: 2048,
+        verified: false,
+        ignoredFiles: 0,
+        target: 'mailbox-import',
+      })
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(bridge.saveSettings).toHaveBeenCalledTimes(1))
+    expect(bridge.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+      providerApiKeys: { deepseek: 'unit-test-archive-draft' },
+    }))
   })
 
   it('可用时两个按钮才可点，并且只有点击才搬运', async () => {
