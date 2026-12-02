@@ -19,6 +19,8 @@ allowBuilds:
 overrides:
   http-cache-semantics: 4.3.0
   fflate: 0.8.3
+  'cross-spawn@7': 7.1.0
+  'ws@8': 8.23.0
   '@deepseek-ai/dsh': 0.2.1-rc.1
   '@deepseek-ai/dsh-*': 0.2.1-rc.1
   # Pin pi-ai to the version upstream's lockfile uses so the exact-version patch key stays live.
