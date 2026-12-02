@@ -20,6 +20,8 @@ const legacy = await build({
   configFile: false,
   plugins: [react()],
   publicDir: false,
+  // 旧入口已内联词典，构建时移除现代入口用于重试的原生模块加载。
+  define: { 'import.meta.env.LEGACY_SHELL': 'true' },
   base: './',
   build: {
     outDir: dist,
