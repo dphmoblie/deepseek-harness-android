@@ -551,6 +551,22 @@ class RuntimeMailboxArchiveTest {
         assertFalse("失败必须整树删除，不留半截产物", Files.exists(destination, LinkOption.NOFOLLOW_LINKS))
     }
 
+    @Test
+    fun `rejects a renamed entry even when its file content is unchanged`() {
+        val archive = newTar("workspace.tar")
+        val destination = temporaryFolder.newFolder("renamed-entry").toPath()
+        val contents = "notes".toByteArray()
+        RawTarWriter(archive).entry("first.txt", content = contents).finish()
+        val plan = MailboxArchiveReader().plan(archive, destination)
+        RawTarWriter(archive).entry("latest.txt", content = contents).finish()
+
+        val failure = assertThrows(RuntimeFailure::class.java) {
+            MailboxArchiveExtractor().extract(archive, plan, destination)
+        }
+        assertEquals(MailboxCodes.CONTENT_MISMATCH, failure.code)
+        assertFalse(Files.exists(destination, LinkOption.NOFOLLOW_LINKS))
+    }
+
     // ---------------------------------------------------------------- 输入选择
 
     @Test

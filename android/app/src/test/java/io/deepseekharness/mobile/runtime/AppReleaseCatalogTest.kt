@@ -197,6 +197,36 @@ class AppReleaseCatalogTest {
     }
 
     @Test
+    fun stableChannelMergesLatestStableWhenTheWindowAlreadyHasAnOlderStable() {
+        val releases = JSONArray().put(release("v0.3.0"))
+        repeat(GitHubReleases.MAX_RELEASES - 1) { index -> releases.put(release("v0.3.0-mobile-" + (index + 1))) }
+        var latestChecks = 0
+        val catalog = AppReleaseCatalog(
+            latestStableRelease = { latestChecks++; GitHubReleases.parseLatestStable(release("v0.4.0").toString().toByteArray()) },
+            catalogBytes = { releases.toString().toByteArray() },
+        )
+        assertEquals("0.4.0", catalog.availableRelease(installed, AppUpdateChannel.STABLE)?.version)
+        assertEquals(1, latestChecks)
+    }
+
+    @Test
+    fun extraStableLookupFailurePreservesAnAvailableCatalogCandidate() {
+        val releases = JSONArray().put(release("v0.3.0"))
+        repeat(GitHubReleases.MAX_RELEASES - 1) { releases.put(JSONObject()) }
+        val catalog = AppReleaseCatalog(
+            latestStableRelease = { throw RuntimeFailure("DOWNLOAD_TIMEOUT", "更新查询超时") },
+            catalogBytes = { releases.toString().toByteArray() },
+        )
+
+        assertEquals("0.3.0", catalog.availableRelease(installed, AppUpdateChannel.STABLE)?.version)
+        val current = InstalledAppInfo(versionName = "0.3.0", versionCode = 30L)
+        val failure = assertThrows(RuntimeFailure::class.java) {
+            catalog.availableRelease(current, AppUpdateChannel.STABLE)
+        }
+        assertEquals("DOWNLOAD_TIMEOUT", failure.code)
+    }
+
+    @Test
     fun stableChannelStillConvergesAPreviewInstallToTheSameVersionStable() {
         // 收敛路径与频道正交：切回正式版频道后仍能收到同版本正式版与更高正式版。
         val preview = InstalledAppInfo(versionName = "0.2.13-mobile-5", versionCode = 35L)

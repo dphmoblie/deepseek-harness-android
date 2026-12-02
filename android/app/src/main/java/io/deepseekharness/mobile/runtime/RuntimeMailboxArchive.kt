@@ -506,7 +506,8 @@ internal class MailboxArchiveExtractor(private val limits: MailboxLimits = Mailb
         var failure: Throwable? = null
         try {
             FileChannel.open(archive.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { channel ->
-                BufferedInputStream(Channels.newInputStream(channel), BUFFER_SIZE).use { buffered ->
+                val verified = VerifiedArchiveInputStream(Channels.newInputStream(channel), plan.tarBytes, plan.tarSha256)
+                BufferedInputStream(verified, BUFFER_SIZE).use { buffered ->
                     TarArchiveInputStream(buffered, TAR_ENCODING).use { tar ->
                         val planned = plan.entries.iterator()
                         while (true) {
@@ -542,6 +543,8 @@ internal class MailboxArchiveExtractor(private val limits: MailboxLimits = Mailb
                         if (planned.hasNext()) {
                             throw RuntimeFailure(MailboxCodes.CONTENT_MISMATCH, "归档在两次读取之间被改动")
                         }
+                        // Verify the exact bytes read for extraction before publishing the staging tree.
+                        verified.drainAndVerify()
                     }
                 }
             }
@@ -551,6 +554,12 @@ internal class MailboxArchiveExtractor(private val limits: MailboxLimits = Mailb
             directories.sortedByDescending { depthOf(root, it.first) }.forEach { (path, mode) ->
                 MailboxTree.applyMode(path, mode)
             }
+        } catch (error: RuntimeFailure) {
+            failure = error
+            if (error.code == "ARCHIVE_SOURCE_SIZE_MISMATCH" || error.code == "ARCHIVE_SOURCE_DIGEST_MISMATCH") {
+                throw RuntimeFailure(MailboxCodes.CONTENT_MISMATCH, "归档在两次读取之间被改动", error)
+            }
+            throw error
         } catch (error: Throwable) {
             failure = error
             throw error

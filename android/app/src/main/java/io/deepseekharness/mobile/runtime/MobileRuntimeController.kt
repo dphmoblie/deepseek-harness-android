@@ -720,32 +720,30 @@ class MobileRuntimeController(
         pageNetworkAccessUpdate: PageNetworkAccess? = settings.pageNetworkAccess,
         onSaved: (RuntimeSettings, Boolean) -> Unit,
         onRestarted: (Exception?) -> Unit,
-    ) = lifecycleLock.withLock {
+    ) = operations.withStartLock(lifecycleLock) {
         ensureOpen()
         val modelConfigurationChanged = providerApiKeyUpdates.isNotEmpty() || clearedProviderApiKeys.isNotEmpty() ||
             customProviderApiKeyUpdates.isNotEmpty() || clearedCustomProviderApiKeys.isNotEmpty() ||
             customProviders != store.settings().customModelProviders
         val restartHarness = modelConfigurationChanged && supervisor.isRunning()
         val startEpoch = supervisor.currentStartEpoch()
-        val saved = store.saveSettings(
-            settings,
-            providerApiKeyUpdates,
-            clearedProviderApiKeys,
-            customProviders,
-            customProviderApiKeyUpdates,
-            clearedCustomProviderApiKeys,
-            overlayBallEnabledUpdate = overlayBallEnabledUpdate,
-            defaultModels = defaultModels,
-            prewarmHarnessUpdate = prewarmHarnessUpdate,
-            pageNetworkAccessUpdate = pageNetworkAccessUpdate,
-        )
-        if (!restartHarness) {
-            onSaved(saved, false)
-            return@withLock
-        }
-        operations.begin()
+        // Reserve the restart before writing so a concurrent long operation cannot reject a committed save.
+        if (restartHarness) operations.begin()
         val restartFailure = try {
-            onSaved(saved, true)
+            val saved = store.saveSettings(
+                settings,
+                providerApiKeyUpdates,
+                clearedProviderApiKeys,
+                customProviders,
+                customProviderApiKeyUpdates,
+                clearedCustomProviderApiKeys,
+                overlayBallEnabledUpdate = overlayBallEnabledUpdate,
+                defaultModels = defaultModels,
+                prewarmHarnessUpdate = prewarmHarnessUpdate,
+                pageNetworkAccessUpdate = pageNetworkAccessUpdate,
+            )
+            onSaved(saved, restartHarness)
+            if (!restartHarness) return@withStartLock
             try {
                 supervisor.stop()
                 supervisor.startHarness(startEpoch)
@@ -754,7 +752,7 @@ class MobileRuntimeController(
                 error
             }
         } finally {
-            operations.end()
+            if (restartHarness) operations.end()
         }
         onRestarted(restartFailure)
     }
