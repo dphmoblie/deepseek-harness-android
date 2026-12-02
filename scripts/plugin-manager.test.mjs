@@ -1279,6 +1279,32 @@ const lockFileOf = root => path.join(root, 'root/.dsh-mobile/plugin-manager/inst
 const lockOf = root => JSON.parse(fs.readFileSync(lockFileOf(root), 'utf8'))
 const lockEntryOf = (root, id) => lockOf(root).plugins.find(row => row.id === id)
 
+test('冷启动修复把无变动的账本扫描留到最后，有恢复时先记录恢复结果', t => {
+  const { manager, root, profile, write } = fixture(t)
+  const renamed = t.mock.method(fs, 'renameSync')
+  const lockWrites = () => renamed.mock.calls.filter(call => call.arguments[1] === lockFileOf(root)).length
+  const runRepair = () => {
+    renamed.mock.resetCalls()
+    manager.recover({ beforeRepair: true })
+    assert.equal(manager.repair().lock, 'written')
+    return lockWrites()
+  }
+
+  assert.equal(runRepair(), 1)
+  manager.setEnabled('test-plugin', false)
+  assert.equal(runRepair(), 1)
+  fs.unlinkSync(profile)
+  assert.equal(runRepair(), 2)
+  assert.ok(JSON.parse(fs.readFileSync(profile)).dshMobile.disabledBundles.includes('test-plugin'))
+
+  const journal = write('root/.dsh-mobile/plugin-manager/transaction.json', { entries: [] })
+  assert.equal(runRepair(), 2)
+  assert.equal(fs.existsSync(journal), false)
+  write('root/.dsh-mobile/plugin-manager/transaction.json', {})
+  assert.throws(runRepair, /PLUGIN_RECOVERY_FAILED/)
+  assert.equal(lockWrites(), 0)
+})
+
 test('版本账本如实登记包名、解析到的版本、事务目录与来源，且不含路径', t => {
   const { manager, root } = fixture(t, pluginInstaller('test-plugin', '2.0.0'))
   assert.equal(manager.update('test-plugin').lock, 'written')

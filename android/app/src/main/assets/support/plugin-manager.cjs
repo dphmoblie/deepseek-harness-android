@@ -1692,16 +1692,20 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
    * 上——app 侧持生命周期锁、Harness 未运行，不会与运行中的写入打架；反过来若放进
    * `list()`，一个只读查询就会变成写操作，还可能覆盖用户当前选择。
    */
-  function recover() {
-    recoverJournal()
+  function recover({ beforeRepair = false } = {}) {
+    const rolledBack = recoverJournal()
     let state
     try { state = restoreState() } catch { state = { restored: false, reason: 'failed' } }
+    // 正常冷启动时没有事务、也无需回填；紧随其后的 repair 会按最终链接重建账本。
+    if (beforeRepair && !rolledBack && (state.reason === 'missing' || state.reason === 'current')) {
+      return { ...state, lock: 'skipped' }
+    }
     // 账本在恢复之后重建：事务回放与状态回填都可能改变"盘上到底装了什么"。
     return { ...state, lock: lockQuiet() }
   }
   /** 回滚未提交的安装事务：按恢复记录把备份换回原位，然后删掉记录（=事务结束）。 */
   function recoverJournal() {
-    if (!exists(journal)) return
+    if (!exists(journal)) return false
     const transaction = read(journal)
     if (!Array.isArray(transaction.entries) || transaction.entries.length > 256) fail('PLUGIN_RECOVERY_FAILED')
     // 先校验整个事务，避免篡改的恢复记录触碰管理范围之外的文件。
@@ -1728,6 +1732,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
       }
     }
     fs.unlinkSync(journal)
+    return true
   }
   /** 运行时实际安装的 dsh 版本；读不到时返回 null（此时退回旧的 latest 行为）。 */
   function runtimeDshVersion() {
@@ -2175,7 +2180,7 @@ if (require.main === module) {
     // `lock` 同时出现在顶层与 `state` 里：顶层供原生侧统一读取（与其它操作的 `lock` 字段同形），
     // `state` 让恢复结果自己能说清"启停状态回填了没有、版本账本写成了没有"。
     else if (operation === 'recover') { const state = manager.recover(); result = { recovered: true, lock: state.lock, state } }
-    else if (operation === 'repair') { manager.recover(); result = manager.repair() }
+    else if (operation === 'repair') { manager.recover({ beforeRepair: true }); result = manager.repair() }
     else if (operation === 'prune') { manager.recover(); result = manager.pruneVersions() }
     // 模块图探测是只读的：不走 recover()，也不参与 repair 的代次指纹，可随时独立触发。
     else if (operation === 'graph') result = manager.scanRuntimeGraph()

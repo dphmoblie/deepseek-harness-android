@@ -4058,7 +4058,7 @@ export function App() {
       .then(state => {
         if (cancelled) return
         // configured=false 是真首启：原生只是回落到 zh-CN，不能替他做选择。
-        if (state.configured) saveLanguage(state.language)
+        if (state.configured && readLanguage() === null) return saveLanguage(state.language)
       })
       .catch(() => { /* 旧原生没有这条桥：按「没选过」处理，门禁照常询问。 */ })
       .finally(() => { if (!cancelled) setLanguageProbe(false) })
@@ -6446,6 +6446,10 @@ export function App() {
 
   if (language === null) {
     // 探测原生语言期间不弹门禁：先给启动页，避免每次冷启动都闪一下选择框。
+    if (readLanguage() !== null) {
+      // 缓存选中的语言正在加载，避免首帧以简体显示已选外语的界面。
+      return <div className="boot-screen" aria-busy="true"><Brand /><Loader2 className="spin" size={23} /></div>
+    }
     if (languageProbe) {
       return <div className="boot-screen"><Brand /><Loader2 className="spin" size={23} /><span>{t("正在连接本机环境")}</span></div>
     }

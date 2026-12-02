@@ -45,7 +45,7 @@ async function ready(bridge: { managePlugins: ReturnType<typeof vi.fn> }): Promi
   return button
 }
 
-beforeEach(() => { saveLanguage('zh-CN') })
+beforeEach(async () => { await saveLanguage('zh-CN') })
 
 describe('插件恢复的人工修复入口', () => {
   it('列表里有已启用却解析不到的插件时即给出入口，即便自愈还没跑过', async () => {
@@ -114,7 +114,7 @@ describe('插件恢复的人工修复入口', () => {
   })
 
   it('英文界面翻译修复入口', async () => {
-    saveLanguage('en')
+    await saveLanguage('en')
     setup()
     expect(await screen.findByText('Plugins are not linked back into the runtime')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Repair plugins now' })).toBeInTheDocument()

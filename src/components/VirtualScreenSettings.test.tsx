@@ -78,8 +78,8 @@ function reading(label: string): string {
   return term.nextElementSibling?.textContent ?? ''
 }
 
-beforeEach(() => {
-  saveLanguage('zh-CN')
+beforeEach(async () => {
+  await saveLanguage('zh-CN')
   // 目标应用的记忆存在 localStorage：用例之间必须清掉，否则会互相回填。
   window.localStorage.clear()
 })

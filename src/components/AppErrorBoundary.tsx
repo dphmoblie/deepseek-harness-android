@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { runtimeBridge } from '../platform/native'
-import { t } from '../i18n'
+import { subscribeLanguage, t } from '../i18n'
 
 /** 导出动作的界面状态。`done` 只表示「已交给系统分享」，不表示用户真的保存了文件。 */
 type ExportState = 'idle' | 'busy' | 'done' | 'failed'
@@ -30,9 +30,16 @@ export class AppErrorBoundary extends Component<
     return { failed: true }
   }
 
+  private unsubscribeLanguage?: () => void
+
+  componentWillUnmount(): void {
+    this.unsubscribeLanguage?.()
+  }
+
   componentDidCatch(error: Error, info: ErrorInfo): void {
     // 控制台日志是给开发者看的第二现场（真机上是 WebView 的控制台）。
     console.error('应用渲染失败', error, info.componentStack)
+    this.unsubscribeLanguage = subscribeLanguage(() => this.forceUpdate())
   }
 
   private readonly exportLog = async (): Promise<void> => {

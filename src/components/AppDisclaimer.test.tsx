@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { APP_DISCLAIMER_POINTS, APP_DISCLAIMER_VERSION } from '../appDisclaimer'
-import { resetLanguageSession } from '../i18n'
+import { resetLanguageSession, saveLanguage } from '../i18n'
 import { AppDisclaimer } from './AppDisclaimer'
 
 describe('AppDisclaimer 应用级免责条款弹窗', () => {
@@ -112,8 +112,8 @@ describe('AppDisclaimer 应用级免责条款弹窗', () => {
       requiredPhrases: ['고의 또는 중대한 과실', '약관의 변경 및 버전 업데이트', '권리 유보 및 불포기', '조항 해석, 언어본 및 분리 가능성'],
       forbidden: /[\u4e00-\u9fff]/,
     },
-  ])('$language 语言下条款包含法定保留、条款修改、权利保留与合法解释条款，且无混用原文残留', ({ language, requiredPhrases, forbidden }) => {
-    window.localStorage.setItem('dsh-mobile-language-v1', language)
+  ])('$language 语言下条款包含法定保留、条款修改、权利保留与合法解释条款，且无混用原文残留', async ({ language, requiredPhrases, forbidden }) => {
+    await saveLanguage(language)
     const gate = render(<AppDisclaimer mode="gate" declinedFallback onAccept={vi.fn()} onDecline={vi.fn()} />)
     const gateDialog = screen.getByTestId('app-disclaimer')
     for (const phrase of requiredPhrases) {

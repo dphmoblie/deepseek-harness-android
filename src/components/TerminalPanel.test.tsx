@@ -201,8 +201,8 @@ async function renderPanel(handshake: Handshake, onError = vi.fn()) {
   return onError
 }
 
-beforeEach(() => {
-  saveLanguage('zh-CN')
+beforeEach(async () => {
+  await saveLanguage('zh-CN')
   xtermSpy.events.length = 0
   xtermSpy.dataHandlers.clear()
   xtermSpy.keyEventHandler = null

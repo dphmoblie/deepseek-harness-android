@@ -135,8 +135,8 @@ describe('外观设置', () => {
     }
   })
 
-  it('英文语言下标题、选项与提示跟随', () => {
-    expect(saveLanguage('en')).toBe(true)
+  it('英文语言下标题、选项与提示跟随', async () => {
+    expect(await saveLanguage('en')).toBe(true)
     try {
       render(<AppearanceSettings />)
       expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Interface theme')
@@ -144,7 +144,7 @@ describe('外观设置', () => {
       expect(screen.getByRole('radiogroup', { name: 'Interface theme' })).toBeInTheDocument()
       expect(screen.getByText('Currently showing: Light')).toBeInTheDocument()
     } finally {
-      saveLanguage('zh-CN')
+      await saveLanguage('zh-CN')
     }
   })
 

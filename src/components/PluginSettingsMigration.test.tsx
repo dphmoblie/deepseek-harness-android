@@ -39,7 +39,7 @@ async function ready(bridge: { managePlugins: ReturnType<typeof vi.fn> }): Promi
   expect(bridge.managePlugins).toHaveBeenLastCalledWith({ operation: 'list' })
 }
 
-beforeEach(() => { saveLanguage('zh-CN') })
+beforeEach(async () => { await saveLanguage('zh-CN') })
 
 describe('应用升级迁移的回显', () => {
   it('插件列表一切正常时，迁移失败仍然回显', async () => {
@@ -100,7 +100,7 @@ describe('应用升级迁移的回显', () => {
   })
 
   it('英文界面翻译新增文案', async () => {
-    saveLanguage('en')
+    await saveLanguage('en')
     setup({ plugins: [official], recovery: state({ migration: 'failed' }) })
     expect(await screen.findByText('Plugin migration did not finish')).toBeInTheDocument()
     expect(screen.getByText('App upgrade migration did not succeed. It will be retried automatically the next time Harness starts.')).toBeInTheDocument()

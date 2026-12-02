@@ -15,7 +15,7 @@ function setup(state = runtime, groups: PluginCatalog = catalog) {
   render(<PluginSettings bridge={bridge} runtime={state} onBack={vi.fn()} onStopRuntime={async () => { await bridge.stopRuntime() }} />)
   return bridge
 }
-beforeEach(() => { saveLanguage('zh-CN') })
+beforeEach(async () => { await saveLanguage('zh-CN') })
 describe('应用外层插件管理', () => {
   it('Harness 错误状态下仍可展开文件和禁用子插件', async () => {
     const bridge = setup()
@@ -56,7 +56,7 @@ describe('应用外层插件管理', () => {
     expect(await screen.findByText('插件包已更新，下次启动时生效')).toBeInTheDocument()
   })
   it('英文界面翻译管理操作', async () => {
-    saveLanguage('en')
+    await saveLanguage('en')
     setup()
     fireEvent.click(await screen.findByText('example-plugin'))
     expect(screen.getByRole('heading', { name: 'Official plugins' })).toBeInTheDocument()

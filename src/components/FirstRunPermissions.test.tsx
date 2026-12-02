@@ -45,7 +45,7 @@ function returnFromSettings() {
 }
 
 describe('FirstRunPermissions', () => {
-  beforeEach(() => { saveLanguage('zh-CN') })
+  beforeEach(async () => { await saveLanguage('zh-CN') })
   afterEach(() => { vi.useRealTimers() })
 
   it('确认前说明全部用途、风险、拒绝影响，不提前申请任何权限', async () => {
