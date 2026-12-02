@@ -340,6 +340,8 @@ export const english: Readonly<Record<string, string>> = {
   "屏幕常亮设置格式无效": "Invalid keep-screen-awake setting.",
   "终端字号必须是 11 到 24 之间的整数": "Terminal font size must be an integer from 11 to 24.",
   "界面语言": "App language",
+  "重新加载语言包": "Reload language pack",
+  "正在加载语言包…": "Loading language pack…",
   "语言": "Language",
   "立即生效，下次打开仍使用此语言。": "Applies immediately and is remembered next time.",
   "未安装": "Not installed",

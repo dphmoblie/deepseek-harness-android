@@ -65,7 +65,8 @@ function loadDictionary(language: TranslatedLanguage, retry: boolean): Promise<v
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, DICTIONARY_TIMEOUT_MS) })
   const loaded = importDictionary(language, attempt).then(dictionary => {
-    if (attempts[language] === attempt && dictionary) {
+    // 多次请求读取同一份词典，较早的请求即使超时也可能最先成功。
+    if (!dictionaries[language] && dictionary) {
       dictionaries[language] = dictionary
       publishLanguage()
     }
@@ -73,8 +74,10 @@ function loadDictionary(language: TranslatedLanguage, retry: boolean): Promise<v
   const request = Promise.race([loaded, deadline]).finally(() => {
     clearTimeout(timer)
     delete pending[language]
+    if (!dictionaries[language]) publishLanguage()
   })
   pending[language] = request
+  if (previousAttempt > 0) publishLanguage()
   return request
 }
 
@@ -123,6 +126,15 @@ function readyLanguage(): Language | null {
   const selected = readLanguage()
   if (selected === null || selected === 'zh-CN') return selected
   return dictionaries[selected] ? selected : displayedLanguage
+}
+
+export function getLanguageDictionaryRetryStatus(language: Language | null): 'loading' | 'failed' | null {
+  if (language === null || language === 'zh-CN' || dictionaries[language] || !attempts[language]) return null
+  return pending[language] ? 'loading' : 'failed'
+}
+
+export async function retryLanguageDictionary(language: Language): Promise<void> {
+  if (language === readLanguage()) await activateLanguage(language, true)
 }
 
 /**
