@@ -61,22 +61,20 @@ object RuntimeMailboxLayout {
 /**
  * 投递区限额。
  *
- * 取值依据：投递区是**手机侧的批量搬运通道**，不是工作区的替代品，因此限额按
- * 「一次能搬完、出错能重来」来定，而不是按 rootfs 那种整盘解压的尺度（见 [RuntimeLimits]）。
- * 超限一律**明确报错**，不截断、不部分导入。
+ * **大小不设上限**（2026-11-25）：用户导入/导出多大的内容，只受设备剩余空间与文件系统约束。
+ * 曾经的三项——归档自身 512 MiB、内容总字节 512 MiB、单个常规文件 256 MiB——已全部移除，
+ * 不要再加回来：那是「用户操作不设闸门」这条产品口径的一部分。
+ *
+ * 留下的限项都与「内容有多大」无关：
+ * - [MAX_ENTRIES] 约束的是内存里的条目表（每条约百字节），不是磁盘占用；
+ * - 路径三项约束的是「条目能把写入引到哪」，并与 tar 头部的可表达长度对齐；
+ * - [MAX_MANIFEST_BYTES] 是导出清单的解析上限；[MAX_DIRECTORY_ENTRIES] 是目录浏览的分页上限。
+ *
+ * 超限仍然一律**明确报错**，不截断、不部分导入。
  */
 object RuntimeMailboxLimits {
     /** 单次导入/导出的条目数上限（含目录与链接条目）。 */
     const val MAX_ENTRIES = 20_000
-
-    /** 单次导入/导出的内容总字节上限：512 MiB。 */
-    const val MAX_TOTAL_BYTES = 536_870_912L
-
-    /** 单个常规文件的字节上限：256 MiB。 */
-    const val MAX_FILE_BYTES = 268_435_456L
-
-    /** 归档文件自身的字节上限：512 MiB。 */
-    const val MAX_TAR_BYTES = 536_870_912L
 
     /** 条目相对路径的字符上限（与 `RuntimeWorkspaceFiles` 的口径一致）。 */
     const val MAX_PATH_CHARS = 240
@@ -87,8 +85,17 @@ object RuntimeMailboxLimits {
     /** 单个路径分段的字符上限（与 tar 头部与常见文件系统一致）。 */
     const val MAX_COMPONENT_CHARS = 255
 
-    /** manifest 文本的字节上限：8 MiB（覆盖 2 万条目绰绰有余）。 */
-    const val MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+    /**
+     * 清单文本的字节上限为 32 MiB。
+     *
+     * 它与「导入多大的内容」无关，只保护「把整份清单读进内存」这一步。2 万条目 × 最长路径
+     * 约 8 MiB，32 MiB 留了 4 倍余量，正常导出撞不到；再大就是在解析一份不可信的 JSON。
+     * 原来取 8 MiB 时，条目数满额 + 长路径的合法导出可能刚好越界，导入端会因此拒绝一份
+     * 自己刚写出来的清单。
+     */
+    const val MAX_MANIFEST_BYTES = 32 * 1024 * 1024
+
+    /** 摘要文件只包含哈希与文件名，读取最多 4 KiB。 */
     const val MAX_DIGEST_FILE_BYTES = 4 * 1024
 
     /** 单次目录浏览最多返回的条目数；超出时由目录快照的 truncated 标记说明。 */
@@ -133,7 +140,12 @@ internal object MailboxCodes {
     /** 条目数超过 [RuntimeMailboxLimits.MAX_ENTRIES]。 */
     const val ENTRY_LIMIT = "MAILBOX_ENTRY_LIMIT"
 
-    /** 总字节或单文件字节超过限额。 */
+    /**
+     * 总字节或单文件字节超过限额。
+     *
+     * 产品默认**不会出现**：`MailboxLimits` 的三个 size 字段默认 `Long.MAX_VALUE`（2026-11-25
+     * 起不限制用户导入大小）。这个码只在单元测试注入有限限额时才会被观察到。
+     */
     const val SIZE_LIMIT = "MAILBOX_SIZE_LIMIT"
 
     /** FIFO、设备节点、稀疏文件等不支持的条目类型。 */

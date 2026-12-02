@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSH Mobile · 文件管理：新建与删除的按钮口</title>
+<link rel="stylesheet" href="mockup.css">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-chev-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24" fill="currentColor"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/><path d="M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13"/><path d="M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><path d="M8 7l4-4 4 4"/><path d="M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4l-8 8"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.5 2.5 0 0 0-3.5-3.5L4 16z"/><path d="M14 7l3 3"/></symbol>
+    <symbol id="i-move" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6"/><path d="M9.5 14.5L12 17l2.5-2.5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 6V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h1"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/></symbol>
+    <symbol id="i-select" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h8"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13h4l1.5 2.5h5L16 13h4"/><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7v3a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7 9l2.5 2.5L7 14"/><path d="M12.5 15h4"/></symbol>
+  </defs>
+</svg>
+
+<!-- ==================== 浅色：主流程 ==================== -->
+<section class="stage light">
+  <header class="stage-head">
+    <div class="eyebrow">DSH Mobile · 文件管理</div>
+    <h1>新建一个入口，删除两级入口</h1>
+    <p>边界只占一句话，且全壳同一句；写入永远走右下角；删除永远要经过一次确认。</p>
+  </header>
+
+  <div class="row">
+
+    <!-- ---------- 01 浏览 ---------- -->
+    <figure class="shot">
+      <figcaption><span class="num">01</span> 浏览 · 范围一句话 <span class="tag">默认</span></figcaption>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span class="right"><i class="bar"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bar b4"></i><span class="batt"></span></span></div>
+        <div class="appbar">
+          <button class="icon-btn"><svg class="icon"><use href="#i-back"/></svg></button>
+          <div class="appbar-title">文件管理</div>
+          <button class="text-btn">选择</button>
+        </div>
+        <div class="segmented">
+          <div class="seg on">工作区</div>
+          <div class="seg">投递区</div>
+          <div class="seg">共享目录</div>
+        </div>
+        <div class="pathbar"><b>/root/1</b><span class="sep">/</span><span>notes</span></div>
+
+        <div class="content">
+          <div class="scope">
+            <div class="scope-body">
+              <p class="scope-line">你的空间：改完立刻生效，升级也保留。</p>
+              <p class="scope-sub"><span class="pill ok">用户空间</span><code>/root/1/notes</code></p>
+            </div>
+            <span class="scope-more">为什么<svg class="icon sm"><use href="#i-chev-down"/></svg></span>
+          </div>
+
+          <div class="section-head"><span>6 个项目 · 按名称</span><span>共 128 KB</span></div>
+          <div class="list">
+            <div class="row-item dir">
+              <span class="row-icon dir"><svg class="icon"><use href="#i-folder"/></svg></span>
+              <span class="row-main"><span class="row-name">archive</span><span class="row-meta">12 个文件 · 昨天</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">plan.md</span><span class="row-meta">4.2 KB · 2 分钟前</span></span>
+              <button class="row-more hot"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">schema.sql</span><span class="row-meta">11 KB · 今天 09:12</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">build.log</span><span class="row-meta">96 KB · 今天 08:40</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">notes.txt</span><span class="row-meta">1.1 KB · 昨天</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">photo.png</span><span class="row-meta">2.4 MB · 11月20日</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+          </div>
+          <p class="foot-note">点一行打开；右侧 <b>⋯</b> 是这一个文件的全部动作。</p>
+        </div>
+
+        <button class="fab"><svg class="icon lg"><use href="#i-plus"/></svg>新建</button>
+      </div>
+    </figure>
+
+    <!-- ---------- 02 新建 sheet ---------- -->
+    <figure class="shot">
+      <figcaption><span class="num">02</span> 新建 · 四项，写清楚落点 <span class="tag">点右下角</span></figcaption>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span class="right"><i class="bar"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bar b4"></i><span class="batt"></span></span></div>
+        <div class="appbar">
+          <button class="icon-btn"><svg class="icon"><use href="#i-back"/></svg></button>
+          <div class="appbar-title">文件管理</div>
+          <button class="text-btn">选择</button>
+        </div>
+        <div class="segmented">
+          <div class="seg on">工作区</div>
+          <div class="seg">投递区</div>
+          <div class="seg">共享目录</div>
+        </div>
+        <div class="pathbar"><b>/root/1</b><span class="sep">/</span><span>notes</span></div>
+        <div class="content">
+          <div class="scope">
+            <div class="scope-body">
+              <p class="scope-line">你的空间：改完立刻生效，升级也保留。</p>
+              <p class="scope-sub"><span class="pill ok">用户空间</span><code>/root/1/notes</code></p>
+            </div>
+            <span class="scope-more">为什么<svg class="icon sm"><use href="#i-chev-down"/></svg></span>
+          </div>
+          <div class="section-head"><span>6 个项目 · 按名称</span><span>共 128 KB</span></div>
+          <div class="list">
+            <div class="row-item dir">
+              <span class="row-icon dir"><svg class="icon"><use href="#i-folder"/></svg></span>
+              <span class="row-main"><span class="row-name">archive</span><span class="row-meta">12 个文件 · 昨天</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">plan.md</span><span class="row-meta">4.2 KB · 2 分钟前</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">schema.sql</span><span class="row-meta">11 KB · 今天 09:12</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">build.log</span><span class="row-meta">96 KB · 今天 08:40</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="scrim"></div>
+        <div class="sheet">
+          <div class="grabber"></div>
+          <div class="sheet-head">
+            <h3>新建</h3>
+            <button class="icon-btn ghost"><svg class="icon"><use href="#i-x"/></svg></button>
+          </div>
+          <p class="sheet-note">落到 /root/1/notes</p>
+          <div class="menu">
+            <button class="menu-row">
+              <span class="menu-icon primary"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="menu-text"><b>新建文件</b><small>空文本，写完可以直接让 Agent 读</small></span>
+            </button>
+            <button class="menu-row">
+              <span class="menu-icon"><svg class="icon"><use href="#i-folder"/></svg></span>
+              <span class="menu-text"><b>新建文件夹</b><small>在当前目录下建一层</small></span>
+            </button>
+            <button class="menu-row">
+              <span class="menu-icon"><svg class="icon"><use href="#i-upload"/></svg></span>
+              <span class="menu-text"><b>从手机上传</b><small>选文件后拷进当前目录，原文件不动</small></span>
+            </button>
+            <button class="menu-row">
+              <span class="menu-icon"><svg class="icon"><use href="#i-inbox"/></svg></span>
+              <span class="menu-text"><b>从投递区导入</b><small>解压一个 tar 到 mailbox-import</small></span>
+            </button>
+          </div>
+          <button class="sheet-cancel">取消</button>
+          <p class="sheet-foot">落到当前目录，不会动到别处。</p>
+        </div>
+      </div>
+    </figure>
+
+    <!-- ---------- 03 行动作 ---------- -->
+    <figure class="shot">
+      <figcaption><span class="num">03</span> 行动作 · 删除在最后 <span class="tag">点 ⋯</span></figcaption>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span class="right"><i class="bar"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bar b4"></i><span class="batt"></span></span></div>
+        <div class="appbar">
+          <button class="icon-btn"><svg class="icon"><use href="#i-back"/></svg></button>
+          <div class="appbar-title">文件管理</div>
+          <button class="text-btn">选择</button>
+        </div>
+        <div class="segmented">
+          <div class="seg on">工作区</div>
+          <div class="seg">投递区</div>
+          <div class="seg">共享目录</div>
+        </div>
+        <div class="pathbar"><b>/root/1</b><span class="sep">/</span><span>notes</span></div>
+        <div class="content">
+          <div class="scope">
+            <div class="scope-body">
+              <p class="scope-line">你的空间：改完立刻生效，升级也保留。</p>
+              <p class="scope-sub"><span class="pill ok">用户空间</span><code>/root/1/notes</code></p>
+            </div>
+            <span class="scope-more">为什么<svg class="icon sm"><use href="#i-chev-down"/></svg></span>
+          </div>
+          <div class="section-head"><span>6 个项目 · 按名称</span><span>共 128 KB</span></div>
+          <div class="list">
+            <div class="row-item dir">
+              <span class="row-icon dir"><svg class="icon"><use href="#i-folder"/></svg></span>
+              <span class="row-main"><span class="row-name">archive</span><span class="row-meta">12 个文件 · 昨天</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item active">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">plan.md</span><span class="row-meta">4.2 KB · 2 分钟前</span></span>
+              <button class="row-more hot"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">schema.sql</span><span class="row-meta">11 KB · 今天 09:12</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">build.log</span><span class="row-meta">96 KB · 今天 08:40</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="scrim"></div>
+        <div class="sheet">
+          <div class="grabber"></div>
+          <div class="file-head">
+            <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+            <span class="row-main">
+              <span class="name">plan.md</span>
+              <span class="meta">4.2 KB · 今天 09:38</span>
+              <span class="path">/root/1/notes/plan.md</span>
+            </span>
+          </div>
+          <div class="menu">
+            <button class="menu-row">
+              <span class="menu-icon"><svg class="icon"><use href="#i-open"/></svg></span>
+              <span class="menu-text"><b>打开</b></span>
+            </button>
+            <button class="menu-row">
+              <span class="menu-icon"><svg class="icon"><use href="#i-share"/></svg></span>
+              <span class="menu-text"><b>分享</b><small>交给其它应用，或发给别人</small></span>
+            </button>
+            <button class="menu-row">
+              <span class="menu-icon"><svg class="icon"><use href="#i-pencil"/></svg></span>
+              <span class="menu-text"><b>重命名</b></span>
+            </button>
+            <button class="menu-row">
+              <span class="menu-icon"><svg class="icon"><use href="#i-move"/></svg></span>
+              <span class="menu-text"><b>移动到…</b><small>仍然只在 <code>/root</code> 之内</small></span>
+            </button>
+          </div>
+          <div class="divider"></div>
+          <div class="menu">
+            <button class="menu-row danger">
+              <span class="menu-icon danger"><svg class="icon"><use href="#i-trash"/></svg></span>
+              <span class="menu-text"><b>删除</b><small>不能撤销，也不会进回收站</small></span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </figure>
+
+    <!-- ---------- 04 删除确认 ---------- -->
+    <figure class="shot">
+      <figcaption><span class="num">04</span> 删除确认 · 列出要删什么 <span class="tag">动词化</span></figcaption>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span class="right"><i class="bar"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bar b4"></i><span class="batt"></span></span></div>
+        <div class="appbar">
+          <button class="icon-btn"><svg class="icon"><use href="#i-back"/></svg></button>
+          <div class="appbar-title">文件管理</div>
+          <button class="text-btn">选择</button>
+        </div>
+        <div class="segmented">
+          <div class="seg on">工作区</div>
+          <div class="seg">投递区</div>
+          <div class="seg">共享目录</div>
+        </div>
+        <div class="pathbar"><b>/root/1</b><span class="sep">/</span><span>notes</span></div>
+        <div class="content">
+          <div class="scope">
+            <div class="scope-body">
+              <p class="scope-line">你的空间：改完立刻生效，升级也保留。</p>
+              <p class="scope-sub"><span class="pill ok">用户空间</span><code>/root/1/notes</code></p>
+            </div>
+            <span class="scope-more">为什么<svg class="icon sm"><use href="#i-chev-down"/></svg></span>
+          </div>
+          <div class="section-head"><span>6 个项目 · 按名称</span><span>共 128 KB</span></div>
+          <div class="list">
+            <div class="row-item dir">
+              <span class="row-icon dir"><svg class="icon"><use href="#i-folder"/></svg></span>
+              <span class="row-main"><span class="row-name">archive</span><span class="row-meta">12 个文件 · 昨天</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">plan.md</span><span class="row-meta">4.2 KB · 2 分钟前</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="scrim"></div>
+        <div class="dialog">
+          <h3>删除 2 个项目？</h3>
+          <p class="lead">其中一个是文件夹，里面的内容会一起删掉。</p>
+          <ul class="del-list">
+            <li><span>notes/plan.md</span><small>4.2 KB</small></li>
+            <li><span>notes/archive/</span><small>12 个文件</small></li>
+          </ul>
+          <div class="alert-line">
+            <svg class="icon sm"><use href="#i-alert"/></svg>
+            <span>删除不可撤销。引用这些文件的会话会读到缺失。</span>
+          </div>
+          <div class="dialog-actions">
+            <button class="btn ghost">取消</button>
+            <button class="btn danger">删除 2 个项目</button>
+          </div>
+        </div>
+      </div>
+    </figure>
+
+    <!-- ---------- 05 多选 ---------- -->
+    <figure class="shot">
+      <figcaption><span class="num">05</span> 多选 · 批量删除 <span class="tag">顶栏「选择」</span></figcaption>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span class="right"><i class="bar"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bar b4"></i><span class="batt"></span></span></div>
+        <div class="appbar select-mode">
+          <button class="text-btn">取消</button>
+          <div class="appbar-title">已选 2 项</div>
+          <button class="text-btn right">全选</button>
+        </div>
+        <div class="segmented">
+          <div class="seg on">工作区</div>
+          <div class="seg">投递区</div>
+          <div class="seg">共享目录</div>
+        </div>
+        <div class="pathbar"><b>/root/1</b><span class="sep">/</span><span>notes</span></div>
+        <div class="content">
+          <div class="scope">
+            <div class="scope-body">
+              <p class="scope-line">你的空间：改完立刻生效，升级也保留。</p>
+              <p class="scope-sub"><span class="pill ok">用户空间</span><code>/root/1/notes</code></p>
+            </div>
+            <span class="scope-more">为什么<svg class="icon sm"><use href="#i-chev-down"/></svg></span>
+          </div>
+          <div class="section-head"><span>已选 2 项 · 共 15 KB</span><span>取消全选</span></div>
+          <div class="list">
+            <div class="row-item selected">
+              <span class="row-check"><svg class="icon sm"><use href="#i-check"/></svg></span>
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">plan.md</span><span class="row-meta">4.2 KB · 2 分钟前</span></span>
+            </div>
+            <div class="row-item selected">
+              <span class="row-check"><svg class="icon sm"><use href="#i-check"/></svg></span>
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">schema.sql</span><span class="row-meta">11 KB · 今天 09:12</span></span>
+            </div>
+            <div class="row-item">
+              <span class="row-check"></span>
+              <span class="row-icon dir"><svg class="icon"><use href="#i-folder"/></svg></span>
+              <span class="row-main"><span class="row-name">archive</span><span class="row-meta">12 个文件 · 昨天</span></span>
+            </div>
+            <div class="row-item">
+              <span class="row-check"></span>
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">build.log</span><span class="row-meta">96 KB · 今天 08:40</span></span>
+            </div>
+            <div class="row-item">
+              <span class="row-check"></span>
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">notes.txt</span><span class="row-meta">1.1 KB · 昨天</span></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="selection-bar">
+          <button class="sel-action"><svg class="icon"><use href="#i-move"/></svg>移动</button>
+          <button class="sel-action"><svg class="icon"><use href="#i-copy"/></svg>复制</button>
+          <button class="sel-action"><svg class="icon"><use href="#i-share"/></svg>分享</button>
+          <button class="sel-action danger"><svg class="icon"><use href="#i-trash"/></svg>删除</button>
+        </div>
+      </div>
+    </figure>
+
+  </div>
+</section>
+
+<!-- ==================== 深色：边界与例外 ==================== -->
+<section class="stage dark">
+  <header class="stage-head">
+    <div class="eyebrow">Dark · 边界与例外</div>
+    <h1>同一句话，四种位置</h1>
+    <p>范围条在空目录、系统区与失效目录下都不换结构，只换颜色与句子的对象。</p>
+  </header>
+
+  <div class="row">
+
+    <!-- ---------- 06 范围展开 ---------- -->
+    <figure class="shot">
+      <figcaption><span class="num">06</span> 展开 · 三行讲完 <span class="tag">点「为什么」</span></figcaption>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span class="right"><i class="bar"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bar b4"></i><span class="batt"></span></span></div>
+        <div class="appbar">
+          <button class="icon-btn"><svg class="icon"><use href="#i-back"/></svg></button>
+          <div class="appbar-title">文件管理</div>
+          <button class="text-btn">选择</button>
+        </div>
+        <div class="segmented">
+          <div class="seg on">工作区</div>
+          <div class="seg">投递区</div>
+          <div class="seg">共享目录</div>
+        </div>
+        <div class="pathbar"><b>/root/1</b></div>
+        <div class="content">
+          <div class="scope">
+            <div class="scope-body">
+              <p class="scope-line">你的空间：改完立刻生效，升级也保留。</p>
+              <p class="scope-sub"><span class="pill ok">用户空间</span><code>/root/1</code></p>
+            </div>
+            <span class="scope-more">为什么<svg class="icon sm"><use href="#i-chev-down"/></svg></span>
+          </div>
+          <div class="list">
+            <div class="row-item dir">
+              <span class="row-icon dir"><svg class="icon"><use href="#i-folder"/></svg></span>
+              <span class="row-main"><span class="row-name">notes</span><span class="row-meta">6 个文件 · 今天</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">README.md</span><span class="row-meta">2.4 KB · 昨天</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item dir">
+              <span class="row-icon dir"><svg class="icon"><use href="#i-folder"/></svg></span>
+              <span class="row-main"><span class="row-name">.dsh-mobile</span><span class="row-meta">目录 · 6 个文件</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item dir">
+              <span class="row-icon dir"><svg class="icon"><use href="#i-folder"/></svg></span>
+              <span class="row-main"><span class="row-name">.dsh</span><span class="row-meta">目录 · 会话与设置</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="scrim"></div>
+        <div class="sheet">
+          <div class="grabber"></div>
+          <div class="sheet-head"><h3>改动会落到哪</h3></div>
+          <div class="scope-table">
+            <div class="tr">
+              <span class="k write">你的空间</span>
+              <span class="v"><code>/root</code><small>立刻生效；升级运行时整块保留。</small></span>
+            </div>
+            <div class="tr">
+              <span class="k read">运行时代码</span>
+              <span class="v"><code>/opt/dsh · /usr · /etc</code><small>可以改；下次更新会被覆盖，建议走插件或补丁。</small></span>
+            </div>
+            <div class="tr">
+              <span class="k hidden">共享存储</span>
+              <span class="v"><code>/sdcard</code><small>需要一次「所有文件访问」授权。</small></span>
+            </div>
+          </div>
+          <p class="sheet-foot">App 里没有额外闸门；Agent 仍受 dsh 沙箱限制。</p>
+        </div>
+      </div>
+    </figure>
+
+    <!-- ---------- 07 空态 ---------- -->
+    <figure class="shot">
+      <figcaption><span class="num">07</span> 空态 · 两个入口都直白 <span class="tag">新目录</span></figcaption>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span class="right"><i class="bar"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bar b4"></i><span class="batt"></span></span></div>
+        <div class="appbar">
+          <button class="icon-btn"><svg class="icon"><use href="#i-back"/></svg></button>
+          <div class="appbar-title">文件管理</div>
+          <button class="text-btn">选择</button>
+        </div>
+        <div class="segmented">
+          <div class="seg on">工作区</div>
+          <div class="seg">投递区</div>
+          <div class="seg">共享目录</div>
+        </div>
+        <div class="pathbar"><b>/root/1</b><span class="sep">/</span><span>scratch</span></div>
+        <div class="content">
+          <div class="scope">
+            <div class="scope-body">
+              <p class="scope-line">你的空间：改完立刻生效，升级也保留。</p>
+              <p class="scope-sub"><span class="pill ok">用户空间</span><code>/root/1/scratch</code></p>
+            </div>
+            <span class="scope-more">为什么<svg class="icon sm"><use href="#i-chev-down"/></svg></span>
+          </div>
+
+          <div class="empty">
+            <div class="empty-mark"><svg class="icon lg"><use href="#i-folder"/></svg></div>
+            <h3>这个目录还是空的</h3>
+            <p>新建一个文件，或从手机上传一个。<br>两者都会落在 <code style="font-family:'Cascadia Mono',monospace">/root/1/scratch</code>。</p>
+            <div class="empty-actions">
+              <button class="btn primary">新建文件</button>
+              <button class="btn ghost">从手机上传</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </figure>
+
+    <!-- ---------- 08 系统区 ---------- -->
+    <figure class="shot">
+      <figcaption><span class="num">08</span> 系统区 · 可改，会被覆盖 <span class="tag">无闸门</span></figcaption>
+      <div class="phone">
+        <div class="status"><span>9:41</span><span class="right"><i class="bar"></i><i class="bar b2"></i><i class="bar b3"></i><i class="bar b4"></i><span class="batt"></span></span></div>
+        <div class="appbar">
+          <button class="icon-btn"><svg class="icon"><use href="#i-back"/></svg></button>
+          <div class="appbar-title" style="font-family:'Cascadia Mono',monospace;font-size:15px;font-weight:600">/opt/dsh</div>
+          <span class="chip plain">运行时代码</span>
+        </div>
+        <div class="content" style="padding-top:8px">
+          <div class="scope code">
+            <div class="scope-body">
+              <p class="scope-line">运行时代码：改了下次更新会被覆盖。</p>
+              <p class="scope-note">所有动作都能用；每次更新会把这里换成新的。</p>
+            </div>
+            <span class="scope-more">为什么<svg class="icon sm"><use href="#i-chev-down"/></svg></span>
+          </div>
+
+          <div class="section-head"><span>18 个项目</span><span>共 612 MB</span></div>
+          <div class="list">
+            <div class="row-item dir">
+              <span class="row-icon dir"><svg class="icon"><use href="#i-folder"/></svg></span>
+              <span class="row-main"><span class="row-name">node_modules</span><span class="row-meta">目录 · 612 MB</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">package.json</span><span class="row-meta">1.8 KB · 11月18日</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-terminal"/></svg></span>
+              <span class="row-main"><span class="row-name">dsh.mjs</span><span class="row-meta">262 B · 11月18日</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+            <div class="row-item">
+              <span class="row-icon"><svg class="icon"><use href="#i-file"/></svg></span>
+              <span class="row-main"><span class="row-name">pnpm-lock.yaml</span><span class="row-meta">318 KB · 11月18日</span></span>
+              <button class="row-more"><svg class="icon"><use href="#i-more"/></svg></button>
+            </div>
+          </div>
+          <p class="foot-note">这里也能删改；<b>⋯</b> 里的动作和其他目录一样全。</p>
+        </div>
+
+        <button class="fab"><svg class="icon lg"><use href="#i-plus"/></svg>新建</button>
+      </div>
+    </figure>
+
+  </div>
+</section>
+
+<script>
+  if (location.hash === '#dark') document.body.classList.add('only-dark')
+  else document.body.classList.add('only-light')
+</script>
+</body>
+</html>

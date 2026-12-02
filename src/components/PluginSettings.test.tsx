@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PluginSettings } from './PluginSettings'
 import { createBrowserBridge } from '../platform/browser'
@@ -12,10 +13,24 @@ const catalog: PluginCatalog = { plugins: [
 ] }
 function setup(state = runtime, groups: PluginCatalog = catalog) {
   const bridge = { ...createBrowserBridge(), managePlugins: vi.fn().mockResolvedValue(groups), stopRuntime: vi.fn().mockResolvedValue({ ...runtime, phase: 'ready' }) }
-  render(<PluginSettings bridge={bridge} runtime={state} onBack={vi.fn()} onStopRuntime={async () => { await bridge.stopRuntime() }} />)
-  return bridge
+  const onGoHome = vi.fn()
+  function TestShell({ state }: { state: RuntimeState }) {
+    const [importing, setImporting] = useState(false)
+    return <PluginSettings bridge={bridge} runtime={state} importing={importing}
+      onOpenImport={() => setImporting(true)} onCloseImport={() => setImporting(false)} onGoHome={onGoHome} />
+  }
+  const { rerender, unmount } = render(<TestShell state={state} />)
+  return { ...bridge, onGoHome, unmount, setRuntime: (next: RuntimeState) => rerender(<TestShell state={next} />) }
 }
-beforeEach(async () => { await saveLanguage('zh-CN') })
+async function openImport(): Promise<HTMLElement> {
+  await waitFor(() => expect(screen.getByRole('button', { name: '导入插件' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: '导入插件' }))
+  return screen.findByRole('button', { name: '导入' })
+}
+beforeEach(async () => {
+  window.localStorage.clear()
+  await saveLanguage('zh-CN')
+})
 describe('应用外层插件管理', () => {
   it('Harness 错误状态下仍可展开文件和禁用子插件', async () => {
     const bridge = setup()
@@ -23,21 +38,31 @@ describe('应用外层插件管理', () => {
     fireEvent.click(summary)
     expect(screen.getByRole('region', { name: '官方插件' })).toBeInTheDocument()
     expect(screen.getByRole('region', { name: '第三方插件' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('checkbox', { name: '启用子插件 optional' }))
+    fireEvent.click(screen.getByRole('button', { name: '禁用子插件 optional' }))
     await waitFor(() => expect(bridge.managePlugins).toHaveBeenCalledWith({ operation: 'child', id: 'example-plugin', childId: 'optional', enabled: false }))
     expect(await screen.findByText('插件设置已保存，下次启动时生效')).toBeInTheDocument()
   })
-  it('运行中拒绝修改，显式停止后允许管理', async () => {
+  it('运行中仍能搜索，首页停止完成后才允许修改', async () => {
     const bridge = setup({ ...runtime, phase: 'running' })
-    fireEvent.click(await screen.findByText('example-plugin'))
-    expect(screen.getByRole('checkbox', { name: '启用文件 example-plugin' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: '停止运行环境' }))
-    await waitFor(() => expect(bridge.stopRuntime).toHaveBeenCalledOnce())
-    await waitFor(() => expect(screen.getByRole('checkbox', { name: '启用文件 example-plugin' })).toBeEnabled())
+    const toggle = await screen.findByRole('button', { name: /禁用插件包.*example-plugin/ })
+    expect(screen.getByRole('searchbox', { name: '搜索插件' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '导入插件' })).toBeDisabled()
+    expect(toggle).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '前往首页停止' }))
+    expect(bridge.onGoHome).toHaveBeenCalledOnce()
+    expect(bridge.stopRuntime).not.toHaveBeenCalled()
+    bridge.setRuntime({ ...runtime, phase: 'stopping' })
+    expect(toggle).toBeDisabled()
+    bridge.setRuntime({ ...runtime, phase: 'ready' })
+    expect(toggle).toBeEnabled()
+    fireEvent.click(toggle)
+    await waitFor(() => expect(bridge.managePlugins).toHaveBeenCalledWith({ operation: 'enable', id: 'example-plugin', enabled: false }))
   })
   it('提供应急入口，禁用第三方插件并保留官方包', async () => {
     const bridge = setup()
-    const button = await screen.findByRole('button', { name: '禁用全部第三方插件' })
+    await screen.findByText('example-plugin')
+    fireEvent.click(screen.getByRole('button', { name: '更多插件操作' }))
+    const button = screen.getByRole('button', { name: '禁用全部第三方插件' })
     fireEvent.click(button)
     expect(screen.getByText('要禁用全部第三方插件吗？')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '禁用' }))
@@ -60,7 +85,7 @@ describe('应用外层插件管理', () => {
     setup()
     fireEvent.click(await screen.findByText('example-plugin'))
     expect(screen.getByRole('heading', { name: 'Official plugins' })).toBeInTheDocument()
-    expect(screen.getByRole('checkbox', { name: 'Enable plugin optional' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /disable.*optional/i })).toBeInTheDocument()
   })
   it('显示运行时更新后的插件迁移结果', async () => {
     setup(runtime, {
@@ -74,7 +99,8 @@ describe('应用外层插件管理', () => {
 describe('插件导入与回滚', () => {
   it('按包名导入：来源为空时按钮禁用，成功后提示并清空输入', async () => {
     const bridge = setup()
-    const button = await screen.findByRole('button', { name: '导入' })
+    expect(screen.queryByRole('textbox', { name: '插件来源' })).not.toBeInTheDocument()
+    const button = await openImport()
     expect(button).toBeDisabled()
     fireEvent.change(screen.getByRole('textbox', { name: '插件来源' }), { target: { value: 'dsh-plugin-example' } })
     expect(button).toBeEnabled()
@@ -86,24 +112,26 @@ describe('插件导入与回滚', () => {
   })
   it('地址形态可带期望包名，随请求一起送给原生', async () => {
     const bridge = setup()
-    await screen.findByRole('button', { name: '导入' })
+    const button = await openImport()
     fireEvent.change(screen.getByRole('textbox', { name: '插件来源' }), { target: { value: 'https://example.com/plugin.tgz' } })
+    fireEvent.click(screen.getByText('预期包名（可选）'))
     fireEvent.change(screen.getByRole('textbox', { name: '预期包名' }), { target: { value: 'dsh-plugin-example' } })
-    fireEvent.click(screen.getByRole('button', { name: '导入' }))
+    fireEvent.click(button)
     await waitFor(() => expect(bridge.managePlugins).toHaveBeenCalledWith({ operation: 'import', source: 'https://example.com/plugin.tgz', id: 'dsh-plugin-example' }))
   })
   it('来源不合格时显示受控文案，不回显用户填的内容', async () => {
     const bridge = setup()
-    const button = await screen.findByRole('button', { name: '导入' })
+    const button = await openImport()
     fireEvent.change(screen.getByRole('textbox', { name: '插件来源' }), { target: { value: 'http://user:secret-payload@example.com/plugin.tgz' } })
     bridge.managePlugins.mockRejectedValueOnce({ code: 'PLUGIN_SOURCE_INVALID', message: '' })
     fireEvent.click(button)
-    expect(await screen.findByRole('alert')).toHaveTextContent('这个来源地址不可用')
-    expect(screen.queryByText(/secret-payload/)).not.toBeInTheDocument()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('这个来源地址不可用')
+    expect(alert).not.toHaveTextContent('secret-payload')
   })
   it('缺 git 与探测未确认是两条不同的提示，不许混为一谈', async () => {
     const bridge = setup()
-    const button = await screen.findByRole('button', { name: '导入' })
+    const button = await openImport()
     fireEvent.change(screen.getByRole('textbox', { name: '插件来源' }), { target: { value: 'git+https://example.com/repo.git' } })
     bridge.managePlugins.mockRejectedValueOnce({ code: 'PLUGIN_GIT_MISSING', message: '' })
     fireEvent.click(button)
@@ -131,9 +159,10 @@ describe('插件导入与回滚', () => {
     const blocks = thirdParty.getAllByRole('button', { name: '回滚到上一版本' })
     expect(blocks.at(-1)).toBeDisabled()
     expect(thirdParty.getByText('没有可回滚的上一版本：每个插件只保留最近一次更新前的那一版。')).toBeInTheDocument()
-    // 受保护的核心配置文件只能整体启用/禁用，不参与回滚：它的回滚按钮始终禁用。
+    // 受保护的核心配置文件不参与整体启停或回滚。
     const official = within(screen.getByRole('region', { name: '官方插件' }))
     fireEvent.click(official.getByText('@deepseek-ai/dsh-base'))
+    expect(official.queryByRole('button', { name: /禁用插件包/ })).not.toBeInTheDocument()
     expect(official.getByRole('button', { name: '回滚到上一版本' })).toBeDisabled()
     expect(bridge.managePlugins).toHaveBeenCalledWith({ operation: 'list' })
   })
@@ -158,7 +187,7 @@ describe('插件双状态呈现与补充链接', () => {
     }
     const bridge = setup(runtime, customCatalog)
     // catalog 由 managePlugins 异步返回，卡片要等第一轮 effect 落盘后才能查询。
-    const card = within((await screen.findByText('unlinked-plugin')).closest('details')!)
+    const card = within((await screen.findByText('unlinked-plugin')).closest('article')!)
     expect(card.getByText('当前环境：未链接', { exact: false })).toBeInTheDocument()
     expect(card.getByText('手机保留区：v2.1.0', { exact: false })).toBeInTheDocument()
     expect(card.getByText('待补充链接', { exact: false })).toBeInTheDocument()
@@ -177,7 +206,7 @@ describe('插件双状态呈现与补充链接', () => {
     fireEvent.click(update)
     expect(await screen.findByRole('alert')).toHaveTextContent('原生编译扩展（.node）')
   })
-  it('搜索与标签页过滤正确筛选条目', async () => {
+  it('收起式分类与包名、子插件搜索可以叠加', async () => {
     const customCatalog: PluginCatalog = {
       plugins: [
         { id: '@deepseek-ai/dsh-base', file: 'cordis.patch.yml', version: '1.0.0', enabled: true, protected: true, official: true, installed: true, readable: true, children: [] },
@@ -193,11 +222,34 @@ describe('插件双状态呈现与补充链接', () => {
     expect(screen.getByText('plugin-alpha')).toBeInTheDocument()
     expect(screen.queryByText('plugin-beta')).not.toBeInTheDocument()
 
-    // 清空搜索并切换到「待补充链接」Tab
-    fireEvent.change(searchInput, { target: { value: '' } })
-    fireEvent.click(screen.getByRole('tab', { name: '待补充链接' }))
+    const filter = screen.getByRole('button', { name: '按分类筛选' })
+    expect(filter).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(filter)
+    fireEvent.click(screen.getByRole('button', { name: '待补充链接' }))
+    expect(filter).toHaveAttribute('aria-expanded', 'false')
+    expect(searchInput).toHaveValue('Alpha Feature')
+    expect(screen.getByText('没有符合条件的插件')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '清空查找词' }))
     expect(screen.queryByText('plugin-alpha')).not.toBeInTheDocument()
     expect(screen.getByText('plugin-beta')).toBeInTheDocument()
+  })
+  it('离开插件页后记住隐藏或显示官方包的选择', async () => {
+    const initial = setup()
+    expect(await screen.findByRole('region', { name: '官方插件' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '隐藏官方包' }))
+    expect(screen.queryByRole('region', { name: '官方插件' })).not.toBeInTheDocument()
+    initial.unmount()
+
+    const reopened = setup()
+    expect(await screen.findByRole('region', { name: '第三方插件' })).toBeVisible()
+    expect(screen.queryByRole('region', { name: '官方插件' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '显示官方包' }))
+    expect(screen.getByRole('region', { name: '官方插件' })).toBeVisible()
+    reopened.unmount()
+
+    setup()
+    expect(await screen.findByRole('region', { name: '官方插件' })).toBeVisible()
+    expect(screen.getByRole('button', { name: '隐藏官方包' })).toBeEnabled()
   })
   it('清理历史孤立副本：RecoveryNotice 触发 prune 请求', async () => {
     const bridge = setup(runtime, {

@@ -1,0 +1,26 @@
+/* 旧 WebView 读不到 env() 和 :is() 时，保住输入区与弹窗的滚动范围。 */
+@supports not (padding-top: env(safe-area-inset-top)) {
+  :root {
+    --dsh-safe-top: 0px;
+    --dsh-safe-right: 0px;
+    --dsh-safe-bottom: 0px;
+    --dsh-safe-left: 0px;
+  }
+}
+
+@media (max-width: 720px) {
+  [data-phase] textarea,
+  [data-phase] [contenteditable='true'] {
+    max-height: 32vh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    word-wrap: break-word;
+  }
+
+  [role='dialog'],
+  [role='menu'],
+  [data-radix-popper-content-wrapper] {
+    max-height: calc(100vh - 16px);
+    max-width: calc(100vw - 16px);
+  }
+}

@@ -28,7 +28,8 @@ function state(extra: Partial<PluginRecoveryState>): PluginRecoveryState {
 
 function setup(catalog: PluginCatalog) {
   const bridge = { ...createBrowserBridge(), managePlugins: vi.fn().mockResolvedValueOnce(catalog) }
-  render(<PluginSettings bridge={bridge} runtime={runtime} onBack={vi.fn()} onStopRuntime={async () => { await bridge.stopRuntime() }} />)
+  render(<PluginSettings bridge={bridge} runtime={runtime} importing={false}
+    onOpenImport={vi.fn()} onCloseImport={vi.fn()} onGoHome={vi.fn()} />)
   return bridge
 }
 

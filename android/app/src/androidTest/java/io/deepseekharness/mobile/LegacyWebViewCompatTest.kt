@@ -8,6 +8,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.webkit.WebViewAssetLoader
@@ -21,12 +22,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * 在**真实系统 WebView** 里把 dsh 官方前端产物跑一遍，专抓「旧内核缺函数 / 解析失败」。
+ * 在系统 WebView 里检查应用外壳和内置对话页的启动。
  *
  * 为什么必须上设备：`scripts/webview-compat-scan.mjs` 只能静态数调用点，`node:vm` 里的假内核
  * 只能证明补丁语义。产品上真正发生的故障是「安卓 10 出厂 WebView（Chromium 74）把
  * `?.` 当 SyntaxError」和「点开面板报 `X is not a function`」——只有真的把产物塞进系统 WebView
- * 才看得见。CI 里这个用例挂在 API 29 模拟器上（见 `.github/workflows/android-build.yml`
+ * 才看得见。CI 里这个用例挂在 API 26、27、29 模拟器上（见 `.github/workflows/android-build.yml`
  * 的 `webview-android10` 作业，默认只在 workflow_dispatch 里跑）。
  *
  * 断言三件事：
@@ -39,6 +40,41 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class LegacyWebViewCompatTest {
+    @Test
+    fun shellRendersAndCanCallNativeBridge() {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val view = AtomicReference<WebView?>()
+            scenario.onActivity { activity -> view.set(activity.bridge.webView) }
+            assertTrue("应用外壳未渲染", waitForRootChildren(view.get()) > 0)
+
+            val bridgeReady = evaluate(view.get()) {
+                """
+                (function () {
+                    var root = document.documentElement;
+                    var runtime = window.Capacitor && window.Capacitor.Plugins.MobileRuntime;
+                    if (!runtime || typeof runtime.getAppLanguage !== 'function') return false;
+                    runtime.getAppLanguage().then(function (result) {
+                        root.setAttribute('data-bridge-check', typeof result.configured === 'boolean' ? 'ok' : 'invalid');
+                    }, function () { root.setAttribute('data-bridge-check', 'failed'); });
+                    return true;
+                })()
+                """
+            }
+            assertEquals("应用外壳未注册语言接口", "true", bridgeReady)
+
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            var result = ""
+            while (System.nanoTime() < deadline) {
+                result = evaluate(view.get()) {
+                    "document.documentElement.getAttribute('data-bridge-check')"
+                }
+                if (result != "null") break
+                Thread.sleep(100)
+            }
+            assertEquals("语言接口未返回有效结果", "ok", result)
+        }
+    }
+
     @Test
     fun harnessBundleBootsInSystemWebViewWithoutMissingFunctions() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()

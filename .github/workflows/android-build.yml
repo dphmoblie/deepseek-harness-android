@@ -15,7 +15,7 @@ on:
           - preview
           - stable
       webview_smoke:
-        description: '同时在 Android 10（API 29）模拟器上跑旧 WebView 兼容冒烟（约 15 分钟）'
+        description: '在 Android 8.0、8.1 和 10 模拟器上运行系统 WebView 兼容测试'
         required: false
         default: false
         type: boolean
@@ -33,7 +33,7 @@ env:
   # 应用版本号：与 android/app/build.gradle 的 versionName 保持一致。
   # CI 据此生成运行时版本与 Release 标签：预发布走 v<版本>-mobile-<run_number>，
   # 正式版（release_type=stable）直接用 v<版本>；发布说明取自 docs/releases/发布说明-<版本>.md（各版本改了什么写在那边，这里不重复）。
-  APP_VERSION: '0.4.6'
+  APP_VERSION: '0.4.7'
   GRADLE_VERSION: '8.11.1'
 
 jobs:
@@ -410,9 +410,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm --dir harness-web build
-          # The runtime bundle is rebuilt in this job. Generate the same
-          # Chromium 74 compatible tree that the checks job scans, then pass
-          # that tree to the rebuilder instead of packaging raw upstream JS.
+          # 打包派生前端，其中包括 Chromium 74 模块入口和 Chromium 58 经典入口。
           node scripts/downlevel-harness-frontend.mjs --quiet
           node scripts/webview-compat-scan.mjs --baseline android10-stock --strict dist-legacy
 
@@ -477,6 +475,9 @@ jobs:
           test -f node_modules/dshmarket/cordis.patch.yml
           node --input-type=module -e "const m = await import('dshmarket'); if (typeof m.apply !== 'function') throw new Error('dshmarket entry exports no apply()');"
           node -p "'bundled plugin market: dshmarket ' + require('dshmarket/package.json').version"
+
+      - name: 降级运行时内置客户端脚本
+        run: node scripts/downlevel-runtime-web-clients.mjs /tmp/dsh-root
 
       - name: Smoke-test real dsh web boot, plugin activation, auth preload, and node-pty on ARM64
         # 端到端真机同构冒烟：按与 rootfs 相同的 profile 布局和命令行参数顺序拉起 dsh web，
@@ -1241,17 +1242,20 @@ jobs:
             --base "${{ github.event.pull_request.base.sha || github.event.before }}" \
             --head "${{ github.sha }}"
 
-  # 安卓 10（API 29）真机口径的兼容冒烟：把官方前端产物加载进**系统 WebView**（该镜像自带
-  # Chromium 74），断言没有 SyntaxError / is not a function，且 HarnessPolyfill 补的 API 都在。
+  # 将打包产物加载到系统 WebView，覆盖 Android 8.0、8.1 和 10。
   # 用例见 android/app/src/androidTest/java/io/deepseekharness/mobile/LegacyWebViewCompatTest.kt。
   #
   # 只在手动触发且勾选 webview_smoke 时跑：模拟器冷启动 + NDK + 仪器测试约 15 分钟，
   # 挂在每次推送里不划算；每次推送的静态口径检查在 checks 作业里（约 5 秒）。
   webview-android10:
-    name: Legacy WebView smoke (Android 10 / API 29)
+    name: 旧 WebView 兼容测试（API ${{ matrix.api }}）
     if: github.event_name == 'workflow_dispatch' && inputs.webview_smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 27, 29]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -1288,6 +1292,9 @@ jobs:
       - name: Install runtime workspace dependencies for APK license assets
         run: pnpm --dir scripts/runtime-profile install --frozen-lockfile --ignore-scripts
 
+      - name: 构建并同步外壳
+        run: pnpm run android:sync
+
       - name: Set up JDK (pinned by README)
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.7.1
         with:
@@ -1313,7 +1320,6 @@ jobs:
       - name: Bootstrap Android Gradle wrapper
         run: node scripts/bootstrap-wrapper.mjs
 
-      # API 29 镜像自带的 WebView 是 Chromium 74——正是安卓 10 出厂机的内核版本。
       - name: Enable KVM group perms
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -1321,10 +1327,10 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run legacy WebView compatibility test on Android 10
+      - name: 运行系统 WebView 测试
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
-          api-level: 29
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_2
@@ -1333,13 +1339,13 @@ jobs:
           working-directory: android
           script: >-
             ./gradlew :app:connectedDebugAndroidTest -PdshWebViewSmoke=true
-            -Pandroid.testInstrumentationRunnerArguments.class=io.deepseekharness.mobile.LegacyWebViewCompatTest,io.deepseekharness.mobile.runtime.MailboxDirectoryExchangeTest,io.deepseekharness.mobile.runtime.RuntimeMaintenanceRecoveryInstrumentedTest,io.deepseekharness.mobile.runtime.RuntimeTerminalPluginBackupInstrumentedTest
+            -Pandroid.testInstrumentationRunnerArguments.class=io.deepseekharness.mobile.LegacyWebViewCompatTest,io.deepseekharness.mobile.runtime.ManagedFilesTest${{ matrix.api == 29 && ',io.deepseekharness.mobile.runtime.MailboxDirectoryExchangeTest,io.deepseekharness.mobile.runtime.RuntimeMaintenanceRecoveryInstrumentedTest,io.deepseekharness.mobile.runtime.RuntimeTerminalPluginBackupInstrumentedTest' || '' }}
 
       - name: Upload instrumented test reports
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: webview-android10-reports
+          name: webview-api-${{ matrix.api }}-reports
           path: |
             android/app/build/reports/androidTests
             android/app/build/outputs/androidTest-results

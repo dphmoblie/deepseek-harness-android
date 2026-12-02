@@ -9,10 +9,7 @@ class HarnessExitConfirmationPolicy(
     private val confirmationWindowMs: Long = DEFAULT_CONFIRMATION_WINDOW_MS,
 ) {
     enum class Decision {
-        /** WebView 仍有页面历史，交给页面自身回退。 */
-        WEB_BACK,
-
-        /** WebView 已到入口页，需要显示退出确认。 */
+        /** 显示退出确认，或保留已经显示的确认框并重新计时。 */
         PROMPT,
 
         /** 已在确认窗口内再次触发返回，允许退出。 */
@@ -21,12 +18,7 @@ class HarnessExitConfirmationPolicy(
 
     private var promptedAtMs: Long? = null
 
-    fun onBackPressed(canGoBack: Boolean, nowMs: Long): Decision {
-        if (canGoBack) {
-            reset()
-            return Decision.WEB_BACK
-        }
-
+    fun onBackPressed(nowMs: Long): Decision {
         val previousPromptAtMs = promptedAtMs
         if (previousPromptAtMs != null && isWithinWindow(previousPromptAtMs, nowMs)) {
             reset()

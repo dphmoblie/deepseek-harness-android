@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { arriveAtSettingsHome } from './__tests__/appTestHarness'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { beforeEachAppTest, bridge, FOREGROUND_SERVICE_SETTLE_MS, keepAlive, notInstalledState, openSettingsPage, readyState, runningState, settings } from './__tests__/appTestHarness'
@@ -670,16 +670,14 @@ describe('运行时版本管理', () => {
   const runtimeId = 'ubuntu-24.04-arm64-deepseek-harness'
 
   /**
-   * 进「版本管理」一级页：设置首页 → 版本管理。
-   *
-   * 版本管理已经不从「运行与后台」页里渲染，而是独立的一级页，所以断言前必须先走到那一屏。
-   * 两步都用有界等待：这一步依赖启动链把视图推到设置首页（与 `openSettingsPage` 同一条理由），
-   * 同步查询等于把成败押在启动链的时序上。
+   * 从设置首页进入「版本管理」，再打开「运行时版本」详情。
    */
   async function openVersionsPage(): Promise<void> {
     await screen.findByRole('heading', { name: '设置' }, { timeout: 5_000 })
     fireEvent.click(await screen.findByRole('button', { name: /版本管理/ }, { timeout: 5_000 }))
     await screen.findByRole('heading', { name: '版本管理' }, { timeout: 5_000 })
+    fireEvent.click(await screen.findByRole('button', { name: /^运行时版本/ }))
+    await screen.findByRole('heading', { level: 1, name: '运行时版本' })
   }
 
   /** 常见的三槽状态：当前 0.1.5-rc.2、上一版本 0.1.7-rc.2、内置版本未解压。 */
@@ -751,6 +749,8 @@ describe('运行时版本管理', () => {
     // 切换后「当前使用」换了人：状态里那一行必须重读，不能沿用旧值。
     expect(bridge.getState).toHaveBeenCalledTimes(2)
     // 重读的效果要看得见：回设置首页再进「诊断与日志」，已安装版本那一行已经换成新版本。
+    fireEvent.click(screen.getByRole('button', { name: '返回版本管理' }))
+    await screen.findByRole('heading', { level: 1, name: '版本管理' })
     fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
     await screen.findByRole('heading', { name: '设置' }, { timeout: 5_000 })
     await openSettingsPage('诊断与自检', '环境自检与设备能力')
@@ -776,6 +776,40 @@ describe('运行时版本管理', () => {
     expect(screen.getByRole('button', { name: '切换到上一版本' })).toBeEnabled()
   })
 
+  it('切换成功但刷新状态失败时保留新版本列表，并允许单独重试刷新', async () => {
+    bridge.getState.mockResolvedValue({ ...readyState })
+    bridge.getRuntimeVersions.mockResolvedValue(threeSlots)
+    bridge.switchRuntimeVersion.mockResolvedValue({
+      ...threeSlots,
+      versions: [
+        { ...threeSlots.versions[1], slot: 'current', active: true },
+        { ...threeSlots.versions[0], slot: 'previous', active: false },
+        threeSlots.versions[2],
+      ],
+    })
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openVersionsPage()
+    bridge.getState.mockRejectedValueOnce(new Error('状态读取超时'))
+    fireEvent.click(await screen.findByRole('button', { name: '切换到上一版本' }))
+
+    const panel = within(screen.getByRole('region', { name: '运行时版本管理' }))
+    const warning = await panel.findByText('版本已切换，暂时无法刷新运行时状态')
+    expect(warning).toBeVisible()
+    expect(screen.queryByText('状态读取超时')).not.toBeInTheDocument()
+    // 上一版操作换到了原先的当前版本行，证明页面采用了原生切换结果。
+    const previousRow = screen.getByRole('button', { name: '切换到上一版本' }).closest('.release-row')
+    expect(previousRow).toHaveTextContent('2026.08.17')
+
+    bridge.getState.mockResolvedValue({ ...readyState, installedVersion: '2026.09.01' })
+    const stateReads = bridge.getState.mock.calls.length
+    fireEvent.click(screen.getByRole('button', { name: '刷新运行时状态' }))
+
+    await waitFor(() => expect(warning).not.toBeInTheDocument())
+    expect(bridge.getState).toHaveBeenCalledTimes(stateReads + 1)
+    expect(bridge.switchRuntimeVersion).toHaveBeenCalledTimes(1)
+  })
+
   it('删除上一版本要先确认，确认后只删这份副本', async () => {
     bridge.getState.mockResolvedValue({ ...readyState })
     bridge.getRuntimeVersions.mockResolvedValue(threeSlots)
@@ -798,8 +832,9 @@ describe('运行时版本管理', () => {
 
     expect(await screen.findByText('已删除上一版本')).toBeVisible()
     expect(bridge.deleteRuntimeVersion).toHaveBeenCalledWith('previous')
-    // 删完就没有上一版本了：不能再给一个切不动的按钮，也要说清为什么。
-    expect(screen.getByRole('button', { name: '切换到上一版本' })).toBeDisabled()
+    // 删完就没有上一版本了，说明下次安装后才会自动保留。
+    expect(screen.queryByRole('button', { name: '切换到上一版本' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '删除上一版本' })).not.toBeInTheDocument()
     expect(screen.queryByText('上一版本')).toBeNull()
     expect(screen.getByText('暂无上一版本，安装新版后自动保留')).toBeVisible()
   })
@@ -824,37 +859,135 @@ describe('运行时版本管理', () => {
 })
 
 /**
- * 插件页的「停止运行环境」。
- *
- * 真机反馈：在插件页点停止后，顶部阶段徽章一直停在「正在停止」。
- * 成因不在原生停得不干净，而在**停止结果的送达方式**：原生只在开始停时推一次
- * `stopping` 事件，收尾阶段不再推事件，最终阶段只存在于 `stopRuntime()` 的返回值里。
- * 插件页若自己调桥并把返回值丢掉，外壳状态就永远停在 `stopping`。
+ * 原生只在开始停机时推送 `stopping` 事件。最终阶段由首页停机请求的返回值写回外壳，
+ * 插件页据此恢复编辑权限。
  */
-describe('插件页停止运行环境', () => {
+describe('插件页与外壳导航', () => {
   beforeEach(beforeEachAppTest)
 
-  it('停止后顶部阶段徽章不会卡在「正在停止」', async () => {
+  it('从插件页前往首页停止后，顶部阶段徽章和插件编辑权限同步更新', async () => {
     let listener: ((event: RuntimeProgress) => void) | undefined
+    let finishStop: (state: typeof readyState) => void = () => {}
     bridge.addRuntimeProgressListener.mockImplementationOnce((next: (event: RuntimeProgress) => void) => {
       listener = next
       return Promise.resolve({ remove: vi.fn().mockResolvedValue(undefined) })
     })
     bridge.getState.mockResolvedValue({ ...runningState })
     bridge.managePlugins.mockResolvedValue({ plugins: [] })
-    bridge.stopRuntime.mockResolvedValue({ ...readyState })
+    bridge.stopRuntime.mockImplementationOnce(() => new Promise(resolve => { finishStop = resolve }))
     render(<App />)
     await waitFor(() => expect(listener).toBeDefined())
 
-    // 原生开始停时的实时信号；旧实现只收到过这一条，于是界面停在过渡态。
+    fireEvent.click(await screen.findByRole('button', { name: '插件' }))
+    expect(screen.getByRole('button', { name: '导入插件' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '前往首页停止' }))
+    expect(bridge.stopRuntime).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: '停止' }))
+    await waitFor(() => expect(bridge.stopRuntime).toHaveBeenCalledOnce())
+
+    // 模拟真机只发送停机开始事件，在请求返回时补上最终阶段。
     act(() => listener?.({ phase: 'stopping', downloadedBytes: 0, totalBytes: 0 }))
     expect((await screen.findAllByText('正在停止')).length).toBeGreaterThan(0)
 
-    fireEvent.click(await screen.findByRole('button', { name: '插件' }))
-    fireEvent.click(await screen.findByRole('button', { name: '停止运行环境' }))
-
-    expect(await screen.findByText('运行环境已停止，可以管理插件')).toBeInTheDocument()
+    await act(async () => {
+      finishStop({ ...readyState })
+      await bridge.stopRuntime.mock.results[0].value
+    })
     await waitFor(() => expect(screen.queryByText('正在停止')).toBeNull())
     expect((await screen.findAllByText('已就绪')).length).toBeGreaterThan(0)
+    fireEvent.click(await screen.findByRole('button', { name: '插件' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '导入插件' })).toBeEnabled())
+  })
+
+  it('进入导入页后仍选中插件入口，返回时保留搜索词', async () => {
+    bridge.getState.mockResolvedValue({ ...readyState })
+    bridge.managePlugins.mockResolvedValue({ plugins: [] })
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '插件' }))
+    const nav = within(screen.getByRole('navigation', { name: '底部导航' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '导入插件' })).toBeEnabled())
+    fireEvent.change(screen.getByRole('searchbox', { name: '搜索插件' }), { target: { value: 'example-plugin' } })
+    fireEvent.click(screen.getByRole('button', { name: '导入插件' }))
+    expect(await screen.findByRole('heading', { name: '导入插件' })).toBeInTheDocument()
+    expect(nav.getByRole('button', { name: '插件' })).toHaveAttribute('aria-current', 'page')
+    expect(nav.getAllByRole('button', { current: 'page' })).toHaveLength(1)
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '返回插件管理' }))
+    expect(await screen.findByRole('searchbox', { name: '搜索插件' })).toHaveValue('example-plugin')
+    expect(bridge.managePlugins.mock.calls).toEqual([[{ operation: 'list' }]])
+  })
+})
+
+/**
+ * 缺少本机运行组件（真机反馈）。
+ *
+ * 现象：首页写着「缺少本机运行组件 / 请安装支持当前 arm64 设备的新版应用。」，卡片写着
+ * 「安装未完成」+ 一句通用的「运行环境操作失败，请重试…」，而**「重试安装」是灰的**：
+ * 卡片让用户重试，按钮却因为同一个原因不响应，用户拿不到任何能执行的动作。
+ *
+ * 成因是两件完全不同的事被合成了一句文案：
+ *  - 设备首选 ABI 不是 arm64-v8a —— 换安装包毫无用处，只能换设备；
+ *  - APK 的 nativeLibraryDir 里缺 libdsh_proot.so / libdsh_proot_loader.so —— 必须换官方安装包。
+ * 原生 `runnerAvailable()` 只回一个布尔，但前端手上已经有 `architecture`，足以分开。
+ * 这里锁住修好后的契约：原因分开说、按钮可点、点击不会发起注定被拒绝的安装。
+ */
+describe('缺少本机运行组件', () => {
+  beforeEach(beforeEachAppTest)
+
+  const ABI_MISMATCH_MESSAGE = '这台设备的首选 CPU 架构是 armeabi-v7a，内置 PRoot 运行器只有 arm64-v8a 版本；换装新版应用不会改变这一点。'
+  const MISSING_RUNNER_MESSAGE = '这个安装包里没有可用的 PRoot 运行器（libdsh_proot.so / libdsh_proot_loader.so 缺失或不可读）。请安装官方发布的 arm64 安装包。'
+
+  it('设备架构不是 arm64 时如实说明换装应用无用，并从按钮上给出这条说明', async () => {
+    bridge.getState.mockResolvedValue({
+      phase: 'error',
+      architecture: 'armeabi-v7a',
+      updateAvailable: false,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      runnerAvailable: false,
+      errorCode: 'RUNNER_UNAVAILABLE',
+    })
+    render(<App />)
+
+    expect(await screen.findByText('缺少本机运行组件')).toBeVisible()
+    expect(screen.getByText(ABI_MISMATCH_MESSAGE)).toBeVisible()
+
+    const retry = screen.getByRole('button', { name: /重试安装/ })
+    // 死按钮就是真机上的死局：卡片说「请重试」，按钮却点不动，也就没有任何一处会解释原因。
+    expect(retry).toBeEnabled()
+
+    fireEvent.click(retry)
+    // 卡片 + 提示条各一条：同一句话从现在起有两个可见来源，用户点得动也读得到。
+    await waitFor(() => expect(screen.getAllByText(ABI_MISMATCH_MESSAGE).length).toBeGreaterThanOrEqual(2))
+    // 原生侧第一件事就是拒绝（RuntimeInstaller 的前置检查），不该发起这次注定失败的安装。
+    expect(bridge.install).not.toHaveBeenCalled()
+  })
+
+  it('架构是 arm64 但安装包缺运行器时指向安装包本身', async () => {
+    bridge.getState.mockResolvedValue({
+      phase: 'error',
+      architecture: 'arm64-v8a',
+      updateAvailable: false,
+      downloadedBytes: 0,
+      totalBytes: 0,
+      runnerAvailable: false,
+      errorCode: 'RUNNER_UNAVAILABLE',
+    })
+    render(<App />)
+
+    expect(await screen.findByText(MISSING_RUNNER_MESSAGE)).toBeVisible()
+    // 架构正常时不能把责任推给设备架构。
+    expect(screen.queryByText(ABI_MISMATCH_MESSAGE)).toBeNull()
+    expect(screen.getByRole('button', { name: /重试安装/ })).toBeEnabled()
+  })
+
+  it('运行组件可用时不再显示这条提示', async () => {
+    bridge.getState.mockResolvedValue({ ...notInstalledState })
+    render(<App />)
+
+    expect(await screen.findByRole('button', { name: '安装运行环境' })).toBeEnabled()
+    expect(screen.queryByText('缺少本机运行组件')).toBeNull()
   })
 })

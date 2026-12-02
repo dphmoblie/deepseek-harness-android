@@ -2,6 +2,7 @@ import appMark from './assets/app-mark.png'
 import { readLanguage, saveLanguage, t, useLanguage } from './i18n'
 import { colorMixSupported } from './legacyWebView'
 import { formatByteCount as formatBytes, formatDuration, useDownloadTelemetry } from './downloadTelemetry'
+import { useHarnessVersionActivity } from './harnessVersionActivity'
 import { PluginSettings } from './components/PluginSettings'
 import { ApplicationPicker } from './components/ApplicationPicker'
 import { VirtualScreenSettings } from './components/VirtualScreenSettings'
@@ -23,14 +24,13 @@ import { FilesScreen, type FilesRoot } from './screens/FilesScreen'
 import { RuntimeSelfCheckPanel } from './screens/RuntimeSelfCheckPanel'
 import { PermissionGuideDialog, RepairDialog, ResetDialog, UpdateDialog } from './screens/Dialogs'
 import { keepAliveGuideResolved, overlayFailureGuide, overlayGuideResolved, type PermissionGuide } from './ui/permissionGuide'
-import { RuntimeVersionsScreen } from './screens/RuntimeVersionsScreen'
+import { RuntimeVersionsScreen, VersionsPage, type VersionDetailPage } from './screens/RuntimeVersionsScreen'
 import { lazy, Suspense, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { triggerHaptic } from './platform/haptics'
 import { errorMessage, runtimeErrorMessage, type NoticeTone } from './ui/messages'
 import { formatRecordedAt } from './ui/formatTime'
 import {
   FILES_STORAGE_DIRECTORY_BUSY_ID,
-  FILES_STORAGE_FOLDER_CREATE_BUSY_ID,
   STORAGE_DIR_ADD_BUSY_ID,
   STORAGE_DIR_CANCELLED,
   storageDirErrorCode,
@@ -53,6 +53,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  FolderArchive,
   FolderInput,
   Gauge,
   HardDrive,
@@ -61,6 +62,7 @@ import {
   LogIn,
   Loader2,
   LockKeyhole,
+  Package,
   Palette,
   Pencil,
   Play,
@@ -106,7 +108,7 @@ import { observeKeyboardInset } from './keyboardInset'
 import { applyShellFontScale, SHELL_FONT_BASELINE_PX } from './shellFont'
 import { acknowledgeAutomationDisclaimer, isAutomationDisclaimerAcknowledged } from './accessibilityDisclaimer'
 import { acknowledgeAppDisclaimer, isAppDisclaimerAcknowledged } from './appDisclaimer'
-import { assertMailboxSubdirectory, validateAccessibilityPasswordInput } from './platform/validation'
+import { validateAccessibilityPasswordInput } from './platform/validation'
 import {
   type SelfCheckOperation,
   type SelfCheckReport,
@@ -192,7 +194,9 @@ type AppView =
   | 'terminal'
   | 'environment'
   | 'plugins'
+  | 'plugins-import'
   | 'versions'
+  | VersionDetailPage
   | 'files'
 
 /** 设置二级与三级页：按用途分层组织，避免不同类型或超长选项堆在同一屏。 */
@@ -219,6 +223,8 @@ type SettingsPage =
   | 'diagnostics-log'
   | 'diagnostics-capability'
   | 'about'
+  | 'versions'
+  | VersionDetailPage
 
 const SETTINGS_PAGE_META: Record<SettingsPage, { title: string; hint: string; view: AppView; parent?: SettingsPage }> = {
   models: { title: '模型与密钥', hint: '账号登录、供应商与 API Key', view: 'settings-models' },
@@ -244,9 +250,25 @@ const SETTINGS_PAGE_META: Record<SettingsPage, { title: string; hint: string; vi
   'diagnostics-log': { title: '日志记录与导出', hint: '诊断记录开关、保留天数、查看与分享', view: 'settings-diagnostics-log', parent: 'diagnostics' },
   'diagnostics-capability': { title: '环境自检与设备能力', hint: '运行时自检、修复与设备能力检测', view: 'settings-diagnostics-capability', parent: 'diagnostics' },
   about: { title: '关于与反馈', hint: '问题反馈、交流群与免责说明', view: 'settings-about' },
+  versions: { title: '版本管理', hint: '运行时版本、Harness 版本、快照与应用更新', view: 'versions' },
+  'versions-runtime': { title: '运行时版本', hint: '切换上一版或恢复内置环境', view: 'versions-runtime', parent: 'versions' },
+  'versions-harness': { title: 'Harness 上游版本', hint: '安装官方 dsh，管理默认版本', view: 'versions-harness', parent: 'versions' },
+  'versions-snapshots': { title: '数据备份', hint: '创建、恢复与管理本机备份', view: 'versions-snapshots', parent: 'versions' },
+  'versions-update': { title: '应用更新', hint: '检查更新与设置更新频道', view: 'versions-update', parent: 'versions' },
+  'versions-preservation': { title: '数据保留', hint: '查看并取回更新保留的数据', view: 'versions-preservation', parent: 'versions' },
+  'versions-residue': { title: '运行时占用与残留', hint: '统计占用并清理可回收残留', view: 'versions-residue', parent: 'versions' },
 }
 
 const SETTINGS_PAGES: SettingsPage[] = Object.keys(SETTINGS_PAGE_META) as SettingsPage[]
+const VERSION_PAGE_ICONS = {
+  'versions-runtime': HardDrive,
+  'versions-harness': Package,
+  'versions-snapshots': FolderArchive,
+  'versions-update': Smartphone,
+  'versions-preservation': ShieldCheck,
+  'versions-residue': Database,
+} satisfies Record<VersionDetailPage, typeof HardDrive>
+const VERSION_DETAIL_PAGES = Object.keys(VERSION_PAGE_ICONS) as VersionDetailPage[]
 
 function settingsPageOf(view: AppView): SettingsPage | null {
   const entry = SETTINGS_PAGES.find(page => SETTINGS_PAGE_META[page].view === view)
@@ -393,8 +415,8 @@ const SETTINGS_HOME_ENTRIES: SettingsHomeEntry[] = [
   {
     id: 'versions',
     group: 'runtime',
-    title: '版本管理',
-    hint: '运行时版本、Harness 版本、快照与应用更新',
+    title: SETTINGS_PAGE_META.versions.title,
+    hint: SETTINGS_PAGE_META.versions.hint,
     keywords: ['版本', 'version', '运行时版本', '上一版本', '回退', '切回', '切换', '回滚', '降级', '升级', '更新', '测试版', 'beta', '快照', '备份', '残留', '清理', 'dsh', 'apk', 'previous', 'rollback', 'switch', 'snapshot', 'update'],
     target: { kind: 'view', view: 'versions' },
     icon: <RotateCcw size={20} />,
@@ -590,7 +612,7 @@ const APP_VIEWS: AppView[] = [
   'terminal',
   'environment',
   'plugins',
-  'versions',
+  'plugins-import',
   'files',
 ]
 
@@ -678,9 +700,68 @@ interface Notice {
 }
 
 
+/**
+ * 内置 PRoot 运行器唯一支持的 ABI。
+ *
+ * 与原生 `RuntimeStore.RUNNER_ABI`（`android/.../runtime/RuntimeStore.kt`）以及
+ * `android/app/build.gradle` 的 `abiFilters 'arm64-v8a'` 是同一个值：三处改一处就得同时改。
+ */
+const RUNNER_ABI = 'arm64-v8a'
+
+/** 首次状态还没回来时的架构占位值（即 `EMPTY_RUNTIME.architecture`），不是真实读数。 */
+const PENDING_ARCHITECTURE = '检测中'
+
+/**
+ * 「缺少本机运行组件」的两类原因。
+ *
+ * 原生 `RuntimeStore.runnerAvailable()` 只回一个布尔，失败分支有两处：设备首选 ABI 不是
+ * arm64-v8a，或者 APK 的 `nativeLibraryDir` 里缺 `libdsh_proot.so` / `libdsh_proot_loader.so`。
+ * 两者的处置完全相反——前者换安装包毫无用处、只能换设备；后者必须换官方安装包——所以不能
+ * 合成一句「请安装支持当前 arm64 设备的新版应用」：在架构不符的设备上，那句话只会把用户
+ * 推去找一个永远不会存在的安装包。
+ *
+ * 前端已经拿到了 `architecture`（原生取 `Build.SUPPORTED_ABIS.first()`），因此不用改原生
+ * 协议就能分开。状态还没到位时返回 `null`：占位架构不能替用户断言原因。
+ */
+function runnerIssue(runtime: RuntimeState): 'abi' | 'library' | null {
+  if (runtime.runnerAvailable) return null
+  if (runtime.architecture === RUNNER_ABI) return 'library'
+  if (runtime.architecture === PENDING_ARCHITECTURE) return null
+  return 'abi'
+}
+
+/** 运行组件不可用时的说明：按原因给出真正能做的下一步。 */
+function runnerIssueMessage(runtime: RuntimeState): string {
+  return runnerIssue(runtime) === 'abi'
+    ? t("这台设备的首选 CPU 架构是 {0}，内置 PRoot 运行器只有 arm64-v8a 版本；换装新版应用不会改变这一点。", runtime.architecture)
+    : t("这个安装包里没有可用的 PRoot 运行器（libdsh_proot.so / libdsh_proot_loader.so 缺失或不可读）。请安装官方发布的 arm64 安装包。")
+}
+
+/** 环境详情里「运行组件」那一行的值：不可用时带上原因，别只留一个「不可用」。 */
+function runnerStatusLabel(runtime: RuntimeState): string {
+  if (runtime.runnerAvailable) return t("可用")
+  switch (runnerIssue(runtime)) {
+    case 'abi': return t("不可用（设备架构不是 arm64-v8a）")
+    case 'library': return t("不可用（安装包缺少运行器）")
+    default: return t("不可用")
+  }
+}
+
+/**
+ * 错误文案后面的原始错误码。
+ *
+ * 前端只登记了原生全部受控码的一部分，命中不了就落到「运行环境操作失败，请重试；若仍然失败，
+ * 请查看「诊断与日志」。」这句通用文案上，用户照着截图反馈时也说不清是哪一条。把码原样附在
+ * 后面，下一次报障就能直接定位（诊断日志里的 `RUNTIME_PHASE|phase=error|code=…` 同一口径）。
+ */
+function RuntimeErrorCode({ code }: { code: string | undefined }) {
+  if (code === undefined) return null
+  return <> <code className="error-code">{code}</code></>
+}
+
 const EMPTY_RUNTIME: RuntimeState = {
   phase: 'not-installed',
-  architecture: '检测中',
+  architecture: PENDING_ARCHITECTURE,
   updateAvailable: false,
   downloadedBytes: 0,
   totalBytes: 0,
@@ -960,6 +1041,10 @@ interface AppSidebarProps {
   onNavigate: (view: AppView) => void
 }
 
+function isPluginView(view: AppView): boolean {
+  return view === 'plugins' || view === 'plugins-import'
+}
+
 /**
  * 外壳导航轨道：窄屏保留图标，宽屏显示文字。
  *
@@ -970,7 +1055,7 @@ function AppSidebar({ activeView, onNavigate }: AppSidebarProps) {
   // 「版本管理」也归在设置轨道高亮里：它是从设置首页进入的一级页，底部导航不该看起来像「没进设置」。
   // 「文件管理」与「版本管理」是从设置首页进入的一级页：底部导航/侧栏仍算在设置里，
   // 否则用户进到这两页会觉得「我没在设置里」。
-  const settingsActive = isSettingsView(activeView) || activeView === 'environment' || activeView === 'terminal' || activeView === 'versions' || activeView === 'files'
+  const settingsActive = isSettingsView(activeView) || activeView === 'environment' || activeView === 'terminal' || activeView === 'files'
   const item = (view: AppView, label: string, icon: ReactNode, active: boolean, className = '') => (
     <button
       className={`sidebar-item ${active ? 'is-active' : ''} ${className}`}
@@ -999,7 +1084,7 @@ function AppSidebar({ activeView, onNavigate }: AppSidebarProps) {
       </button>
       <nav className="sidebar-nav">
         {item('conversation', '对话', <MessageSquare size={20} />, activeView === 'conversation')}
-        {item('plugins', '插件管理', <Blocks size={20} />, activeView === 'plugins')}
+        {item('plugins', '插件管理', <Blocks size={20} />, isPluginView(activeView))}
       </nav>
       <div className="sidebar-bottom">
         {item('settings', '应用设置', <Settings2 size={20} />, settingsActive)}
@@ -1012,8 +1097,8 @@ function AppSidebar({ activeView, onNavigate }: AppSidebarProps) {
 function BottomNavigation({ activeView, onNavigate }: AppSidebarProps) {
   const items: { view: AppView; label: string; icon: ReactNode; active: boolean }[] = [
     { view: 'conversation', label: '首页', icon: <MessageSquare size={20} />, active: activeView === 'conversation' || activeView === 'sessions' },
-    { view: 'plugins', label: '插件', icon: <Blocks size={20} />, active: activeView === 'plugins' },
-    { view: 'settings', label: '设置', icon: <Settings2 size={20} />, active: isSettingsView(activeView) || activeView === 'environment' || activeView === 'terminal' || activeView === 'versions' || activeView === 'files' },
+    { view: 'plugins', label: '插件', icon: <Blocks size={20} />, active: isPluginView(activeView) },
+    { view: 'settings', label: '设置', icon: <Settings2 size={20} />, active: isSettingsView(activeView) || activeView === 'environment' || activeView === 'terminal' || activeView === 'files' },
   ]
   return (
     <nav className="bottom-navigation" aria-label={t('底部导航')}>
@@ -1199,7 +1284,7 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
             {versionBusy
               ? t("版本操作完成后才能打开对话，请等待当前操作结束。")
               : runtime.phase === 'error'
-              ? runtimeErrorMessage(runtime.errorCode)
+              ? <>{runtimeErrorMessage(runtime.errorCode)}<RuntimeErrorCode code={runtime.errorCode} /></>
               : transitioning
               ? `${formatBytes(runtime.downloadedBytes)} / ${formatBytes(runtime.totalBytes)}`
               : installed
@@ -1236,14 +1321,19 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
         )}
 
         <div className="launch-actions">
+          {/*
+            运行组件不可用时**不禁用**这几个按钮：禁用后界面只剩一句提示，用户点不动任何东西，
+            也拿不到原因（真机反馈：卡片说「请重试」，按钮却是灰的）。改成可点，由
+            requestRuntimeInstall()/repairRuntime() 的守卫当场按原因说明为什么装不了。
+          */}
           {!installed && !transitioning && (
-            <button className="button button-primary" type="button" onClick={onInstall} disabled={busy !== null || versionBusy || !runtime.runnerAvailable}>
+            <button className="button button-primary" type="button" onClick={onInstall} disabled={busy !== null || versionBusy}>
               {busy === 'install' ? <Loader2 className="spin" size={18} /> : <Download size={18} />}
               {runtime.phase === 'error' ? t("重试安装") : t("安装运行环境")}
             </button>
           )}
           {updateAvailable && (
-            <button className="button button-primary" type="button" onClick={onUpdate} disabled={busy !== null || versionBusy || !runtime.runnerAvailable}>
+            <button className="button button-primary" type="button" onClick={onUpdate} disabled={busy !== null || versionBusy}>
               <RefreshCw size={18} />{t("更新运行环境")}</button>
           )}
           {installed && !transitioning && busy !== 'launch' && (
@@ -1276,10 +1366,11 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
         </div>
       )}
 
-      {!runtime.runnerAvailable && (
+      {/* 两种原因的下一步不同，所以这里不能再用一条合并文案；详见 runnerIssue()。 */}
+      {runnerIssue(runtime) !== null && (
         <div className="inline-alert warning" role="alert">
           <AlertTriangle size={19} />
-          <div><strong>{t("缺少本机运行组件")}</strong><span>{t("请安装支持当前 arm64 设备的新版应用。")}</span></div>
+          <div><strong>{t("缺少本机运行组件")}</strong><span>{runnerIssueMessage(runtime)}</span></div>
         </div>
       )}
       {installed && !transitioning && <SessionManager embedded disabled={busy !== null || versionBusy || settingsRestarting} onBack={() => undefined} onOpenHarness={onOpenSession} />}
@@ -1424,13 +1515,13 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, s
 
         <div className="runtime-actions">
           {!installed && !inProgress && (
-            <button className="button button-primary" type="button" onClick={onInstall} disabled={busy !== null || harnessVersionBusy || !runtime.runnerAvailable || (bundledSource && runtime.errorCode === 'RUNTIME_SOURCE_NEEDED')}>
+            <button className="button button-primary" type="button" onClick={onInstall} disabled={busy !== null || harnessVersionBusy}>
               {busy === 'install' ? <Loader2 className="spin" size={18} /> : <CloudDownload size={18} />}
               {bundledSource ? t("安装内置环境") : t("下载并安装")}
             </button>
           )}
           {runtime.updateAvailable && installed && !inProgress && (
-            <button className="button button-primary" type="button" onClick={onUpdate} disabled={busy !== null || harnessVersionBusy || runtime.phase === 'running' || !runtime.runnerAvailable}>
+            <button className="button button-primary" type="button" onClick={onUpdate} disabled={busy !== null || harnessVersionBusy || runtime.phase === 'running'}>
               <RefreshCw size={18} />{runtime.phase === 'running' ? t("停止后更新") : t("更新运行环境")}
             </button>
           )}
@@ -1445,7 +1536,7 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, s
               {t("停止")}</button>
           )}
           {canRepair && (
-            <button className="button button-secondary" type="button" onClick={onRepair} disabled={busy !== null || !runtime.runnerAvailable || repairUnavailable}>
+            <button className="button button-secondary" type="button" onClick={onRepair} disabled={busy !== null || repairUnavailable}>
               <Wrench size={18} />
               {t("保留数据修复")}</button>
           )}
@@ -1473,7 +1564,7 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, s
       {runtime.phase === 'error' && (
         <div className="inline-alert danger" role="alert">
           <AlertTriangle size={19} />
-          <div><strong>{installed ? t("运行环境启动失败") : t("安装未完成")}</strong><span>{runtimeErrorMessage(runtime.errorCode)}</span></div>
+          <div><strong>{installed ? t("运行环境启动失败") : t("安装未完成")}</strong><span>{runtimeErrorMessage(runtime.errorCode)}<RuntimeErrorCode code={runtime.errorCode} /></span></div>
         </div>
       )}
 
@@ -1482,7 +1573,7 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, s
         <div className="detail-list">
           <div className="detail-row"><span><Cpu size={18} />{t("架构")}</span><strong>{t(runtime.architecture)}</strong></div>
           <div className="detail-row"><span><Database size={18} />{t("运行时大小")}</span><strong>{formatBytes(runtime.totalBytes)}</strong></div>
-          <div className="detail-row"><span><Gauge size={18} />{t("运行组件")}</span><strong>{runtime.runnerAvailable ? t("可用") : t("不可用")}</strong></div>
+          <div className="detail-row"><span><Gauge size={18} />{t("运行组件")}</span><strong>{runnerStatusLabel(runtime)}</strong></div>
           <div className="detail-row"><span><LockKeyhole size={18} />{t("网络访问")}</span><strong>{t(pageNetworkAccessLabel(pageNetworkAccess))}</strong></div>
         </div>
       </section>
@@ -4273,7 +4364,8 @@ export function App() {
    * 这个状态必须活在 App 而不是版本页：用户离开版本页后操作不会停，原生生命周期锁仍被占着。
    * 首页与环境页据此提前禁用启动/修复；真正兜底的是原生 `startHarness` 的快速失败。
    */
-  const [harnessVersionBusy, setHarnessVersionBusy] = useState(false)
+  const { activity: harnessActivity, onActivityChange: onHarnessActivityChange } = useHarnessVersionActivity(runtimeBridge)
+  const harnessVersionBusy = harnessActivity !== null
   const [runtimeVersionBusy, setRuntimeVersionBusy] = useState(false)
   /*
    * 读取 Harness 版本列表也占原生长操作闸门。它与安装/切换分开计数：
@@ -4665,6 +4757,8 @@ export function App() {
         triggerHaptic('light')
         if (activeView === 'settings') {
           backToView('conversation')
+        } else if (activeView === 'plugins-import') {
+          backToView('plugins')
         } else if (activeView === 'terminal') {
           backToView(previousViewRef.current ?? 'settings-device-shizuku')
         } else {
@@ -5332,6 +5426,12 @@ export function App() {
       notify(t("版本操作正在进行，请等待完成后再安装或更新运行环境。"), 'error')
       return
     }
+    // 运行组件不可用时原生第一件事就是拒绝（`RuntimeInstaller` 的前置检查会抛 RUNNER_UNAVAILABLE），
+    // 所以不必发起一次注定失败的安装。这里当场按原因说明：设备架构不符，还是安装包缺运行器。
+    if (!runtime.runnerAvailable) {
+      notify(runnerIssueMessage(runtime), 'error')
+      return
+    }
     if (runtimeInstalled(runtime)) {
       setPendingInstall({ source, version, bundled })
       return
@@ -5358,6 +5458,11 @@ export function App() {
   const repairRuntime = useCallback(() => {
     if (versionOperationBusy) {
       notify(t("版本操作正在进行，请等待完成后再修复运行环境。"), 'error')
+      return
+    }
+    // 与安装同一条规则：缺运行器时原生必然拒绝，先按原因说清，别让按钮沉默。
+    if (!runtime.runnerAvailable) {
+      notify(runnerIssueMessage(runtime), 'error')
       return
     }
     void run('repair', async isCurrent => {
@@ -5389,7 +5494,7 @@ export function App() {
         notify(success, 'success')
       }
     }, undefined, undefined, INSTALL_WATCHDOG_MS)
-  }, [versionOperationBusy, notify, run])
+  }, [versionOperationBusy, notify, run, runtime])
 
   const confirmPendingInstall = useCallback(() => {
     if (pendingInstall === null) return
@@ -5687,13 +5792,14 @@ export function App() {
 
   /** 切换成功后重新读运行时状态：已安装版本与阶段都变了，不能沿用旧值。 */
   const refreshRuntimeState = useCallback(async () => {
-    runtimeStateRevision.current += 1
-    setRuntime(await runtimeBridge.getState())
+    const revision = ++runtimeStateRevision.current
+    const next = await withBridgeTimeout(runtimeBridge.getState(), BOOT_STATE_TIMEOUT_MS)
+    if (runtimeStateRevision.current === revision) setRuntime(next)
   }, [])
 
   /**
    * 停止运行环境。`returnToSettings` 决定停完回不回设置首页：
-   * 插件页与版本管理页都要留在原地继续操作，不能把用户弹走。
+   * 版本管理页停机后留在原处。插件页依赖这里回写的运行阶段解锁管理操作。
    *
    * 停止的**最终阶段只存在于这次调用的返回值里**：原生只在开始停时推一次 `stopping`
    * 事件，收尾（`refreshIdle`）不再推事件。所以任何调用方都必须走这里、由外壳写回快照；
@@ -5720,8 +5826,6 @@ export function App() {
 
   const stopRuntime = useCallback(() => { void stopRuntimeAction(true) }, [stopRuntimeAction])
   const stopRuntimeForVersions = useCallback(() => { void stopRuntimeAction(false) }, [stopRuntimeAction])
-  /** 插件页的停止：不跳页，但同样要把快照写回外壳（见 [stopRuntimeAction] 的注释）。 */
-  const stopRuntimeForPlugins = useCallback(() => stopRuntimeAction(false), [stopRuntimeAction])
 
   const confirmReset = useCallback(() => {
     // 重置同样会停掉正在运行的运行时：这也是用户在本应用里主动发起的停止。
@@ -6143,7 +6247,15 @@ export function App() {
    * 必须由用户点击触发（没有任何自动搬运路径）：导入会替换工作区里的落点目录，
    * 静默执行会让用户在自己的工作区里看到来历不明的目录。
    */
-  const importMailbox = useCallback(() => {
+  const importMailbox = useCallback((archiveName?: string, fromInbox = false) => {
+    if (fromInbox) {
+      void runArchiveTransfer('import', async () => {
+        const result = await runtimeBridge.importMailbox(archiveName === undefined ? undefined : { archiveName })
+        setLastMailboxImport(result)
+        void readMailbox().catch(() => {})
+      }, t('归档已导入工作区'))
+      return
+    }
     if (filesRoot.kind === 'storage') {
       const entry = storageDirs?.entries.find(item => item.guestPath === filesRoot.guestPath && item.path === filesRoot.path)
       if (!entry?.available || storageDirectoryReadFailed || storageDirectory?.guestPath !== entry.guestPath) return
@@ -6152,6 +6264,7 @@ export function App() {
       void runArchiveTransfer('import', async () => {
         const result = await runtimeBridge.importMailbox({
           guestPath,
+          ...(archiveName === undefined ? {} : { archiveName }),
           ...(sourceDirectory === undefined ? {} : { sourceDirectory }),
         })
         setLastMailboxImport(result)
@@ -6165,10 +6278,11 @@ export function App() {
     if (mailbox?.available !== true || mailboxDirectoryReadFailed || mailboxDirectory?.root !== root) return
     const sourceDirectory = mailboxDirectory.path
     void runArchiveTransfer('import', async () => {
-      const result = root === 'inbox' && sourceDirectory === undefined
+      const result = root === 'inbox' && sourceDirectory === undefined && archiveName === undefined
         ? await runtimeBridge.importMailbox()
         : await runtimeBridge.importMailbox({
           root,
+          ...(archiveName === undefined ? {} : { archiveName }),
           ...(sourceDirectory === undefined ? {} : { sourceDirectory }),
         })
       setLastMailboxImport(result)
@@ -6179,7 +6293,7 @@ export function App() {
   }, [filesRoot, mailbox, mailboxDirectory, mailboxDirectoryReadFailed, readMailbox, runArchiveTransfer, storageDirectory, storageDirectoryReadFailed, storageDirs])
 
   /**
-   * 一键导出：工作区 → 当前目录（outbox 或已授权共享目录）的 tar + manifest + sha256；
+   * 一键导出：工作区 → 当前投递区或共享目录，生成 tar、清单及校验值。
    * 同样必须由用户点击触发。
    */
   const exportMailbox = useCallback(() => {
@@ -6197,12 +6311,12 @@ export function App() {
     }
     const root = filesRoot.root
     if (mailbox?.available !== true || mailboxDirectoryReadFailed || mailboxDirectory?.root !== root) return
-    const destinationDirectory = root === 'outbox' ? mailboxDirectory.path : undefined
+    const destinationDirectory = mailboxDirectory.path
     void runArchiveTransfer('export', async () => {
-      const result = await runtimeBridge.exportMailbox(undefined, destinationDirectory)
+      const result = await runtimeBridge.exportMailbox(undefined, destinationDirectory, { root })
       setLastMailboxExport(result)
       void readCurrentFilesDirectory().catch(() => {})
-    }, t("投递区已导出到 outbox"))
+    }, t("工作区已导出到当前目录"))
   }, [filesRoot, mailbox, mailboxDirectory, mailboxDirectoryReadFailed, readCurrentFilesDirectory, runArchiveTransfer, storageDirectory, storageDirectoryReadFailed, storageDirs])
 
   /** 重新检查文件与挂载目录可用性：用户在系统设置里授权后手动触发，避免反复进出页面。 */
@@ -6249,12 +6363,11 @@ export function App() {
     const root = filesRootRef.current
     void run(`external-file-${action}`, async isCurrent => {
       try {
-        await runtimeBridge.externalFileAction({
-          source: root.kind,
-          ...(root.kind === 'mailbox' ? { root: root.root } : { guestPath: root.guestPath }),
-          path,
+        await runtimeBridge.managedFileAction(
+          root.kind === 'mailbox' ? { place: root.root } : { place: 'shared', guestPath: root.guestPath },
           action,
-        })
+          path,
+        )
       } catch (error) {
         /*
          * 「列表里点得到、复制时却打不开」是**目录快照过期**的典型形态：文件被别的应用移走，
@@ -6282,51 +6395,7 @@ export function App() {
    * **单层**的：目标是「当前目录下的一个名字」，写成 `a/b` 会把子目录悄悄建到别处。
    * 两条链路真正的差别只有最后那次桥调用；原生侧同样是同一份实现（CREATE_NEW 语义，不覆盖）。
    */
-  const createFilesFolder = useCallback(() => {
-    if (busyRef.current !== null) return
-    const browsingMailbox = filesRoot.kind === 'mailbox'
-    if (browsingMailbox && mailbox?.available !== true) return
-    const directory = browsingMailbox
-      ? mailboxDirectory?.root === filesRoot.root ? mailboxDirectory : null
-      : storageDirectory?.guestPath === filesRoot.guestPath && storageDirs?.entries.some(entry => entry.guestPath === filesRoot.guestPath && entry.path === filesRoot.path && entry.available) ? storageDirectory : null
-    if (directory === null || (browsingMailbox ? mailboxDirectoryReadFailed : storageDirectoryReadFailed)) return
-    if (filesRoot.kind === 'storage' && !storageDirs?.entries.some(entry => entry.guestPath === filesRoot.guestPath && entry.path === filesRoot.path && entry.available)) return
-    const currentPath = directory.path
-    const raw = window.prompt(t("请输入新文件夹名称（仅支持单层名称）"))
-    if (raw === null) return
-    const name = raw.trim()
-    const target = currentPath ? `${currentPath}/${name}` : name
-    try {
-      const normalized = assertMailboxSubdirectory(target)
-      if (normalized === undefined || normalized.split('/').length !== (currentPath ? currentPath.split('/').length + 1 : 1)) {
-        throw new Error('文件夹名称格式无效')
-      }
-    } catch (error) {
-      notify(errorMessage(error), 'error')
-      return
-    }
-    if (filesRoot.kind === 'mailbox') {
-      const root = filesRoot.root
-      void run('mailbox-folder-create', async isCurrent => {
-        const next = await runtimeBridge.createMailboxFolder(root, target)
-        if (!isCurrent()) return
-        if (next.root !== root) throw new Error('投递区目录响应与请求不一致')
-        setMailboxDirectory(next)
-        setMailboxDirectoryReadFailed(false)
-      }, t("投递区文件夹已创建"))
-      return
-    }
-    const guestPath = filesRoot.guestPath
-    void run(FILES_STORAGE_FOLDER_CREATE_BUSY_ID, async isCurrent => {
-      const next = await runtimeBridge.createStorageFolder(guestPath, target)
-      if (!isCurrent()) return
-      if (next.guestPath !== guestPath || !storageDirs?.entries.some(entry => entry.guestPath === guestPath && entry.path === filesRoot.path && entry.available)) {
-        throw new Error('共享目录响应与请求不一致')
-      }
-      setStorageDirectory(next)
-      setStorageDirectoryReadFailed(false)
-    }, t("文件夹已创建"))
-  }, [filesRoot, mailbox, mailboxDirectory, mailboxDirectoryReadFailed, notify, run, storageDirectory, storageDirectoryReadFailed, storageDirs])
+
 
   /**
    * 目录白名单操作（添加/移除）的统一收口。
@@ -6390,21 +6459,46 @@ export function App() {
       case 'terminal':
         return <TerminalScreen bridge={runtimeBridge} fontSize={settings?.terminalFontSize ?? 14} operationBusy={versionOperationBusy} onAuthorize={requestShizukuPermission} onBack={() => backToView(previousViewRef.current ?? 'settings-device-shizuku')} onConnect={connectShizuku} onError={terminalError} onOpenEnvironment={() => setActiveView('environment')} onOpenShizuku={openShizuku} runtime={runtime} shizuku={shizuku} />
       case 'plugins':
-        // 停环境必须经外壳转手：停止的最终阶段只在返回值里，插件页直接调桥会让
-        // 顶部阶段徽章永远停在「正在停止」。
-        return <PluginSettings bridge={runtimeBridge} runtime={runtime} onBack={() => backToView('settings')} onStopRuntime={stopRuntimeForPlugins} />
+      case 'plugins-import':
+        return <PluginSettings
+          bridge={runtimeBridge}
+          runtime={runtime}
+          operationBusy={busy !== null || versionOperationBusy}
+          importing={activeView === 'plugins-import'}
+          onOpenImport={() => setActiveView('plugins-import')}
+          onCloseImport={() => backToView('plugins')}
+          onGoHome={() => setActiveView('conversation')}
+        />
       case 'environment':
         return <EnvironmentScreen busy={busy} bundledSource={settings === null || settings.manifestUrl.trim() === ''} harnessVersionBusy={versionOperationBusy} runtime={runtime} settingsRestarting={settingsRestarting} onBack={() => backToView('settings')} onInstall={installRuntime} onInstallOnline={installOnlineRuntime} onReset={() => setResetOpen(true)} onRepair={() => setRepairOpen(true)} onStart={() => launchHarness()} onStop={stopRuntime} onUpdate={requestRuntimeUpdate} pageNetworkAccess={settings?.pageNetworkAccess} />
       case 'versions':
         return (
+          <VersionsPage title={SETTINGS_PAGE_META.versions.title} overview onBack={() => backToView('settings')}>
+            <div className="version-entry-list">
+              {VERSION_DETAIL_PAGES.map(page => {
+                const Icon = VERSION_PAGE_ICONS[page]
+                return <SettingsPageRow key={page} icon={<Icon size={20} aria-hidden="true" />} page={page} onOpen={() => setActiveView(page)} />
+              })}
+            </div>
+          </VersionsPage>
+        )
+      case 'versions-runtime':
+      case 'versions-harness':
+      case 'versions-snapshots':
+      case 'versions-update':
+      case 'versions-preservation':
+      case 'versions-residue':
+        return (
         <RuntimeVersionsScreen
+          page={activeView}
+          title={SETTINGS_PAGE_META[activeView].title}
           runtime={runtime}
-          harnessVersionBusy={harnessVersionBusy}
-          onHarnessVersionBusyChange={setHarnessVersionBusy}
+          harnessActivity={harnessActivity}
+          onHarnessActivityChange={onHarnessActivityChange}
           onHarnessListBusyChange={reportHarnessListBusy}
           runtimeBusy={busy !== null || runtimeVersionBusy}
           onStopHarness={stopRuntimeForVersions}
-          externalBusy={harnessVersionBusy || busy !== null}
+          externalBusy={harnessVersionBusy || harnessListBusy > 0 || busy !== null}
           onBusyChange={setRuntimeVersionBusy}
           loadVersions={loadRuntimeVersions}
           switchVersion={switchRuntimeVersion}
@@ -6412,7 +6506,7 @@ export function App() {
 
           refreshRuntime={refreshRuntimeState}
           notify={notify}
-          onBack={() => backToView('settings')}
+          onBack={() => backToView('versions')}
           loadSnapshots={loadSessionSnapshots}
           createSnapshot={createSessionSnapshot}
           restoreSnapshot={restoreSessionSnapshot}
@@ -6430,7 +6524,7 @@ export function App() {
         />
       )
       case 'files':
-        return <FilesScreen archiveTransfer={archiveTransfer} busy={busy} failedDirectoryPath={failedFilesDirectoryPath} filesRoot={filesRoot} lastMailboxExport={lastMailboxExport} lastMailboxImport={lastMailboxImport} mailbox={mailbox} mailboxDirectory={mailboxDirectory} mailboxDirectoryReadFailed={mailboxDirectoryReadFailed} mailboxReadFailed={mailboxReadFailed} storageAccess={storageAccess} storageDirectory={storageDirectory} storageDirectoryReadFailed={storageDirectoryReadFailed} storageDirs={storageDirs} storageDirsReadFailed={storageDirsReadFailed} onAddStorageDirectory={addStorageDirectory} onBack={() => backToView('settings')} onCreateFilesFolder={createFilesFolder} onExternalFileAction={externalFileAction} onExportMailbox={exportMailbox} onImportMailbox={importMailbox} onOpenAllFilesAccess={openAllFilesAccessSettings} onOpenFilesDirectory={openFilesDirectory} onRefreshMailbox={refreshMailbox} onRemoveStorageDirectory={removeStorageDirectory} onSelectFilesRoot={selectFilesRoot} />
+        return <FilesScreen archiveTransfer={archiveTransfer} busy={busy} failedDirectoryPath={failedFilesDirectoryPath} filesRoot={filesRoot} lastMailboxExport={lastMailboxExport} lastMailboxImport={lastMailboxImport} mailbox={mailbox} mailboxDirectory={mailboxDirectory} mailboxDirectoryReadFailed={mailboxDirectoryReadFailed} mailboxReadFailed={mailboxReadFailed} storageAccess={storageAccess} storageDirectory={storageDirectory} storageDirectoryReadFailed={storageDirectoryReadFailed} storageDirs={storageDirs} storageDirsReadFailed={storageDirsReadFailed} onAddStorageDirectory={addStorageDirectory} onBack={() => backToView('settings')} onExternalFileAction={externalFileAction} onExportMailbox={exportMailbox} onImportMailbox={importMailbox} onOpenAllFilesAccess={openAllFilesAccessSettings} onOpenFilesDirectory={openFilesDirectory} onRefreshMailbox={refreshMailbox} onRemoveStorageDirectory={removeStorageDirectory} onSelectFilesRoot={selectFilesRoot} />
       case 'settings':
         return <SettingsHomeScreen busy={busy} launchBlocked={versionOperationBusy || settingsRestarting} diagnostic={diagnostic} keepAlive={keepAlive} runtime={runtime} shizuku={shizuku} onLaunch={() => launchHarness()} onOpenPage={openSettings} onOpenView={setActiveView} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenDisclaimer={openDisclaimerViewer} />
       default: {
@@ -6497,8 +6591,8 @@ export function App() {
           </div>
         </header>
 
-        {/* 切换页面后从顶部重新渲染，不保留上一页的滚动位置。 */}
-        <main className="app-main" key={activeView}>{screen}</main>
+        {/* 插件列表与导入页共享目录和筛选状态，由插件页自行管理视图切换。 */}
+        <main className="app-main" key={isPluginView(activeView) ? 'plugins' : activeView}>{screen}</main>
       </div>
       <BottomNavigation activeView={activeView} onNavigate={setActiveView} />
 
@@ -6522,7 +6616,10 @@ export function App() {
           onDismiss={appUpdateReminder.dismiss}
           onUpdate={() => {
             appUpdateReminder.dismiss()
+            if (activeView === 'versions-update') return
+            // 从提醒直达详情时也保留父页，让系统返回键先回版本管理。
             setActiveView('versions')
+            setActiveView('versions-update')
           }}
         />
       )}

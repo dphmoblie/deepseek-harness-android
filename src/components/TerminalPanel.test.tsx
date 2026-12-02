@@ -214,6 +214,26 @@ afterEach(() => {
 })
 
 describe('终端面板的握手窗口缓冲', () => {
+  it('旧 WebView 缺少尺寸观察器时仍会连接终端，并在窗口变化后同步行列', async () => {
+    vi.stubGlobal('ResizeObserver', undefined)
+    const handshake = createHandshake()
+    const resizeTerminal = vi.fn().mockResolvedValue(undefined)
+    const { container, unmount } = render(<TerminalPanel
+      bridge={{ ...handshake.bridge, resizeTerminal }} fontSize={14} kind="ubuntu" onError={vi.fn()}
+    />)
+    const host = container.querySelector('.terminal-canvas')
+    if (host === null) throw new Error('没有找到终端容器')
+    Object.defineProperties(host, { clientWidth: { value: 320 }, clientHeight: { value: 400 } })
+    await waitFor(() => expect(handshake.hasStarted()).toBe(true))
+    await handshake.settle('session-a')
+    expect(resizeTerminal).toHaveBeenCalledTimes(1)
+
+    window.dispatchEvent(new Event('resize'))
+    await waitFor(() => expect(resizeTerminal).toHaveBeenCalledTimes(2))
+    expect(resizeTerminal).toHaveBeenLastCalledWith('session-a', 80, 24)
+    unmount()
+  })
+
   it('窗口内超过旧上限（32 条）的突发输出逐字节按序补齐，不丢内容', async () => {
     const handshake = createHandshake()
     const onError = await renderPanel(handshake)

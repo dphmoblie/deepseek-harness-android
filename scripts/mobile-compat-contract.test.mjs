@@ -1091,16 +1091,14 @@ test('Harness WebView serves the system file chooser and keeps page-initiated lo
   assert.match(activity, /ActivityResultContracts\.OpenMultipleDocuments\(\)/)
   assert.match(activity, /it\.scheme == ContentResolver\.SCHEME_CONTENT/)
 
-  // 回调必须恰好回传一次：取消/销毁时回传 null，否则该 input 永久停在"等待选择文件"。
+  // 系统结果回到发起它的网页请求；页面切换时结束旧回调，等待原选择器返回后再接新请求。
   const delivery = activity.match(
     /private fun deliverFileChooserResult\(uris: List<Uri>\) \{([\s\S]*?)\n {4}\}/,
   )?.[1] ?? ''
-  assert.ok(delivery.length > 0, 'deliverFileChooserResult must exist')
-  assert.match(delivery, /pendingFileChooser = null/)
-  assert.match(delivery, /callback\.onReceiveValue\(/)
-  assert.match(delivery, /accepted\.takeIf \{ it\.isNotEmpty\(\) \}\?\.toTypedArray\(\)/)
+  assert.match(delivery, /fileChooser\.finish\(\)[\s\S]*replyFileChooser\(callback, uris\)/)
+  assert.match(activity, /callback\.onReceiveValue\(accepted\.takeIf \{ it\.isNotEmpty\(\) \}\?\.toTypedArray\(\)\)/)
   // 销毁时必须清掉挂起的选择请求。
-  assert.match(activity, /deliverFileChooserResult\(emptyList\(\)\)[\s\S]{0,400}?webView\.webChromeClient = null/)
+  assert.match(activity, /cancelFileChooserCallback\(\)[\s\S]{0,400}?webView\.webChromeClient = null/)
 
   // 页面自身发起的非回环请求仍然被拦成 403：放开 content 访问不等于放开任意 provider 读取。
   // 允许条件依次是「本机回环 / 市场白名单 / 用户显式选的网络访问档位」，三者都不命中时兜底
@@ -1113,6 +1111,15 @@ test('Harness WebView serves the system file chooser and keeps page-initiated lo
   assert.match(activity, /return blockedResponse\(\)/)
   // 未显式传档位时默认只连本机：调用方漏传不能变成「放开全部」。
   assert.match(activity, /private val pageNetwork: \(\) -> PageNetworkAccess = \{ PageNetworkAccess\.APP \}/)
+})
+
+test('悬浮球会话在首次导航前按源安装兼容脚本并在加载后补偿', async () => {
+  const service = await readFile(resolve(
+    appRoot,
+    'android/app/src/main/java/io/deepseekharness/mobile/OverlayBallService.kt',
+  ), 'utf8')
+  assert.match(service, /HarnessPolyfill\.installDocumentStart\(web, origin\.originRule\(\)\)[\s\S]{0,640}?web\.loadUrl\(entry\)/)
+  assert.match(service, /onMainFrameLoaded = \{ loaded ->[\s\S]{0,240}?HarnessPolyfill\.apply\(loaded\)/)
 })
 
 test('插件市场只读资源必须落在严格主机白名单内', async () => {

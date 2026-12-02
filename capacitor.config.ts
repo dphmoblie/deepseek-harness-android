@@ -9,6 +9,8 @@ const config: CapacitorConfig = {
     cleartext: false,
   },
   android: {
+    // Android 8.0 出厂 Chromium 58 使用本地经典脚本入口。
+    minWebViewVersion: 58,
     allowMixedContent: false,
     backgroundColor: '#111315',
     /*

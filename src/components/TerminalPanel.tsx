@@ -7,6 +7,7 @@ import { Terminal } from '@xterm/xterm'
 // （Vite 会为入口的静态依赖生成 modulepreload），首屏会白下 ~290 KB 的终端代码。
 import '@xterm/xterm/css/xterm.css'
 import { CheckCircle2, Copy, Loader2 } from 'lucide-react'
+import { copyPlainText } from '../platform/clipboard'
 import { triggerHaptic } from '../platform/haptics'
 import type { RuntimeBridge, TerminalChunk, TerminalExit, TerminalKind } from '../platform/types'
 
@@ -150,7 +151,7 @@ export function TerminalPanel({ bridge, fontSize, kind, onError }: TerminalPanel
     }
     if (text === '') return
     try {
-      await navigator.clipboard.writeText(text)
+      await copyPlainText(text)
       triggerHaptic('success')
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1500)
@@ -329,11 +330,14 @@ export function TerminalPanel({ bridge, fontSize, kind, onError }: TerminalPanel
       }
     }
 
-    const resizeObserver = new ResizeObserver(() => {
+    const scheduleFit = (): void => {
       window.cancelAnimationFrame(resizeFrame)
       resizeFrame = window.requestAnimationFrame(fit)
-    })
-    resizeObserver.observe(container)
+    }
+    // 旧 WebView 没有尺寸观察器。窗口缩放仍会调整终端行列数，初次布局由握手流程处理。
+    const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleFit) : undefined
+    if (resizeObserver === undefined) window.addEventListener('resize', scheduleFit)
+    else resizeObserver.observe(container)
 
     void (async () => {
       try {
@@ -413,7 +417,8 @@ export function TerminalPanel({ bridge, fontSize, kind, onError }: TerminalPanel
       setKeyBarDisabled(true)
       activeSessionRef.current = { send: () => {} }
       pending.clear()
-      resizeObserver.disconnect()
+      if (resizeObserver === undefined) window.removeEventListener('resize', scheduleFit)
+      else resizeObserver.disconnect()
       window.cancelAnimationFrame(resizeFrame)
       listenerRemovers.forEach(remove => { void remove() })
       if (sessionId !== undefined) void bridge.closeTerminal(sessionId).catch(() => undefined)

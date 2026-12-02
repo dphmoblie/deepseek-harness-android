@@ -46,6 +46,10 @@ internal object HarnessPolyfill {
      *   `Element.prototype.replaceChildren`（86）
      */
     const val SCRIPT: String = """(function () {
+  // 首段服务注入脚本使用 globalThis，旧 WebView 在模块入口前就需要这一别名。
+  if (typeof globalThis === 'undefined' && typeof window !== 'undefined') {
+    Object.defineProperty(window, 'globalThis', { configurable: true, writable: true, value: window });
+  }
   /*
    * ES2023 的数组副本方法：只复制、不原地改。旧 WebView 没有它们时，
    * 官方前端的模型列表会直接抛 "groups.toSorted is not a function"。

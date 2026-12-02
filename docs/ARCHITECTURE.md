@@ -125,7 +125,9 @@ The Ubuntu terminal always starts a manifest-validated fixed entrypoint through 
   历史见底时 `moveTaskToBack(true)` 把任务退到后台，**不** `finish()` Activity，
   正在运行的本机运行时与 WebView 状态原样保留。Capacitor 7 的 `BridgeActivity` 本身没有
   `onBackPressed` 实现，因此不存在「既 goBack 又 finish」的双重处理。
-- `HarnessActivity` 的返回语义不变：有历史先后退，没有历史则回到外壳管理界面。
+- `HarnessActivity` 的系统返回键与手势打开退出确认框。点击「返回应用」，或在两秒内再次返回，
+  会切回管理界面并将当前 DSH 页面留在后台。超过两秒再次返回会保留确认框并重新计时。
+  会话和文件面板使用各自的网页控件。系统返回不遍历 WebView 历史。
 
 ## 设置草稿与未保存的输入
 

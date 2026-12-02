@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import {
   BASELINES,
   SYNTAX_FEATURES,
@@ -20,6 +21,8 @@ import {
   unsupportedAt,
 } from './webview-compat-contract.mjs'
 import { downlevelCode, downlevelUntilStable } from './downlevel-harness-frontend.mjs'
+import { routeLegacyEntry } from './legacy-webview-entry.mjs'
+import { adaptUploadWorker, patchServer } from './downlevel-runtime-web-clients.mjs'
 
 const appRoot = resolve(import.meta.dirname, '..')
 const harnessScript = readPolyfillScript(
@@ -183,7 +186,7 @@ test('降级脚本能把可选链/空值合并/逻辑赋值/static block 都降�
   assert.equal(again.code, lowered.code, '降级必须收敛（判定"降级到位"就靠这一点）')
 })
 
-test('派生页面先加载 polyfill，并为模块及其依赖生成独立缓存地址', async () => {
+test('Harness 双入口共享重写后的模块图和缓存地址', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'dsh-webview-'))
   try {
     const source = join(directory, 'source')
@@ -198,11 +201,21 @@ test('派生页面先加载 polyfill，并为模块及其依赖生成独立缓�
       import { first } from './chunks/vendor.js'
       export const preloads = ['./chunks/vendor.js', './chunks/dynamic.js', 'https://example.com/assets/entry.js']
       export const getValue = () => import('./chunks/dynamic.js').then(module => first + module.value)
+      if (typeof window !== 'undefined') {
+        window.result = {
+          ready: Object.fromEntries([['ready', true]]).ready,
+          mainUrl: import.meta.url,
+          loadLanguage: () => import('./chunks/dynamic.js').then(module => module.url),
+          loadClientPlugin: name => import(name),
+          getValue,
+        }
+      }
     `)
     const vendor = join(source, 'assets/chunks/vendor.js')
     writeFileSync(vendor, 'export const first = [1]?.at(0)')
     writeFileSync(join(source, 'assets/chunks/dynamic.js'), `
       export { first as value } from '../chunks/vendor.js'
+      export const url = import.meta.url
     `)
 
     const args = [
@@ -210,11 +223,16 @@ test('派生页面先加载 polyfill，并为模块及其依赖生成独立缓�
     ]
     execFileSync(process.execPath, args)
     const derived = readFileSync(join(output, 'index.html'), 'utf8')
-    const bootstrap = derived.indexOf('<script src="./dsh-webview-polyfill.js"></script>')
-    const entryPath = derived.match(/src="\.\/(assets\/entry-legacy-[a-f0-9]+\.js)"/u)?.[1]
+    const startupCode = readFileSync(join(output, 'dsh-webview-entry.js'), 'utf8')
+    const bootstrap = derived.indexOf('<head><script data-dsh-webview-early src="./dsh-webview-polyfill.js"></script>')
+    const route = derived.indexOf('<script defer src="./dsh-webview-entry.js"></script>')
+    assert.ok(bootstrap >= 0 && bootstrap < route)
+    assert.ok(!derived.includes(entry))
+    const [modern] = runStartup(startupCode, true)
+    const entryPath = modern.src.slice(2)
+    assert.match(entryPath, /^assets\/entry-legacy-[a-f0-9]+\.js$/u)
     const vendorPath = derived.match(/href="\/(assets\/chunks\/vendor-legacy-[a-f0-9]+\.js)"/u)?.[1]
-    assert.ok(entryPath && vendorPath)
-    assert.ok(bootstrap >= 0 && bootstrap < derived.indexOf(entryPath))
+    assert.ok(vendorPath)
     assert.equal(existsSync(join(output, 'assets/entry.js')), false)
     assert.equal(existsSync(join(output, 'assets/chunks/vendor.js')), false)
     const module = await import(pathToFileURL(join(output, entryPath)).href)
@@ -227,12 +245,134 @@ test('派生页面先加载 polyfill，并为模块及其依赖生成独立缓�
     assert.equal(readFileSync(join(output, 'dsh-webview-polyfill.js'), 'utf8'), harnessScript)
     assert.equal(readFileSync(join(source, 'index.html'), 'utf8'), index)
 
+    const sandbox = {
+      Blob,
+      URL,
+      navigator: {},
+      document: {
+        createElement: () => ({}),
+        currentScript: { src: 'https://localhost/harness/dsh-android8.js', tagName: 'SCRIPT' },
+        baseURI: 'https://localhost/harness/',
+      },
+      ResizeObserver() {},
+    }
+    sandbox.window = sandbox
+    runInNewContext('Object.fromEntries = undefined', sandbox)
+    const classic = readFileSync(join(output, 'dsh-android8.js'), 'utf8')
+    runInNewContext(classic, sandbox)
+    assert.equal(sandbox.result.ready, true)
+    assert.equal(sandbox.result.mainUrl, `https://localhost/harness/${entryPath}`)
+    assert.equal(await sandbox.result.loadLanguage(), `https://localhost/harness/${dynamicPath}`)
+    assert.equal(await sandbox.result.getValue(), 2)
+    await assert.rejects(sandbox.result.loadClientPlugin('./other.js'), /无法加载未随应用打包的客户端模块/u)
+
     execFileSync(process.execPath, args)
     assert.equal(readFileSync(join(output, 'index.html'), 'utf8'), derived)
+    assert.equal(readFileSync(join(output, 'dsh-webview-entry.js'), 'utf8'), startupCode)
     writeFileSync(vendor, 'export const first = [2]?.at(0)')
     execFileSync(process.execPath, args)
-    assert.ok(!readFileSync(join(output, 'index.html'), 'utf8').includes(entryPath))
+    const [updated] = runStartup(readFileSync(join(output, 'dsh-webview-entry.js'), 'utf8'), true)
+    assert.notEqual(updated.src, modern.src)
+    assert.equal(existsSync(join(output, entryPath)), false)
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
+})
+
+test('旧 WebView 引导只加载所选入口，旧分支可另载样式', () => {
+  const index = '<script type="module" crossorigin src="./assets/entry.js"></script>'
+  const options = {
+    startupPath: './startup.js',
+    legacyPath: './assets/legacy.js',
+    legacyStylesPath: './assets/legacy.css',
+  }
+  const { startupCode } = routeLegacyEntry(index, options)
+  const modern = runStartup(startupCode, true)
+  assert.deepEqual(modern, [{
+    tag: 'script',
+    type: 'module',
+    crossOrigin: 'anonymous',
+    src: './assets/entry.js',
+  }])
+  assert.deepEqual(runStartup(startupCode, false), [
+    { tag: 'link', rel: 'stylesheet', href: './assets/legacy.css' },
+    { tag: 'script', src: './assets/legacy.js' },
+  ])
+  assert.throws(() => routeLegacyEntry(index, { ...options, legacyPath: '//other/entry.js' }), /同源/u)
+  assert.throws(() => routeLegacyEntry(index + index, options), /有且只有一个/u)
+})
+
+function runStartup(code, modern) {
+  const elements = []
+  runInNewContext(code, {
+    window: { ResizeObserver: modern ? function ResizeObserver() {} : undefined },
+    document: {
+      createElement: tag => ({ tag }),
+      head: { appendChild: element => elements.push(element) },
+    },
+  })
+  return elements
+}
+
+test('Harness 服务器在早期补丁执行后插入客户端，并可用旧 Promise 发布启动状态', async () => {
+  const source = [
+    'const READY_MARKUP = "<script>(globalThis.__DSH_BOOT_READY__ ??= Promise.withResolvers()).resolve()</script>";',
+    'const splice = (html, at, markup) => html.slice(0, at) + markup + html.slice(at);',
+    'function renderIndexInjections(html, head) {',
+    '  const open = /<head(?:\\s[^>]*)?>/i.exec(html);',
+    '  let out = html;',
+    '  out = open === null ? `${head}${out}` : splice(out, open.index + open[0].length, head);',
+    '  return out + READY_MARKUP;',
+    '}',
+  ].join('\n')
+  const patched = patchServer(source)
+  assert.equal(patchServer(patched), patched)
+  assert.throws(() => patchServer(source.replace('??=', '||=')), /启动完成信号/u)
+  const render = runInNewContext(patched + '\nrenderIndexInjections')
+  const early = '<script data-dsh-webview-early src="./dsh-webview-polyfill.js"></script>'
+  const injected = '<script src="./bootstrap.js"></script>'
+  const served = render(`<head>${early}</head>`, injected)
+  assert.ok(served.startsWith(`<head>${early}${injected}</head>`))
+  assert.ok(render('<head></head>', injected).startsWith(`<head>${injected}</head>`))
+  const script = served.match(/<script>([^<]+)<\/script>/u)[1]
+  const realm = { window: {} }
+  runInNewContext('Promise.withResolvers = undefined', realm)
+  runInNewContext(script, realm)
+  await realm.window.__DSH_BOOT_READY__.promise
+  const initial = realm.window.__DSH_BOOT_READY__
+  runInNewContext(script, realm)
+  assert.equal(realm.window.__DSH_BOOT_READY__, initial)
+})
+
+test('降级后的上传线程独立执行时仍可回传文件进度', async () => {
+  const progressCalls = [
+    `scope.postMessage({
+      kind: "progress",
+      loaded: progress.loaded,
+      ...progress.lengthComputable ? { total: progress.total } : {}
+    });`,
+    'scope.postMessage({kind:`progress`,loaded:progress.loaded,...progress.lengthComputable?{total:progress.total}:{}})',
+  ]
+  const { transformWithEsbuild } = await import('vite')
+  for (const call of progressCalls) {
+    const source = `
+      function fileUploadWorker(scope, progress) { ${call} }
+      globalThis.workerSource = fileUploadWorker.toString();
+    `
+    const { code } = await transformWithEsbuild(adaptUploadWorker(source), 'upload-client.js', { target: 'chrome58' })
+    const client = {}
+    runInNewContext(code, client)
+    const upload = runInNewContext('(' + client.workerSource + ')')
+    const snapshots = []
+    const scope = { postMessage: message => snapshots.push({ ...message }) }
+    upload(scope, { loaded: 3, total: 9, lengthComputable: true })
+    upload(scope, { loaded: 4, total: 9, lengthComputable: false })
+    assert.deepEqual(snapshots, [
+      { kind: 'progress', loaded: 3, total: 9 },
+      { kind: 'progress', loaded: 4 },
+    ])
+  }
+  const [call] = progressCalls
+  assert.throws(() => adaptUploadWorker(call.replace('progress.total', 'progress.size')), /需重新核对兼容转换/u)
+  assert.throws(() => adaptUploadWorker(call + call), /需重新核对兼容转换/u)
 })

@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import zlib from 'node:zlib'
 import catalog from '../android/app/src/main/assets/support/session-catalog.cjs'
 
-const { MAX_SCAN_BYTES, MAX_COMPRESSED_BYTES, buildCatalog, decodeSegment, fallbackSessionTitle, normalizeSessionTitle, parseArguments } = catalog
+const { MAX_SCAN_BYTES, MAX_COMPRESSED_BYTES, buildCatalog, buildMailboxReferences, decodeSegment, fallbackSessionTitle, normalizeSessionTitle, parseArguments } = catalog
 
 /** 哨兵串：它只出现在会话正文/工具输出/未使用的路径里，任何一次「正文外传」都会让它出现在输出里。 */
 const SENTINEL = 'ZZ-SESSION-BODY-SENTINEL-ZZ'
@@ -90,6 +90,69 @@ function title(text) {
 function toolResult(text) {
   return { type: 'tool/result', data: { content: [{ type: 'text', text }] } }
 }
+
+function presented(...paths) {
+  return {
+    type: 'deliverables/presented',
+    data: { files: paths.map((path) => ({ path, description: SENTINEL })), title: SENTINEL },
+  }
+}
+
+test('投递筛选只返回所选会话登记的收发件相对路径', async () => {
+  const root = createRoot()
+  addSession(root, {
+    directory: 'session-delivery',
+    file: 'session.v3.jsonl',
+    lines: [presented('/mnt/inbox/上一代.txt')],
+  })
+  addSession(root, {
+    directory: 'session-delivery',
+    lines: [
+      userMessage(`/mnt/inbox/未登记的文件.txt ${SENTINEL}`),
+      { type: 'tool/result', data: presented('/mnt/outbox/工具输出中的文件.txt').data },
+      presented(
+        '/mnt/inbox/报告.tar', '/mnt/outbox/结果/报告.tar', '/mnt/inbox/报告.tar',
+        '/root/报告.tar', '/mnt/inbox-backup/报告.tar', '/mnt/inbox/../报告.tar',
+        '/mnt/outbox/报告.tar\n', '/mnt/outbox/报告.tar\u2028', '/mnt/inbox/./报告.tar',
+        '/mnt/inbox//报告.tar', '/mnt/inbox/目录\\报告.tar',
+      ),
+    ],
+  })
+  addSession(root, { directory: 'session-other', lines: [presented('/mnt/inbox/其他会话.txt')] })
+
+  const report = await buildMailboxReferences('session-delivery', root)
+  assert.deepEqual(report, {
+    references: [
+      { root: 'inbox', path: '报告.tar' },
+      { root: 'outbox', path: '结果/报告.tar' },
+      { root: 'outbox', path: '报告.tar\u2028' },
+    ],
+    truncated: false,
+  })
+  assert.ok(!JSON.stringify(report).includes(SENTINEL))
+  await assert.rejects(buildMailboxReferences('session-absent', root), { code: 'SESSION_CATALOG_MAILBOX_SESSION_NOT_FOUND' })
+  await assert.rejects(buildMailboxReferences('../session-delivery', root), { code: 'SESSION_CATALOG_MAILBOX_ID_INVALID' })
+})
+
+test('投递筛选读取多帧压缩日志并声明截断', { skip: !ZSTD_AVAILABLE }, async () => {
+  const root = createRoot()
+  addSession(root, {
+    directory: 'session-multiframe-mailbox',
+    compressed: true,
+    compressedFrames: true,
+    lines: [title('会话标题'), ...Array.from({ length: 65 }, (_, index) => presented(`/mnt/outbox/结果-${index}`))],
+  })
+  const report = await buildMailboxReferences('session-multiframe-mailbox', root)
+  assert.equal(report.truncated, true)
+  assert.equal(report.references.length, 64)
+  assert.deepEqual(report.references.at(-1), { root: 'outbox', path: '结果-63' })
+})
+
+test('投递筛选拒绝标识与目录不符的会话日志', async () => {
+  const root = createRoot()
+  addSession(root, { directory: 'session-mismatch', header: { id: 'session-other' }, lines: [presented('/mnt/inbox/报告.tar')] })
+  await assert.rejects(buildMailboxReferences('session-mismatch', root), { code: 'SESSION_CATALOG_UNREADABLE' })
+})
 
 test('只回元数据：标题取最后一条 session/title，正文与路径不外传', async () => {
   const root = createRoot()

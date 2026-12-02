@@ -93,14 +93,16 @@ describe('Android 首次权限说明', () => {
     fireEvent.blur(window)
     bridge.getMailboxState.mockResolvedValue(availableMailbox)
     bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
+    bridge.getMailboxDirectory.mockResolvedValue({ root: 'inbox', entries: [{ name: 'sample.tar', kind: 'file', bytes: 1024 }], truncated: false })
     fireEvent.focus(window)
     fireEvent.click(await screen.findByRole('button', { name: '完成' }))
     await openFilesPage()
+    fireEvent.click(screen.getByRole('button', { name: '投递区' }))
 
-    await waitFor(() => expect(screen.getByRole('button', { name: '导入到工作区' })).toBeEnabled())
-    expect(bridge.getMailboxDirectory).toHaveBeenCalledOnce()
+    expect(await screen.findByRole('button', { name: '导入' })).toBeEnabled()
     expect(bridge.getMailboxDirectory).toHaveBeenCalledWith('inbox', undefined)
-    expect(screen.getByRole('button', { name: '导出工作区' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '添加' }))
+    expect(screen.getByRole('button', { name: /^把工作区导出到这里/ })).toBeEnabled()
   })
 
   it('存储不可写也能暂不授权并继续，不会误触发系统请求', async () => {

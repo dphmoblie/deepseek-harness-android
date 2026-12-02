@@ -15,11 +15,12 @@ const cachedUpdate: AppUpdateState = {
   available: { version: '0.3.0', bytes: 4096, sha256: 'a'.repeat(64), notes: '公告正文'.repeat(100) },
 }
 
-async function openVersions(): Promise<void> {
-  // 开机不再自动进设置首页：先导航，再进「版本管理」。
+async function openAppUpdates(): Promise<void> {
+  // 从设置首页进入版本管理，再进入应用更新详情。
   await arriveAtSettingsHome()
   fireEvent.click(screen.getByRole('button', { name: /版本管理/ }))
-  await screen.findByRole('heading', { name: '版本管理' })
+  fireEvent.click(await screen.findByRole('button', { name: /^应用更新/ }))
+  await screen.findByRole('heading', { level: 1, name: '应用更新' })
 }
 
 describe('应用更新入口与缓存交互', () => {
@@ -35,7 +36,7 @@ describe('应用更新入口与缓存交互', () => {
     expect(bridge.openHarness).not.toHaveBeenCalled()
     expect(within(dialog).queryByRole('button', { name: '展开完整更新公告' })).toBeNull()
     fireEvent.click(within(dialog).getByRole('button', { name: '查看更新' }))
-    await screen.findByRole('heading', { name: '版本管理' })
+    await screen.findByRole('heading', { level: 1, name: '应用更新' })
     expect(await screen.findByText('0.3.0 · 4.0 KB')).toBeVisible()
     expect(bridge.getAppUpdateState).toHaveBeenLastCalledWith(true)
     expect(bridge.openHarness).not.toHaveBeenCalled()
@@ -63,11 +64,11 @@ describe('应用更新入口与缓存交互', () => {
 
   it('重入默认强制检查最新版，失败仍保留上次缓存信息', async () => {
     render(<App />)
-    await openVersions()
+    await openAppUpdates()
     await screen.findByText('0.3.0 · 4.0 KB')
     expect(bridge.getAppUpdateState).toHaveBeenCalledWith(true)
-    fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
-    await openVersions()
+    fireEvent.click(screen.getByRole('button', { name: '返回版本管理' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^应用更新/ }))
     await screen.findByText('0.3.0 · 4.0 KB')
     expect(bridge.getAppUpdateState.mock.calls).toEqual([[true], [true]])
     bridge.getAppUpdateState.mockRejectedValueOnce(new Error('offline'))
@@ -88,7 +89,7 @@ describe('应用更新入口与缓存交互', () => {
     mounted.unmount()
     bridge.getAppUpdateState.mockClear()
     render(<App />)
-    await openVersions()
+    await openAppUpdates()
     expect(screen.getByRole('switch', { name: '每日更新提醒' })).not.toBeChecked()
     fireEvent.click(await screen.findByRole('button', { name: '重新检查' }))
     await waitFor(() => expect(bridge.getAppUpdateState).toHaveBeenLastCalledWith(true))
@@ -105,7 +106,7 @@ describe('应用更新入口与缓存交互', () => {
     })
     bridge.getAppUpdateState.mockRejectedValue(new Error('offline'))
     render(<App />)
-    await openVersions()
+    await openAppUpdates()
     await screen.findByText('暂时无法连接发布目录，已保留当前更新频道，请检查网络后重试。')
     const betaSwitch = screen.getByRole('switch', { name: '接收测试版本' })
     expect(betaSwitch).toBeChecked()
@@ -120,7 +121,7 @@ describe('应用更新入口与缓存交互', () => {
 
   it('切换频道时远端检查失败仍保留已落盘的新频道，并清除旧频道候选', async () => {
     render(<App />)
-    await openVersions()
+    await openAppUpdates()
     await screen.findByText('0.3.0 · 4.0 KB')
     bridge.setAppUpdateChannel.mockResolvedValueOnce({
       installedVersion: '0.4.6-mobile-690',
@@ -140,7 +141,7 @@ describe('应用更新入口与缓存交互', () => {
 
   it('离线重新检查时采用最新安装权限，并保留同频道缓存', async () => {
     render(<App />)
-    await openVersions()
+    await openAppUpdates()
     await screen.findByText('0.3.0 · 4.0 KB')
     expect(screen.getByRole('button', { name: '去系统设置允许安装' })).toBeVisible()
 
@@ -168,7 +169,7 @@ describe('应用更新入口与缓存交互', () => {
   it('打开系统安装设置失败给出错误提示，不产生未处理拒绝', async () => {
     bridge.openAppUpdateInstallSettings.mockRejectedValueOnce(new Error('设置无法打开'))
     render(<App />)
-    await openVersions()
+    await openAppUpdates()
     fireEvent.click(await screen.findByRole('button', { name: '去系统设置允许安装' }))
     expect(await screen.findByText('设置无法打开')).toBeVisible()
   })
@@ -180,7 +181,7 @@ describe('应用更新入口与缓存交互', () => {
       available: { ...cachedUpdate.available!, notes },
     })
     render(<App />)
-    await openVersions()
+    await openAppUpdates()
     const toggle = await screen.findByRole('button', { name: '展开完整更新公告' })
     expect(screen.queryByText(notes)).toBeNull()
     fireEvent.click(toggle)
@@ -192,7 +193,7 @@ describe('应用更新入口与缓存交互', () => {
     let finish!: (state: AppUpdateState) => void
     bridge.setAppUpdateChannel.mockImplementation(() => new Promise<AppUpdateState>(resolve => { finish = resolve }))
     render(<App />)
-    await openVersions()
+    await openAppUpdates()
     await screen.findByText('0.3.0 · 4.0 KB')
     fireEvent.click(screen.getByRole('switch', { name: '接收测试版本' }))
     const download = screen.getByRole('button', { name: '下载更新' })
@@ -216,7 +217,7 @@ describe('应用更新入口与缓存交互', () => {
   it('切换异常后回读原生实际频道和候选', async () => {
     bridge.setAppUpdateChannel.mockRejectedValueOnce(new Error('切换响应丢失'))
     render(<App />)
-    await openVersions()
+    await openAppUpdates()
     await screen.findByText('0.3.0 · 4.0 KB')
     bridge.getAppUpdateState.mockResolvedValueOnce({
       ...cachedUpdate,
@@ -234,7 +235,7 @@ describe('应用更新入口与缓存交互', () => {
   it('切换异常且远端与本地回读均失败时清除旧候选，重试后才能继续更新', async () => {
     bridge.setAppUpdateChannel.mockRejectedValueOnce(new Error('切换响应丢失'))
     render(<App />)
-    await openVersions()
+    await openAppUpdates()
     await screen.findByText('0.3.0 · 4.0 KB')
     bridge.getAppUpdateState.mockRejectedValueOnce(new Error('offline'))
     bridge.getAppUpdateLocalState.mockRejectedValueOnce(new Error('local-offline'))

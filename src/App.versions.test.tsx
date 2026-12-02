@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { arriveAtSettingsHome } from './__tests__/appTestHarness'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { beforeEachAppTest, bridge, openSettingsPage, readyState, runningState } from './__tests__/appTestHarness'
+import { APP_UPDATE_REMINDER_ENABLED_KEY } from './appUpdateReminder'
+import type { HarnessProgress, HarnessVersionsState } from './platform/harnessVersions'
 import type { RuntimeSessionSnapshotState } from './platform/types'
 
 vi.mock('./platform/native', () => ({ runtimeBridge: bridge }))
@@ -12,10 +14,7 @@ vi.mock('./components/TerminalPanel', () => ({
 import { App } from './App'
 
 /**
- * 版本管理页在「双槽切换」之外的会话备份部分。
- *
- * 换掉运行时以后，旧 dsh 写的会话读不出来怎么办：先自动备份、能恢复，恢复是合并回填。
- * 与「运行时版本管理」「应用更新公告」同住一条导航链，所以按 view 单独成文件（登记册 5.6-J）。
+ * 版本管理的入口、详情页及跨页面操作状态。
  */
 
 const snapshotId = 'snap-1700000001000-00000002'
@@ -35,17 +34,29 @@ const oneSnapshot: RuntimeSessionSnapshotState = {
 }
 
 /**
- * 进「版本管理」一级页：等启动链把视图推到设置首页，再点进去。
+ * 进「版本管理」二级页：等启动链把视图推到设置首页，再点进去。
  *
  * 两步都用有界等待（同 `openSettingsPage` 的理由）：`findBy*` 默认只等 1 s，
  * 全量并行跑时这条链路会越过 1 s，失败信息还会伪装成「入口不存在」。
  */
-async function openVersionsPage(): Promise<void> {
+async function openVersionsPage(detail?: string): Promise<void> {
   render(<App />)
   await arriveAtSettingsHome()
-    await screen.findByRole('heading', { name: '设置' }, { timeout: 5_000 })
+  await screen.findByRole('heading', { name: '设置' }, { timeout: 5_000 })
   fireEvent.click(await screen.findByRole('button', { name: /版本管理/ }, { timeout: 5_000 }))
-  await screen.findByRole('heading', { name: '版本管理' }, { timeout: 5_000 })
+  await screen.findByRole('heading', { level: 1, name: '版本管理' }, { timeout: 5_000 })
+  if (detail !== undefined) await openVersionsDetail(detail)
+}
+
+async function openVersionsDetail(name: string): Promise<void> {
+  const entry = await screen.findByText(name, { selector: 'button strong', exact: true }, { timeout: 5_000 })
+  fireEvent.click(entry)
+  await screen.findByRole('heading', { level: 1, name }, { timeout: 5_000 })
+}
+
+async function backToVersionsPage(): Promise<void> {
+  fireEvent.click(screen.getByRole('button', { name: '返回版本管理' }))
+  await screen.findByRole('heading', { level: 1, name: '版本管理' }, { timeout: 5_000 })
 }
 
 describe('版本管理：安装前的自动备份结论', () => {
@@ -114,7 +125,7 @@ describe('版本管理：数据备份', () => {
 
   it('进页就读一次，没有备份时如实说还没有', async () => {
     bridge.getState.mockResolvedValue({ ...readyState })
-    await openVersionsPage()
+    await openVersionsPage('数据备份')
 
     expect(await screen.findByText('暂无数据备份。你可以手动创建，也可以等应用在安装运行环境前自动备份。')).toBeVisible()
     expect(bridge.getRuntimeSessionSnapshotState).toHaveBeenCalledTimes(1)
@@ -124,7 +135,7 @@ describe('版本管理：数据备份', () => {
   it('可以现在备份一次，备份完成后列表出现那一份', async () => {
     bridge.getState.mockResolvedValue({ ...readyState })
     bridge.createRuntimeSessionSnapshot.mockResolvedValue(oneSnapshot)
-    await openVersionsPage()
+    await openVersionsPage('数据备份')
 
     fireEvent.click(await screen.findByRole('button', { name: '现在备份一次' }))
     expect(bridge.createRuntimeSessionSnapshot).not.toHaveBeenCalled()
@@ -144,7 +155,7 @@ describe('版本管理：数据备份', () => {
       skippedFileCount: 2,
       state: oneSnapshot,
     })
-    await openVersionsPage()
+    await openVersionsPage('数据备份')
 
     fireEvent.click(await screen.findByRole('button', { name: '恢复' }))
 
@@ -156,7 +167,7 @@ describe('版本管理：数据备份', () => {
     bridge.getState.mockResolvedValue({ ...readyState })
     bridge.getRuntimeSessionSnapshotState.mockResolvedValue(oneSnapshot)
     bridge.deleteRuntimeSessionSnapshot.mockResolvedValue({ ...oneSnapshot, totalBytes: 0, snapshots: [] })
-    await openVersionsPage()
+    await openVersionsPage('数据备份')
 
     fireEvent.click(await screen.findByRole('button', { name: '删除' }))
 
@@ -170,7 +181,7 @@ describe('版本管理：数据备份', () => {
   it('读不到备份列表时提示并可重试', async () => {
     bridge.getState.mockResolvedValue({ ...readyState })
     bridge.getRuntimeSessionSnapshotState.mockRejectedValue(new Error('boom'))
-    await openVersionsPage()
+    await openVersionsPage('数据备份')
 
     expect(await screen.findByText('暂时读不到数据备份列表')).toBeVisible()
     bridge.getRuntimeSessionSnapshotState.mockResolvedValue(oneSnapshot)
@@ -185,7 +196,7 @@ describe('版本管理：应用自身更新', () => {
 
   it('没有新版本时说已是最新，下载与安装都不可点', async () => {
     bridge.getState.mockResolvedValue({ ...readyState })
-    await openVersionsPage()
+    await openVersionsPage('应用更新')
 
     expect(await screen.findByText('已是最新')).toBeVisible()
     expect(screen.getByText('0.2.0（22）')).toBeVisible()
@@ -196,7 +207,7 @@ describe('版本管理：应用自身更新', () => {
 
   it('安装授权在从系统设置返回时回读，不重新请求发布目录', async () => {
     bridge.getState.mockResolvedValue({ ...readyState })
-    await openVersionsPage()
+    await openVersionsPage('应用更新')
 
     expect(await screen.findByText(/系统还没有允许本应用安装其它应用。/)).toBeVisible()
     const localChecks = bridge.getAppUpdateLocalState.mock.calls.length
@@ -229,7 +240,7 @@ describe('版本管理：应用自身更新', () => {
         notes: '修好了安装与备份。',
       },
     })
-    await openVersionsPage()
+    await openVersionsPage('应用更新')
 
     expect(await screen.findByText('可更新')).toBeVisible()
     expect(screen.getByText('0.2.1-mobile-400 · 12 MB')).toBeVisible()
@@ -255,7 +266,7 @@ describe('版本管理：应用自身更新', () => {
     bridge.getAppUpdateState.mockResolvedValue({
       ...current, available: { version: '0.2.1', bytes: 4096, sha256: 'a'.repeat(64), notes: '' },
     })
-    await openVersionsPage()
+    await openVersionsPage('应用更新')
     await screen.findByText(/^0\.2\.1 · /u)
     bridge.getAppUpdateState.mockResolvedValue({
       ...current, available: { version: '0.2.2', bytes: 8192, sha256: 'b'.repeat(64), notes: '' },
@@ -281,7 +292,7 @@ describe('版本管理：应用自身更新', () => {
       available: { version: '0.2.1-mobile-400', bytes: 12 * 1024 * 1024, sha256: 'b'.repeat(64), notes: '' },
     })
     bridge.downloadAppUpdate.mockRejectedValue(new Error('校验不通过'))
-    await openVersionsPage()
+    await openVersionsPage('应用更新')
 
     fireEvent.click(await screen.findByRole('button', { name: '下载更新' }))
 
@@ -306,7 +317,7 @@ describe('版本管理：应用自身更新', () => {
     // 下载挂住不返回：这样才能在「正在下载」这段时间里看进度条。
     let finishDownload: (() => void) | undefined
     bridge.downloadAppUpdate.mockImplementation(() => new Promise<void>(resolve => { finishDownload = resolve }))
-    await openVersionsPage()
+    await openVersionsPage('应用更新')
 
     fireEvent.click(await screen.findByRole('button', { name: '下载更新' }))
 
@@ -349,7 +360,7 @@ describe('版本管理：应用自身更新', () => {
       cached: false,
       checkedAt: 1_700_000_000_000,
     })
-    await openVersionsPage()
+    await openVersionsPage('应用更新')
 
     await waitFor(() => expect(screen.getByRole('switch', { name: '接收测试版本' })).toBeChecked())
     expect(await screen.findByText('发布页上没有更新的正式版或测试版')).toBeVisible()
@@ -364,7 +375,7 @@ describe('版本管理：应用自身更新', () => {
       installAllowed: false,
       available: { version: '0.2.1-mobile-400', bytes: 12 * 1024 * 1024, sha256: 'b'.repeat(64), notes: '' },
     })
-    await openVersionsPage()
+    await openVersionsPage('应用更新')
     expect(await screen.findByText('已是最新')).toBeVisible()
     const callsBefore = bridge.getAppUpdateState.mock.calls.length
 
@@ -394,7 +405,7 @@ describe('版本管理：应用自身更新', () => {
       channel: 'stable',
       installAllowed: true,
     })
-    await openVersionsPage()
+    await openVersionsPage('应用更新')
     expect(await screen.findByText('可更新')).toBeVisible()
     await waitFor(() => expect(screen.getByRole('switch', { name: '接收测试版本' })).toBeChecked())
 
@@ -409,7 +420,7 @@ describe('版本管理：应用自身更新', () => {
   it('切换频道失败时报出原因，并回读原频道', async () => {
     bridge.getState.mockResolvedValue({ ...readyState })
     bridge.setAppUpdateChannel.mockRejectedValue(new Error('网络不可达'))
-    await openVersionsPage()
+    await openVersionsPage('应用更新')
     expect(await screen.findByText('已是最新')).toBeVisible()
 
     fireEvent.click(screen.getByRole('switch', { name: '接收测试版本' }))
@@ -423,7 +434,7 @@ describe('版本管理：应用自身更新', () => {
     bridge.getState.mockResolvedValue({ ...readyState })
     bridge.getAppUpdateLocalState.mockRejectedValue(new Error('local-boom'))
     bridge.getAppUpdateState.mockRejectedValue(new Error('boom'))
-    await openVersionsPage()
+    await openVersionsPage('应用更新')
 
     expect(await screen.findByText('暂时读不到应用更新状态：请检查网络后重试。')).toBeVisible()
     expect(screen.getByRole('switch', { name: '接收测试版本' })).toBeDisabled()
@@ -433,19 +444,60 @@ describe('版本管理：应用自身更新', () => {
 describe('版本管理：槽位切换与页面收敛', () => {
   beforeEach(beforeEachAppTest)
 
-  it('页内保留运行时版本管理、数据备份与更新入口，不展示版本库与清理卡', async () => {
+  it('概览只显示六个入口，各详情仅加载自身数据，并可返回版本管理', async () => {
     bridge.getState.mockResolvedValue({ ...readyState })
     await openVersionsPage()
 
-    for (const name of ['运行时版本管理', '数据备份', '应用更新']) {
-      const title = screen.getByRole('heading', { name }).closest('.section-title')
-      expect(title).not.toHaveClass('section-title-plain')
-      expect(title?.querySelector('.section-icon')).not.toBeNull()
+    const details = [
+      { name: '运行时版本', loads: [bridge.getRuntimeVersions] },
+      { name: 'Harness 上游版本', loads: [bridge.manageHarnessVersions, bridge.listHarnessReleases] },
+      { name: '数据备份', loads: [bridge.getRuntimeSessionSnapshotState] },
+      { name: '应用更新', loads: [bridge.getAppUpdateState, bridge.getAppUpdateLocalState] },
+      { name: '数据保留', loads: [bridge.getPreserveState] },
+      { name: '运行时占用与残留', loads: [bridge.getRuntimeResidue] },
+    ]
+    const allLoads = details.flatMap(({ loads }) => loads)
+    const main = screen.getByRole('main')
+    expect(main.querySelectorAll('button.management-row')).toHaveLength(6)
+    for (const load of allLoads) expect(load).not.toHaveBeenCalled()
+
+    for (const { name, loads } of details) {
+      allLoads.forEach(load => load.mockClear())
+      await openVersionsDetail(name)
+      await waitFor(() => {
+        for (const load of loads) expect(load).toHaveBeenCalled()
+      })
+      await backToVersionsPage()
+      for (const load of allLoads) {
+        if (!loads.includes(load)) expect(load).not.toHaveBeenCalled()
+      }
     }
     expect(screen.queryByRole('heading', { name: '本地版本库' })).toBeNull()
     expect(screen.queryByRole('heading', { name: '在线可用版本' })).toBeNull()
-    expect(screen.queryByRole('heading', { name: '清理' })).toBeNull()
     expect(bridge.listRuntimeReleases).not.toHaveBeenCalled()
+  })
+
+  it('更新提醒直接打开应用更新详情，系统返回键回版本管理', async () => {
+    localStorage.removeItem(APP_UPDATE_REMINDER_ENABLED_KEY)
+    bridge.getAppUpdateState.mockResolvedValue({
+      installedVersion: '0.2.0',
+      installedVersionCode: 22,
+      channel: 'stable',
+      installAllowed: false,
+      available: { version: '0.3.0', bytes: 4096, sha256: 'a'.repeat(64), notes: '' },
+    })
+    render(<App />)
+
+    const reminder = await screen.findByRole('dialog', { name: '发现应用新版本' }, { timeout: 5_000 })
+    fireEvent.click(within(reminder).getByRole('button', { name: '查看更新' }))
+    expect(await screen.findByRole('heading', { level: 1, name: '应用更新' })).toBeVisible()
+    expect(await screen.findByText('0.3.0 · 4.0 KB')).toBeVisible()
+    expect(bridge.downloadAppUpdate).not.toHaveBeenCalled()
+    expect(bridge.getRuntimeVersions).not.toHaveBeenCalled()
+
+    window.history.back()
+    expect(await screen.findByRole('heading', { level: 1, name: '版本管理' }, { timeout: 5_000 })).toBeVisible()
+    expect(screen.getByText('运行时版本', { selector: 'button strong', exact: true })).toBeVisible()
   })
 
   it('可以切换到随包内置版本（Slot 0）', async () => {
@@ -468,7 +520,7 @@ describe('版本管理：槽位切换与页面收敛', () => {
       canDelete: false,
     })
 
-    await openVersionsPage()
+    await openVersionsPage('运行时版本')
     fireEvent.click(await screen.findByRole('button', { name: '切换到随包内置版本' }))
 
     expect(await screen.findByText('已切换到随包内置版本')).toBeVisible()
@@ -492,10 +544,9 @@ describe('版本管理：Harness 版本安装期间不能排队启动', () => {
     bridge.listHarnessReleases.mockResolvedValue({ entries: [{ version: '0.2.1-rc.2', tags: ['latest'] }] })
     let finishSwitch!: (value: unknown) => void
     bridge.switchRuntimeVersion.mockImplementation(() => new Promise(resolve => { finishSwitch = resolve }))
-    await openVersionsPage()
+    await openVersionsPage('运行时版本')
     fireEvent.click(await screen.findByRole('button', { name: '切换到随包内置版本' }))
     await waitFor(() => expect(bridge.switchRuntimeVersion).toHaveBeenCalledWith('bundled'))
-    expect(screen.getByRole('button', { name: '安装 Harness' })).toBeDisabled()
 
     const nav = document.querySelector('.bottom-navigation') as HTMLElement
     fireEvent.click(within(nav).getByRole('button', { name: '首页' }))
@@ -503,6 +554,7 @@ describe('版本管理：Harness 版本安装期间不能排队启动', () => {
     expect(bridge.startHarness).not.toHaveBeenCalled()
     fireEvent.click(within(nav).getByRole('button', { name: '设置' }))
     fireEvent.click(await screen.findByRole('button', { name: /版本管理/ }))
+    await openVersionsDetail('Harness 上游版本')
     expect(await screen.findByRole('button', { name: '安装 Harness' })).toBeDisabled()
 
     await act(async () => {
@@ -526,14 +578,14 @@ describe('版本管理：Harness 版本安装期间不能排队启动', () => {
     bridge.stopRuntime.mockResolvedValue({ ...readyState })
     bridge.listHarnessReleases.mockResolvedValue({ entries: [{ version: '0.2.1-rc.2', tags: ['latest'] }] })
 
-    await openVersionsPage()
+    await openVersionsPage('Harness 上游版本')
     const section = screen.getByRole('region', { name: 'Harness 上游版本' })
     expect(await within(section).findByRole('button', { name: '安装 Harness' })).toBeDisabled()
     fireEvent.click(within(section).getByRole('button', { name: '停止 Harness' }))
 
     await waitFor(() => expect(bridge.stopRuntime).toHaveBeenCalledOnce())
     await waitFor(() => expect(within(section).getByRole('button', { name: '安装 Harness' })).toBeEnabled())
-    expect(screen.getByRole('heading', { name: '版本管理' })).toBeVisible()
+    expect(screen.getByRole('heading', { level: 1, name: 'Harness 上游版本' })).toBeVisible()
   })
 
   /**
@@ -549,7 +601,7 @@ describe('版本管理：Harness 版本安装期间不能排队启动', () => {
       ? new Promise(resolve => { finishList = resolve })
       : Promise.resolve({ active: 'bundled', bundledVersion: '0.2.0-rc.2', installed: [] }))
 
-    await openVersionsPage()
+    await openVersionsPage('Harness 上游版本')
     // 读列表也占用原生生命周期锁：离开版本页后，首页的启动必须继续被挡住。
     const nav = document.querySelector('.bottom-navigation')
     expect(nav).toBeInstanceOf(HTMLElement)
@@ -568,6 +620,58 @@ describe('版本管理：Harness 版本安装期间不能排队启动', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '打开对话' })).toBeEnabled())
   })
 
+  it('离开上游版本详情后仍接收安装进度，返回可继续查看', async () => {
+    const version = '0.2.1-rc.2'
+    bridge.getState.mockResolvedValue({ ...readyState })
+    let local: HarnessVersionsState = { active: 'bundled', bundledVersion: '0.2.0-rc.2', installed: [] }
+    let finishInstall!: (value: HarnessVersionsState) => void
+    bridge.listHarnessReleases.mockResolvedValue({ entries: [{ version, tags: ['latest'] }] })
+    bridge.manageHarnessVersions.mockImplementation((operation: string) => operation === 'list'
+      ? Promise.resolve(local)
+      : new Promise<HarnessVersionsState>(resolve => { finishInstall = resolve }))
+
+    const listeners = new Set<(event: HarnessProgress) => void>()
+    bridge.addHarnessProgressListener.mockImplementation((listener: (event: HarnessProgress) => void) => {
+      listeners.add(listener)
+      return Promise.resolve({ remove: () => {
+        listeners.delete(listener)
+        return Promise.resolve()
+      } })
+    })
+    const emitProgress = (event: HarnessProgress) => {
+      act(() => { for (const listener of listeners) listener(event) })
+    }
+
+    await openVersionsPage('Harness 上游版本')
+    await waitFor(() => expect(screen.getByRole('button', { name: '安装 Harness' })).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: '安装 Harness' }))
+    await waitFor(() => expect(bridge.manageHarnessVersions).toHaveBeenCalledWith('install', version))
+    emitProgress({ stage: 'fetch', percent: 35 })
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '35')
+
+    await backToVersionsPage()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    emitProgress({ stage: 'bridge', percent: 78 })
+    await openVersionsDetail('Harness 上游版本')
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '78')
+    expect(screen.getByText('复制安卓桥接插件')).toBeVisible()
+    expect(screen.getByRole('button', { name: '安装 Harness' })).toBeDisabled()
+
+    emitProgress({ stage: 'native', percent: 84 })
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '84')
+    expect(screen.getByText('准备原生模块')).toBeVisible()
+
+    await act(async () => {
+      local = { ...local, installed: [{ version, bytes: 4096, active: false, compatible: true }] }
+      finishInstall(local)
+      await Promise.resolve()
+    })
+    expect(await screen.findByRole('button', { name: '使用并设为默认' })).toBeEnabled()
+    expect(screen.getByText('已保存')).toBeVisible()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    expect(bridge.manageHarnessVersions.mock.calls.filter(([operation]) => operation === 'install')).toEqual([['install', version]])
+  })
+
   it('安装进行中时首页禁用打开、环境页隐藏修复并禁用启动', async () => {
     bridge.getState.mockResolvedValue({ ...readyState })
     bridge.listHarnessReleases.mockResolvedValue({ entries: [{ version: '0.2.1-rc.2', tags: ['latest'] }] })
@@ -576,17 +680,20 @@ describe('版本管理：Harness 版本安装期间不能排队启动', () => {
       ? Promise.resolve({ active: 'bundled', bundledVersion: '0.2.0-rc.2', installed: [] })
       : new Promise(resolve => { finishInstall = resolve }))
 
-    await openVersionsPage()
+    await openVersionsPage('Harness 上游版本')
     fireEvent.click(await screen.findByRole('button', { name: /安装 Harness/u }))
     await waitFor(() => expect(bridge.manageHarnessVersions).toHaveBeenCalledWith('install', '0.2.1-rc.2'))
 
     // 其它共用运行环境的写操作与恢复/清理卡片也不能在安装期间交互。
-    const backups = screen.getByRole('region', { name: '数据备份' })
-    expect(await within(backups).findByRole('button', { name: '现在备份一次' })).toBeDisabled()
-    const preservation = screen.getByRole('region', { name: '数据保留' })
-    expect(preservation.closest('fieldset')).toBeDisabled()
-    const residue = screen.getByRole('region', { name: '运行时占用与残留' })
-    expect(residue.closest('fieldset')).toBeDisabled()
+    await backToVersionsPage()
+    await openVersionsDetail('数据备份')
+    expect(await screen.findByRole('button', { name: '现在备份一次' })).toBeDisabled()
+    await backToVersionsPage()
+    await openVersionsDetail('数据保留')
+    expect(screen.getByRole('region', { name: '数据保留' }).closest('fieldset')).toBeDisabled()
+    await backToVersionsPage()
+    await openVersionsDetail('运行时占用与残留')
+    expect(screen.getByRole('region', { name: '运行时占用与残留' }).closest('fieldset')).toBeDisabled()
 
     // 切到首页：安装仍在原生侧跑，外层状态不能让按钮重新可点。
     const nav = document.querySelector('.bottom-navigation')
@@ -625,7 +732,7 @@ describe('版本管理：Harness 版本安装期间不能排队启动', () => {
       ? Promise.resolve({ active: 'bundled', bundledVersion: '0.2.0-rc.2', installed: [] })
       : new Promise(resolve => { finishInstall = resolve }))
 
-    await openVersionsPage()
+    await openVersionsPage('Harness 上游版本')
     fireEvent.click(await screen.findByRole('button', { name: /安装 Harness/u }))
     await waitFor(() => expect(bridge.manageHarnessVersions).toHaveBeenCalledWith('install', '0.2.1-rc.2'))
 
@@ -646,7 +753,7 @@ describe('版本管理：Harness 版本安装期间不能排队启动', () => {
     bridge.manageHarnessVersions.mockImplementation((operation: string) => operation === 'list'
       ? Promise.resolve(local)
       : new Promise<typeof local>(resolve => { finishInstall = resolve }))
-    await openVersionsPage()
+    await openVersionsPage('Harness 上游版本')
     await waitFor(() => expect(screen.getByRole('button', { name: '安装 Harness' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: '安装 Harness' }))
     await arriveAtSettingsHome()

@@ -1,714 +1,625 @@
-/**
- * 文件管理页：把投递区（inbox / outbox）与共享目录合并到统一的两张卡片中。
- *
- * - 卡片 1（#files-browser）：统一文件浏览器 + 工作区导入/导出操作栏 + 单一权限状态与授权入口；
- *   内置投递目录与用户选择的共享目录共用同一套标签切换、路径摘要、面包屑、新建文件夹、
- *   分享/打开以及工作区 tar 导入/导出流程。
- * - 卡片 2（#files-directories）：统一挂载目录清单（内置投递目录 + 共享目录白名单共用同款目录行元素），
- *   支持一键跳转浏览、添加与移除。
- */
-import {
-  AlertTriangle,
-  ArrowLeft,
-  ChevronRight,
-  ExternalLink,
-  FileText,
-  Folder,
-  FolderInput,
-  FolderOpen,
-  FolderOutput,
-  FolderPlus,
-  HardDrive,
-  Loader2,
-  RefreshCw,
-  Share2,
-  ShieldCheck,
-  Trash2,
-} from 'lucide-react'
-import { formatByteCount as formatBytes } from '../downloadTelemetry'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { ArrowLeft, ArrowUpFromLine, Check, ChevronDown, Copy, ExternalLink, FileText, Folder, FolderInput, FolderPlus, Inbox, Link2, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Share2, Trash2, X } from 'lucide-react'
+import { formatByteCount } from '../downloadTelemetry'
 import { t } from '../i18n'
-import { WorkspaceFilesCard } from '../components/WorkspaceFilesCard'
-import { STORAGE_DIR_ADD_BUSY_ID, storageDirMessage, storageDirRemoveBusyId } from '../ui/storageDir'
-import {
-  MAX_STORAGE_DIRECTORIES,
-  type MailboxDirectoryState,
-  type MailboxExportResult,
-  type MailboxImportResult,
-  type MailboxRoot,
-  type MailboxState,
-  type StorageAccessState,
-  type StorageDirEntry,
-  type StorageDirectoryState,
-  type StorageDirsState,
-} from '../platform/types'
+import { runtimeBridge } from '../platform/native'
+import type { MailboxDirectoryState, MailboxExportResult, MailboxImportResult, MailboxRoot, MailboxSessionFiles, MailboxState, ManagedDirectory, ManagedFileMutation, ManagedFileRoot, ManagedTextFile, StorageAccessState, StorageDirectoryState, StorageDirsState } from '../platform/types'
+import { errorMessage } from '../ui/messages'
+import { storageDirMessage } from '../ui/storageDir'
+import { MailboxSessionFilter } from './MailboxSessionFilter'
+import './FilesScreen.css'
 
-/**
- * 「文件管理」页当前浏览的根：内置投递目录（inbox / outbox）或用户选择的共享目录（`/mnt/user/<序号>`）。
- *
- * 两类根共用同一套文件浏览、目录创建、系统分享/打开与工作区 tar 导入/导出入口。
- */
 export type FilesRoot = { kind: 'mailbox'; root: MailboxRoot } | { kind: 'storage'; guestPath: string; path: string }
+type Entry = ManagedDirectory['entries'][number]
+type Place = 'workspace' | 'mailbox' | 'shared' | 'dsh' | 'usr' | 'etc' | 'sdcard'
+type Sheet = { kind: 'locations' | 'create' | 'import' }
+  | { kind: 'edit'; entry: Entry; path: string; root: ManagedFileRoot }
+  | { kind: 'replace'; entry: Entry }
+  | { kind: 'actions'; entry: Entry }
+  | { kind: 'delete'; entries: Entry[] }
+  | { kind: 'input'; action: 'file' | 'folder' | 'rename' | 'move' | 'copy'; entries: Entry[] }
 
 interface FilesScreenProps {
   archiveTransfer: 'import' | 'export' | null
   busy: string | null
   failedDirectoryPath?: string
-  /** 投递区状态：null 表示尚未读到快照。 */
   mailbox: MailboxState | null
   mailboxReadFailed: boolean
-  /** 投递区当前目录快照；null 表示还没读到（尚未浏览过，或读取失败）。 */
   mailboxDirectory: MailboxDirectoryState | null
   mailboxDirectoryReadFailed: boolean
-  /** 存储访问状态（T1 媒体只读 / T2 所有文件访问）；null 表示尚未读到。 */
   storageAccess: StorageAccessState | null
-  /** 目录白名单（共享目录的唯一来源）；null 表示尚未读到快照。 */
   storageDirs: StorageDirsState | null
   storageDirsReadFailed: boolean
-  /** 当前浏览的共享目录快照；null 表示还没读到。 */
   storageDirectory: StorageDirectoryState | null
   storageDirectoryReadFailed: boolean
-  /** 当前浏览的根：投递区（inbox/outbox）或一条共享目录。 */
   filesRoot: FilesRoot
-  /** 本次会话内最近一次导入/导出结果；null 表示本次会话还没有搬运。 */
   lastMailboxImport: MailboxImportResult | null
   lastMailboxExport: MailboxExportResult | null
-  /** 新增一条共享目录：原生侧弹 SAF 目录选择器，用户取消不算故障。 */
   onAddStorageDirectory: () => void
-  /** 按宿主路径移除一条共享目录。 */
   onRemoveStorageDirectory: (path: string) => void
-  onImportMailbox: () => void
+  onImportMailbox: (archiveName?: string, fromInbox?: boolean) => void
   onExportMailbox: () => void
-  /** 跳转到系统「所有文件访问」设置页（投递区与共享目录的唯一解锁入口）。 */
   onOpenAllFilesAccess: () => void
   onRefreshMailbox: () => void
-  /** 切换当前浏览的根：只换光标，不动任何文件。 */
   onSelectFilesRoot: (root: FilesRoot) => void
-  /** 进入当前根下的子目录（不传表示回到该根目录）。 */
   onOpenFilesDirectory: (path?: string) => void
-  /** 在当前目录新建文件夹；名称由用户输入，创建前一律校验。 */
-  onCreateFilesFolder: () => void
-  /** 对当前目录中的普通文件打开系统分享面板或交给其它应用打开。 */
   onExternalFileAction: (action: 'share' | 'open', path: string) => void
   onBack: () => void
 }
 
-export function FilesScreen({
-  archiveTransfer,
-  busy,
-  failedDirectoryPath,
-  mailbox,
-  mailboxReadFailed,
-  mailboxDirectory,
-  mailboxDirectoryReadFailed,
-  storageAccess,
-  storageDirs,
-  storageDirsReadFailed,
-  storageDirectory,
-  storageDirectoryReadFailed,
-  filesRoot,
-  lastMailboxImport,
-  lastMailboxExport,
-  onAddStorageDirectory,
-  onRemoveStorageDirectory,
-  onImportMailbox,
-  onExportMailbox,
-  onOpenAllFilesAccess,
-  onRefreshMailbox,
-  onSelectFilesRoot,
-  onOpenFilesDirectory,
-  onCreateFilesFolder,
-  onExternalFileAction,
-  onBack,
-}: FilesScreenProps) {
-  const anyReadFailed = mailboxReadFailed || storageDirsReadFailed
-  const allFilesSupported = mailbox?.supported ?? storageDirs?.supported ?? storageAccess?.allFilesSupported ?? false
-  const allFilesGranted = mailbox?.granted ?? storageDirs?.granted ?? storageAccess?.allFilesGranted ?? false
-  const mailboxAvailable = mailbox?.available === true
-  const lastExportPath = [lastMailboxExport?.destinationDirectory, lastMailboxExport?.exportDirectoryName].filter(Boolean).join('/')
+const systemRoots = { dsh: '/opt/dsh', usr: '/usr', etc: '/etc' } as const
+const joinPath = (parent: string | undefined, name: string) => parent ? parent + '/' + name : name
+const parentPath = (path: string | undefined) => path?.split('/').slice(0, -1).join('/') || undefined
 
-  // 统一外部存储状态徽章（卡片 1 头部唯一一份权限/可用状态）。
-  const overallStatus: { label: string; tone: 'ready' | 'warning' | 'danger' | 'neutral' } = anyReadFailed
-    ? { label: t("未读取"), tone: 'warning' }
-    : mailbox === null && storageDirs === null
-      ? { label: t("未读取"), tone: 'warning' }
-      : mailbox?.availability === 'unwritable'
-        ? { label: t("不可写"), tone: 'danger' }
-        : !allFilesSupported
-          ? { label: t("不支持"), tone: 'neutral' }
-          : !allFilesGranted
-            ? { label: t("需要授权"), tone: 'warning' }
-            : { label: t("可用"), tone: 'ready' }
+function FileDialog({ title, centered, children, onClose }: { title: string; centered?: boolean; children: ReactNode; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const element = dialog.current
+    if (element && typeof element.showModal === 'function') element.showModal()
+    else element?.setAttribute('open', '')
+    return () => { if (element?.open && typeof element.close === 'function') element.close() }
+  }, [])
+  return (
+    <dialog
+      ref={dialog}
+      aria-label={title}
+      className={'fm-dialog' + (centered ? ' fm-dialog--center' : '')}
+      onCancel={event => { event.preventDefault(); onClose() }}
+      onClick={event => {
+        if (event.target !== event.currentTarget) return
+        const bounds = event.currentTarget.getBoundingClientRect()
+        if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) onClose()
+      }}
+    >
+      <div className="fm-dialog-head"><h2>{title}</h2><button type="button" aria-label={t('关闭')} onClick={onClose}><X size={20} /></button></div>
+      {children}
+    </dialog>
+  )
+}
 
-  const needsAllFilesPermission = !anyReadFailed && allFilesSupported && !allFilesGranted
-  const unsupportedAllFiles = !anyReadFailed && (mailbox !== null || storageDirs !== null) && !allFilesSupported
-  const unwritableMailbox = !anyReadFailed && mailbox?.availability === 'unwritable'
+function TextFileEditor({ entry, root, path, onClose, onSaved }: {
+  entry: Entry; root: ManagedFileRoot; path: string; onClose: () => void; onSaved: () => void
+}) {
+  const [file, setFile] = useState<ManagedTextFile | null>(null)
+  const [draft, setDraft] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const active = useRef(false)
 
-  // 目录浏览层的统一抽象：内置投递区与共享目录共用同一份面包屑、条目列表与导入/导出操作。
-  const browsingMailbox = filesRoot.kind === 'mailbox'
-  const selectedStorageEntry: StorageDirEntry | undefined = filesRoot.kind === 'storage'
+  useEffect(() => {
+    active.current = true
+    void runtimeBridge.readManagedTextFile(root, path).then(result => {
+      if (!active.current) return
+      setFile(result)
+      setDraft(result.text)
+    }).catch(reason => {
+      if (active.current) setError(errorMessage(reason))
+    })
+    return () => { active.current = false }
+  }, [path, root])
+
+  function save(event: FormEvent) {
+    event.preventDefault()
+    if (saving || !file || draft === file.text) return
+    setSaving(true)
+    setError(null)
+    void runtimeBridge.writeManagedTextFile(root, path, draft, file.revision).then(() => {
+      if (active.current) onSaved()
+    }).catch(reason => {
+      if (active.current) setError(errorMessage(reason))
+    }).finally(() => {
+      if (active.current) setSaving(false)
+    })
+  }
+
+  return <FileDialog title={t('编辑 {0}', entry.name)} onClose={() => { if (!saving) onClose() }}>
+    <form onSubmit={save}>
+      {!file && !error && <p role="status">{t('正在读取文件…')}</p>}
+      {error && <p className="fm-error" role="alert">{error}</p>}
+      {file && <label className="fm-name">{t('文件内容')}
+        <textarea value={draft} onChange={event => setDraft(event.target.value)} maxLength={1024 * 1024} readOnly={saving} spellCheck={false} />
+      </label>}
+      <div className="fm-confirm">
+        <button type="button" className="button button-secondary" onClick={onClose} disabled={saving}>{t('取消')}</button>
+        <button type="submit" className="button button-primary" disabled={!file || draft === file.text || saving}>{t('保存')}</button>
+      </div>
+    </form>
+  </FileDialog>
+}
+
+function SheetAction({ icon, label, detail, danger, disabled, onClick }: {
+  icon: ReactNode; label: string; detail?: string; danger?: boolean; disabled?: boolean; onClick: () => void
+}) {
+  return (
+    <button type="button" className={'fm-sheet-action' + (danger ? ' fm-danger' : '')} disabled={disabled} onClick={onClick}>
+      <span className="fm-tile">{icon}</span><span><strong>{label}</strong>{detail && <small>{detail}</small>}</span>
+    </button>
+  )
+}
+
+export function FilesScreen(props: FilesScreenProps) {
+  const [place, setPlace] = useState<Place>('workspace')
+  const [sharedList, setSharedList] = useState(false)
+  const [localPath, setLocalPath] = useState<string>()
+  const [localDirectory, setLocalDirectory] = useState<ManagedDirectory | null>(null)
+  const [localError, setLocalError] = useState<string | null>(null)
+  const [operationError, setOperationError] = useState<string | null>(null)
+  const [selected, setSelected] = useState<Set<string> | null>(null)
+  const [sheet, setSheet] = useState<Sheet | null>(null)
+  const [input, setInput] = useState('')
+  const [destinationFolders, setDestinationFolders] = useState<Entry[]>([])
+  const [destinationCursor, setDestinationCursor] = useState<string>()
+  const [destinationError, setDestinationError] = useState<string | null>(null)
+  const [working, setWorking] = useState(false)
+  const [revision, setRevision] = useState(0)
+  const [moreWorking, setMoreWorking] = useState(false)
+  const [sessionFilter, setSessionFilter] = useState<MailboxSessionFiles | null>(null)
+  const listingRequest = useRef(0)
+  const { archiveTransfer, filesRoot, mailbox, mailboxDirectory, storageDirectory, storageDirs } = props
+
+  const mailboxRoot = filesRoot.kind === 'mailbox' ? filesRoot.root : 'inbox'
+  const sharedEntry = filesRoot.kind === 'storage'
     ? storageDirs?.entries.find(entry => entry.guestPath === filesRoot.guestPath && entry.path === filesRoot.path)
     : undefined
-  const activeDirectory: { path?: string; entries: MailboxDirectoryState['entries']; truncated: boolean } | null = browsingMailbox
-    ? (mailboxDirectory?.root === filesRoot.root ? mailboxDirectory : null)
-    : (storageDirectory?.guestPath === filesRoot.guestPath && selectedStorageEntry?.available ? storageDirectory : null)
-  const activeDirectoryReadFailed = browsingMailbox ? mailboxDirectoryReadFailed : storageDirectoryReadFailed
-  const activeRootAvailable = browsingMailbox ? mailboxAvailable : selectedStorageEntry?.available === true
-  const activePath = activeDirectoryReadFailed ? failedDirectoryPath : activeDirectory?.path
-  const activePathSegments = activePath?.split('/') ?? []
-  const activeRootLabel = browsingMailbox
-    ? filesRoot.root
-    : (selectedStorageEntry?.displayName ?? filesRoot.guestPath)
-  const activeGuestPath = browsingMailbox
-    ? (filesRoot.root === 'inbox'
-      ? (mailbox?.guestInboxPath ?? '/mnt/inbox')
-      : (mailbox?.guestOutboxPath ?? '/mnt/outbox'))
-    : (selectedStorageEntry?.guestPath ?? filesRoot.guestPath)
-  const activeHostPath = browsingMailbox
-    ? (filesRoot.root === 'inbox'
-      ? (mailbox?.inboxPath ?? '/storage/emulated/0/Documents/DSH/inbox')
-      : (mailbox?.outboxPath ?? '/storage/emulated/0/Documents/DSH/outbox'))
-    : (selectedStorageEntry?.path ?? filesRoot.path)
+  const systemPlace = place === 'dsh' || place === 'usr' || place === 'etc' ? place : null
+  const isLocal = place !== 'mailbox' && place !== 'shared'
+  const externalSupported = place === 'mailbox' ? (mailbox?.supported ?? props.storageAccess?.allFilesSupported) : storageDirs?.supported ?? props.storageAccess?.allFilesSupported
+  const externalGranted = place === 'mailbox' ? (mailbox?.granted ?? props.storageAccess?.allFilesGranted) : storageDirs?.granted ?? props.storageAccess?.allFilesGranted
+  const needsPermission = (place === 'mailbox' || place === 'shared' || place === 'sdcard') && externalSupported === true && !externalGranted
+  const guestPath = sharedEntry?.guestPath ?? ''
+  const managedRoot: ManagedFileRoot = place === 'mailbox' ? { place: mailboxRoot }
+    : place === 'shared' ? { place: 'shared', guestPath }
+      : { place }
+  const rootPath = systemPlace ? systemRoots[systemPlace] : place === 'mailbox' ? '/mnt/' + mailboxRoot
+    : place === 'shared' ? guestPath || '/mnt/user' : place === 'sdcard' ? '/sdcard' : '/root'
+  const readFailed = place === 'mailbox' ? props.mailboxDirectoryReadFailed : props.storageDirectoryReadFailed
+  const externalDirectory = place === 'mailbox'
+    ? (mailboxDirectory?.root === mailboxRoot ? mailboxDirectory : null)
+    : (storageDirectory?.guestPath === guestPath ? storageDirectory : null)
+  const path = isLocal ? localPath : readFailed ? props.failedDirectoryPath : externalDirectory?.path
+  const displayPath = joinPath(rootPath, path ?? '').replace(/\/$/u, '')
+  const filteringMailbox = place === 'mailbox' && sessionFilter !== null
+  const filteredMailboxSource = filteringMailbox && !readFailed && !needsPermission ? externalDirectory : null
+  const directory: ManagedDirectory | null = isLocal || filteringMailbox
+    ? (localDirectory && localDirectory.path === path ? localDirectory : null)
+    : externalDirectory
+  const entries = (directory?.entries ?? []).filter(entry => {
+    if (!filteringMailbox) return true
+    const relative = joinPath(path, entry.name)
+    return sessionFilter.references.some(reference => reference.root === mailboxRoot &&
+      (entry.kind === 'directory' ? reference.path.startsWith(relative + '/') : reference.path === relative))
+  })
+  const selectedEntries = entries.filter(entry => selected?.has(entry.name))
+  const workingNow = working || moreWorking || props.busy !== null
+  const archiveDisabled = workingNow || archiveTransfer !== null
+  const problem = readFailed && !isLocal ? t('无法读取目录，请重试') : isLocal || filteringMailbox ? localError : null
+  const permissionReadFailed = (place === 'mailbox' && props.mailboxReadFailed) || ((place === 'shared' || place === 'sdcard') && props.storageDirsReadFailed)
+  const canAddDirectory = !workingNow && !permissionReadFailed && storageDirs !== null &&
+    storageDirs.supported && storageDirs.granted && storageDirs.count < storageDirs.maxDirectories
+  const canAct = directory !== null && !problem && !workingNow && !needsPermission && !sharedList
+  const destinationRequest = useRef(0)
+  const managedPlace = managedRoot.place
+  useEffect(() => {
+    const request = ++listingRequest.current
+    setMoreWorking(false)
+    if (!isLocal && !filteredMailboxSource) return
+    if (place === 'sdcard' && !externalGranted) return
+    const root: ManagedFileRoot = managedPlace === 'shared' ? { place: managedPlace, guestPath } : { place: managedPlace }
+    setLocalDirectory(null)
+    setLocalError(null)
+    void runtimeBridge.listManagedFiles(root, path).then(result => {
+      if (listingRequest.current === request) setLocalDirectory(result)
+    }).catch(error => {
+      if (listingRequest.current === request) setLocalError(errorMessage(error))
+    })
+    return () => { listingRequest.current += 1 }
+  }, [externalGranted, filteredMailboxSource, guestPath, isLocal, managedPlace, path, place, revision, sessionFilter])
 
-  // 当前目录可导入的 .tar 归档提示：inbox 根目录直接用 mailbox.inboxTars，其余目录（outbox/子目录/共享目录）从条目列表实时汇总。
-  const visibleTars = browsingMailbox && filesRoot.root === 'inbox' && !activeDirectory?.path
-    ? (mailbox?.inboxTars ?? [])
-    : (activeDirectory?.entries ?? [])
-      .filter(entry => entry.kind === 'file' && entry.name.toLowerCase().endsWith('.tar'))
-      .slice(0, 5)
-      .map(entry => ({ name: entry.name, bytes: entry.bytes }))
-
-  const storageDirLimit = storageDirs?.maxDirectories ?? MAX_STORAGE_DIRECTORIES
-  const storageDirCount = storageDirs?.count ?? 0
-  const storageDirsCountLabel = storageDirs === null ? t("未读取") : `${storageDirCount}/${storageDirLimit}`
-  const storageDirsTierLabel = storageDirs === null
-    ? t("未读取")
-    : !storageDirs.supported
-      ? t("T0 · 本机没有这一档")
-      : storageDirs.granted
-        ? t("T2 · 所有文件访问（可读可写）")
-        : t("T0 · 未授予「所有文件访问」")
-  const storageDirList = storageDirs?.entries ?? []
-  const canAddStorageDirectory = storageDirs !== null
-    && storageDirs.supported
-    && storageDirs.granted
-    && storageDirs.count < storageDirs.maxDirectories
-    && busy === null
-  const addingStorageDirectory = busy === STORAGE_DIR_ADD_BUSY_ID
-  const mailboxBusy = archiveTransfer !== null
-    || busy === 'mailbox-refresh'
-    || busy === 'mailbox-permission'
-    || busy === 'mailbox-directory'
-    || busy === 'mailbox-folder-create'
-    || busy === 'files-root'
-    || busy === 'files-storage-directory'
-    || busy === 'files-storage-folder-create'
-    || busy === 'external-file-share'
-    || busy === 'external-file-open'
-  const canCreateActiveFolder = activeRootAvailable && activeDirectory !== null && !activeDirectoryReadFailed && busy === null
-  const canTransferWorkspace = activeRootAvailable && activeDirectory !== null && !activeDirectoryReadFailed && busy === null && archiveTransfer === null
-  const exportToCurrentLabel = (!browsingMailbox || (filesRoot.root === 'outbox' && Boolean(activeDirectory?.path)))
-    ? t("导出到当前目录")
-    : t("导出工作区")
-
-  const builtInDirectories: Array<{
-    root: MailboxRoot
-    name: string
-    guestPath: string
-    hostPath: string
-  }> = [
-    {
-      root: 'inbox',
-      name: t("inbox · 用户放入"),
-      guestPath: mailbox?.guestInboxPath ?? '/mnt/inbox',
-      hostPath: mailbox?.inboxPath ?? '/storage/emulated/0/Documents/DSH/inbox',
-    },
-    {
-      root: 'outbox',
-      name: t("outbox · 产物取出"),
-      guestPath: mailbox?.guestOutboxPath ?? '/mnt/outbox',
-      hostPath: mailbox?.outboxPath ?? '/storage/emulated/0/Documents/DSH/outbox',
-    },
-  ]
-
-  const storageEntryStatus = (entry: StorageDirEntry): { label: string; tone: 'ready' | 'warning' | 'neutral' } => {
-    switch (entry.availability) {
-      case 'available':
-        return { label: t("可用"), tone: 'ready' }
-      case 'needsPermission':
-        return { label: t("需要授权"), tone: 'warning' }
-      case 'unsupported':
-        return { label: t("不支持"), tone: 'neutral' }
-      case 'unavailable':
-        return { label: t("不可用"), tone: 'warning' }
+  async function loadMore() {
+    const cursor = localDirectory?.nextCursor
+    if (!cursor || moreWorking) return
+    const request = listingRequest.current
+    setMoreWorking(true)
+    setOperationError(null)
+    try {
+      const next = await runtimeBridge.listManagedFiles(managedRoot, path, cursor)
+      if (listingRequest.current === request) {
+        setLocalDirectory(current => {
+          const known = new Set(current?.entries.map(entry => entry.name))
+          return { ...next, entries: [...(current?.entries ?? []), ...next.entries.filter(entry => !known.has(entry.name))] }
+        })
+      }
+    } catch (error) {
+      if (listingRequest.current === request) setOperationError(errorMessage(error))
+    } finally {
+      if (listingRequest.current === request) setMoreWorking(false)
     }
   }
 
+  const destinationPicker = sheet?.kind === 'input' && (sheet.action === 'move' || sheet.action === 'copy')
+  useEffect(() => {
+    const request = ++destinationRequest.current
+    if (!destinationPicker) return
+    const root: ManagedFileRoot = managedPlace === 'shared' ? { place: managedPlace, guestPath } : { place: managedPlace }
+    setDestinationFolders([])
+    setDestinationCursor(undefined)
+    setDestinationError(null)
+    void runtimeBridge.listManagedFiles(root, input || undefined).then(result => {
+      if (destinationRequest.current !== request) return
+      setDestinationFolders(result.entries.filter(entry => entry.kind === 'directory'))
+      setDestinationCursor(result.nextCursor)
+    }).catch(error => {
+      if (destinationRequest.current === request) setDestinationError(errorMessage(error))
+    })
+    return () => { destinationRequest.current += 1 }
+  }, [destinationPicker, guestPath, input, managedPlace])
+
+  async function loadMoreDestinations() {
+    if (!destinationCursor) return
+    setDestinationError(null)
+    const cursor = destinationCursor
+    const request = destinationRequest.current
+    setDestinationCursor(undefined)
+    try {
+      const result = await runtimeBridge.listManagedFiles(managedRoot, input || undefined, cursor)
+      if (destinationRequest.current !== request) return
+      setDestinationError(null)
+      setDestinationFolders(current => [...current, ...result.entries.filter(entry =>
+        entry.kind === 'directory' && !current.some(folder => folder.name === entry.name))])
+      setDestinationCursor(result.nextCursor)
+    } catch (error) {
+      if (destinationRequest.current !== request) return
+      setDestinationError(errorMessage(error))
+      setDestinationCursor(cursor)
+    }
+  }
+
+  function changePlace(next: Place) {
+    setSessionFilter(null)
+    setPlace(next)
+    setSharedList(false)
+    setLocalPath(undefined)
+    setLocalDirectory(null)
+    setLocalError(null)
+    setOperationError(null)
+    setSelected(null)
+    setSheet(null)
+    if (next === 'mailbox') props.onSelectFilesRoot({ kind: 'mailbox', root: mailboxRoot })
+    if (next === 'shared' && filesRoot.kind !== 'storage') {
+      const first = storageDirs?.entries.find(entry => entry.available)
+      if (first) props.onSelectFilesRoot({ kind: 'storage', guestPath: first.guestPath, path: first.path })
+    }
+  }
+
+  function openDirectory(next?: string) {
+    setSelected(null)
+    setOperationError(null)
+    if (isLocal) {
+      setLocalDirectory(null)
+      setLocalError(null)
+      if (next === localPath) setRevision(value => value + 1)
+      else setLocalPath(next)
+    } else props.onOpenFilesDirectory(next)
+  }
+
+  function refresh() {
+    if (isLocal || filteringMailbox) setRevision(value => value + 1)
+    else props.onOpenFilesDirectory(path)
+  }
+
+  async function perform(action: () => Promise<void>, changesFiles = false) {
+    if (workingNow) return
+    setWorking(true)
+    setOperationError(null)
+    try {
+      await action()
+      setSelected(null)
+    } catch (error) {
+      if ((error as { code?: string } | null)?.code !== 'FILES_CANCELLED') {
+        setOperationError(errorMessage(error))
+      }
+    } finally {
+      if (changesFiles) {
+        refresh()
+        setSelected(null)
+      }
+      setWorking(false)
+    }
+  }
+
+  async function mutate(action: ManagedFileMutation, items: Entry[], value = '') {
+    await perform(async () => {
+      if (action === 'file' || action === 'folder') {
+        await runtimeBridge.mutateManagedFiles(managedRoot, action, joinPath(path, value))
+        return
+      }
+      for (const item of items) {
+        const from = joinPath(path, item.name)
+        const target = action === 'delete' ? undefined : joinPath(value, item.name)
+        await runtimeBridge.mutateManagedFiles(managedRoot, action, from, target)
+      }
+    }, true)
+  }
+
+  function external(action: 'share' | 'open', entry: Entry) {
+    setSheet(null)
+    if (entry.kind === 'directory' && action === 'open') openDirectory(joinPath(path, entry.name))
+    else if (entry.kind === 'symlink') setSheet({ kind: 'actions', entry })
+    else if (entry.kind === 'file' && (place === 'mailbox' || place === 'shared')) props.onExternalFileAction(action, joinPath(path, entry.name))
+    else void perform(() => runtimeBridge.managedFileAction(managedRoot, action, joinPath(path, entry.name)))
+  }
+
+  function askInput(action: 'file' | 'folder' | 'rename' | 'move' | 'copy', items: Entry[] = []) {
+    setInput(action === 'rename' ? items[0].name : action === 'move' || action === 'copy' ? parentPath(path) ?? '' : '')
+    setSheet({ kind: 'input', action, entries: items })
+  }
+
+  function submitInput(event: FormEvent) {
+    event.preventDefault()
+    if (sheet?.kind !== 'input') return
+    const { action, entries: items } = sheet
+    if (action === 'move' || action === 'copy') {
+      if (destinationError || input === (path ?? '')) return
+      setSheet(null)
+      void mutate(action, items, input)
+      return
+    }
+    const name = input
+    if (!name || name === '.' || name === '..' || /[/\\]/u.test(name) || [...name].some(char => char.charCodeAt(0) < 32)) return
+    setSheet(null)
+    if (action === 'rename') {
+      if (name !== items[0].name) {
+        void perform(() => runtimeBridge.mutateManagedFiles(managedRoot, 'move', joinPath(path, items[0].name), joinPath(path, name)), true)
+      }
+    } else void mutate(action, items, name)
+  }
+
+  function toggleSelection(name: string) {
+    setSelected(current => {
+      const next = new Set(current)
+      if (next.has(name)) next.delete(name)
+      else next.add(name)
+      return next
+    })
+  }
+
+  function back() {
+    if (selected !== null) setSelected(null)
+    else if (sharedList) setSharedList(false)
+    else if (path) openDirectory(parentPath(path))
+    else if (systemPlace || place === 'sdcard') changePlace(systemPlace ? 'workspace' : 'shared')
+    else props.onBack()
+  }
+
+  const actions = sheet?.kind === 'actions' ? sheet.entry : null
+  const closeSheet = () => setSheet(null)
+  const tars = mailbox?.inboxTars ?? []
+  const total = formatByteCount(entries.reduce((sum, entry) => sum + entry.bytes, 0))
+  const locationNote = systemPlace ? t('运行时代码的修改会在下次更新时被覆盖。')
+    : place === 'mailbox' ? t('收件箱与发件箱都在手机「Documents/DSH」下，用文件管理器也能直接放文件。')
+      : t('点一行打开，点右侧菜单查看全部动作。')
+
   return (
-    <main className="settings-screen files-screen">
-      <header className="settings-header">
-        <button type="button" className="icon-button" aria-label={t("返回设置")} onClick={onBack}>
-          <ArrowLeft size={18} />
-        </button>
-        <div>
-          <h1>{t("文件管理")}</h1>
-        </div>
+    <main className="settings-screen files-screen fm-screen">
+      <header className="fm-header">
+        <button type="button" className="fm-link" aria-label={t(selected ? '取消选择' : '返回')} onClick={back}>{selected ? t('取消') : <ArrowLeft size={21} />}</button>
+        <h1>{selected ? t('已选 {0} 项', selectedEntries.length) : sharedList ? t('共享目录') : systemPlace ? rootPath : t('文件管理')}</h1>
+        {selected ? <button type="button" className="fm-link" onClick={() => setSelected(new Set(selectedEntries.length === entries.length ? [] : entries.map(entry => entry.name)))}>{t(selectedEntries.length === entries.length ? '取消全选' : '全选')}</button>
+          : sharedList ? <button type="button" className="fm-link" onClick={props.onAddStorageDirectory} disabled={!canAddDirectory}>{t('添加')}</button>
+            : directory && <button type="button" className="fm-link" onClick={() => setSelected(new Set())}>{t('选择')}</button>}
       </header>
 
-      {/* 卡片 1：统一的外部文件浏览器 + 工作区导入导出 + 单一权限入口 */}
-      <section className="settings-section files-card" id="files-browser" aria-labelledby="files-browser-heading">
-        <div className="settings-section-head">
-          <h2 id="files-browser-heading">{t("外部文件与工作区")}</h2>
-          <span className={`status-chip status-chip--${overallStatus.tone}`}>
-            {overallStatus.label}
-          </span>
-        </div>
+      {!sharedList && !systemPlace && place !== 'sdcard' && (
+        <nav className="fm-segments" aria-label={t('文件位置')}>
+          {([['workspace', '工作区'], ['mailbox', '投递区'], ['shared', '共享目录']] as const).map(([kind, label]) => (
+            <button key={kind} type="button" aria-pressed={place === kind} onClick={() => { if (kind !== place) changePlace(kind) }}>{t(label)}</button>
+          ))}
+        </nav>
+      )}
 
-        <p className="settings-note">
-          {t("这里的目录都挂载在访客中，支持浏览与工作区搬运")}
-        </p>
+      {archiveTransfer !== null && <p className="fm-note" role="status">
+        <Loader2 size={16} className="spin" aria-hidden="true" />
+        {archiveTransfer === 'import' ? t('导入中…') : t('正在导出…')}
+      </p>}
 
-        {/* 统一的权限 / 读取状态提示（全页唯一一份，不再在两块重复出现） */}
-        {anyReadFailed && (
-          <div className="settings-alert settings-alert--warning" role="status">
-            <AlertTriangle size={16} aria-hidden="true" />
-            <div>
-              <strong>{t("文件与目录状态读取失败，请重试")}</strong>
-              <p>{t("运行时可能暂不可用，请点击「重新检查」")}</p>
-            </div>
-          </div>
-        )}
-
-        {needsAllFilesPermission && (
-          <div className="settings-alert settings-alert--warning" role="status">
-            <AlertTriangle size={16} aria-hidden="true" />
-            <div className="files-alert-body">
-              <strong>{t("需要授予「所有文件访问」")}</strong>
-              <p>{t("授权后即可浏览、搬运工作区并挂载共享目录")}</p>
-              <button
-                type="button"
-                className="button primary small"
-                disabled={busy !== null}
-                onClick={onOpenAllFilesAccess}
-              >
-                {busy === 'mailbox-permission'
-                  ? <Loader2 size={14} className="spin" aria-hidden="true" />
-                  : <ShieldCheck size={14} aria-hidden="true" />}
-                {busy === 'mailbox-permission' ? t("正在打开系统设置…") : t("去开启「所有文件访问」")}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {unsupportedAllFiles && (
-          <div className="settings-alert settings-alert--info" role="status">
-            <AlertTriangle size={16} aria-hidden="true" />
-            <div>
-              <strong>{t("当前系统不支持「所有文件访问」")}</strong>
-              <p>{t("Android 11 以下不支持共享存储，请改用终端上传")}</p>
-            </div>
-          </div>
-        )}
-
-        {unwritableMailbox && (
-          <div className="settings-alert settings-alert--danger" role="status">
-            <AlertTriangle size={16} aria-hidden="true" />
-            <div>
-              <strong>{t("目录当前不可写")}</strong>
-              <p>{t("系统阻止写入内置目录，请检查空间与权限后重试")}</p>
-            </div>
-          </div>
-        )}
-
-        {/* 统一根目录选择器：内置 inbox / outbox + 所有已添加的共享目录 */}
-        <div className="mailbox-browser">
-          <div className="mailbox-root-tabs" role="tablist" aria-label={t("选择要浏览的目录")}>
-            {(['inbox', 'outbox'] as const).map(root => {
-              const selected = filesRoot.kind === 'mailbox' && filesRoot.root === root
-              return (
-                <button
-                  key={root}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  className={`mailbox-root-tab${selected ? ' active' : ''}`}
-                  disabled={busy !== null}
-                  onClick={() => onSelectFilesRoot({ kind: 'mailbox', root })}
-                >
-                  <Folder size={13} aria-hidden="true" />
-                  <span>{root === 'inbox' ? t("inbox · 用户放入") : t("outbox · 产物取出")}</span>
-                </button>
-              )
-            })}
-            {storageDirList.map(entry => {
-              const selected = filesRoot.kind === 'storage' && filesRoot.guestPath === entry.guestPath && filesRoot.path === entry.path
-              return (
-                <button
-                  key={entry.guestPath}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  className={`mailbox-root-tab${selected ? ' active' : ''}`}
-                  disabled={busy !== null}
-                  onClick={() => onSelectFilesRoot({ kind: 'storage', guestPath: entry.guestPath, path: entry.path })}
-                >
-                  <HardDrive size={13} aria-hidden="true" />
-                  <span>{entry.displayName}</span>
-                </button>
-              )
-            })}
-          </div>
-
-          {/* 当前根路径摘要条：统一显示来源类别、访客挂载点与本机路径 */}
-          <div className="files-active-root">
-            <div className="files-active-root-head">
-              <span className={`files-kind-badge${browsingMailbox ? '' : ' files-kind-badge--shared'}`}>
-                {browsingMailbox ? t("内置投递") : t("共享目录")}
-              </span>
-              <code className="mailbox-path storage-dir-path">{activeGuestPath}</code>
-            </div>
-            <code className="mailbox-path storage-dir-source">{activeHostPath}</code>
-          </div>
-
-          {/* 面包屑 + 新建文件夹工具条 */}
-          <div className="mailbox-browser-toolbar">
-            <nav className="mailbox-breadcrumb" aria-label={t("当前目录")}>
-              <button
-                type="button"
-                disabled={!activeRootAvailable || busy !== null || activePathSegments.length === 0}
-                onClick={() => onOpenFilesDirectory(undefined)}
-              >
-                {activeRootLabel}
-              </button>
-              {activePathSegments.map((segment, index) => {
-                const target = activePathSegments.slice(0, index + 1).join('/')
-                const current = index === activePathSegments.length - 1
-                return (
-                  <span key={target} className="mailbox-breadcrumb-segment">
-                    <ChevronRight size={12} aria-hidden="true" />
-                    <button
-                      type="button"
-                      disabled={!activeRootAvailable || busy !== null || current}
-                      onClick={() => onOpenFilesDirectory(target)}
-                    >
-                      {segment}
-                    </button>
+      {sharedList ? (
+        <section aria-label={t('共享目录')}>
+          {permissionReadFailed && <div className="fm-note fm-error" role="alert">
+            <span>{t('文件与目录状态读取失败，请重试')}</span>
+            <button type="button" className="fm-link" onClick={props.onRefreshMailbox}><RefreshCw size={15} />{t('重新读取')}</button>
+          </div>}
+          {needsPermission && <div className="fm-note" role="status">
+            <p>{t('需要授予「所有文件访问」')}</p><button className="fm-link" type="button" onClick={props.onOpenAllFilesAccess}>{t('去系统设置授权')}</button>
+          </div>}
+          {externalSupported === false && <p className="fm-note">{t('Android 11 以下不支持共享存储，请改用终端上传')}</p>}
+          {storageDirs !== null && !permissionReadFailed && <>
+          <p className="fm-note">{t('最多 {0} 个目录。移除后，其他目录的挂载编号保持原样。', storageDirs.maxDirectories)}</p>
+          <p className="fm-list-summary"><span>{t('{0} 个目录', storageDirs.count)}</span><span>{storageDirs.count}/{storageDirs.maxDirectories}</span></p>
+          </>}
+          <ul className="fm-rows">
+            {storageDirs?.entries.map(entry => (
+              <li key={entry.path} className={entry.available ? "fm-row" : "fm-row fm-row--unavailable"}>
+                <button type="button" className="fm-row-main" disabled={!entry.available} onClick={() => {
+                  setSharedList(false)
+                  props.onSelectFilesRoot({ kind: 'storage', guestPath: entry.guestPath, path: entry.path })
+                }}>
+                  <span className="fm-tile fm-tile--folder"><Folder size={18} /></span>
+                  <span>
+                    <strong>{entry.displayName}</strong><small>{entry.guestPath}</small>
+                    {!entry.available && <small>{t('不可用')} · {entry.reasonCode === undefined
+                      ? t('这一条当前不可用，但原生侧没有返回原因码；请移除后重新添加。')
+                      : storageDirMessage(entry.reasonCode, undefined)}</small>}
                   </span>
-                )
-              })}
+                </button>
+                <button type="button" className="fm-dot" aria-label={t('移除共享目录 {0}', entry.displayName)} disabled={workingNow} onClick={() => props.onRemoveStorageDirectory(entry.path)}><X size={18} /></button>
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="fm-add-directory" onClick={props.onAddStorageDirectory} disabled={!canAddDirectory}>{t('添加目录')}</button>
+          {externalSupported !== false && <p className="fm-note">{t('从内部共享存储选择要挂载的目录。')}</p>}
+        </section>
+      ) : (
+        <>
+          <div className="fm-path-bar">
+            <nav className="fm-crumbs" aria-label={t('当前路径')}>
+              <button type="button" onClick={() => openDirectory()}>{rootPath}</button>
+              {path?.split('/').map((segment, index, parts) => (
+                <button type="button" key={index} onClick={() => openDirectory(parts.slice(0, index + 1).join('/'))}>{segment}</button>
+              ))}
             </nav>
-            <button
-              type="button"
-              className="button secondary small mailbox-create-button"
-              disabled={!canCreateActiveFolder}
-              onClick={onCreateFilesFolder}
-            >
-              {(busy === 'mailbox-folder-create' || busy === 'files-storage-folder-create')
-                ? <Loader2 size={14} className="spin" aria-hidden="true" />
-                : <FolderPlus size={14} aria-hidden="true" />}
-              {t("新建文件夹")}
-            </button>
+            {place === 'mailbox' && <div className="fm-mini-segments">
+              {(['inbox', 'outbox'] as const).map(root => (
+                <button type="button" key={root} aria-pressed={root === mailboxRoot} onClick={() => {
+                  if (mailboxRoot === root) return
+                  setSelected(null)
+                  setLocalDirectory(null)
+                  props.onSelectFilesRoot({ kind: 'mailbox', root })
+                }}>{t(root === 'inbox' ? '收件箱' : '发件箱')}</button>
+              ))}
+            </div>}
+            {(place === 'workspace' || place === 'sdcard' || systemPlace) &&
+              <button type="button" className="fm-link" onClick={() => setSheet({ kind: 'locations' })}>{t('文件位置')} <ChevronDown size={15} /></button>}
+            {place === 'shared' && <button type="button" className="fm-link" onClick={() => setSharedList(true)}>{sharedEntry ? t('目录 {0}', guestPath.slice(guestPath.lastIndexOf('/') + 1)) : t('目录列表')} <ChevronDown size={15} /></button>}
           </div>
-
-          {/* 统一条目列表 */}
-          {!activeRootAvailable ? (
-            <p className="mailbox-browser-note">
-              {browsingMailbox
-                ? t("内置目录当前不可用，授权后即可查看其中的子目录与文件。")
-                : selectedStorageEntry === undefined
-                  ? t("所选共享目录已不在挂载列表中，请切换到其他目录。")
-                  : (selectedStorageEntry.reasonCode
-                    ? storageDirMessage(selectedStorageEntry.reasonCode, t("该共享目录当前不可用"))
-                    : t("该共享目录当前不可用"))}
-            </p>
-          ) : activeDirectoryReadFailed ? (
-            <div className="mailbox-browser-error" role="alert">
-              <span>{t("无法读取当前目录，请重试")}</span>
-              <button
-                type="button"
-                className="button secondary small"
-                disabled={busy !== null}
-                onClick={() => onOpenFilesDirectory(failedDirectoryPath)}
-              >
-                {t("重试")}
-              </button>
-            </div>
-          ) : activeDirectory === null ? (
-            <p className="mailbox-browser-note">{t("正在读取当前目录…")}</p>
-          ) : activeDirectory.entries.length === 0 ? (
-            <p className="mailbox-browser-note">{t("当前目录为空")}</p>
-          ) : (
-            <div className="mailbox-entry-list" role="list">
-              {activeDirectory.entries.map(entry => {
-                const target = activeDirectory.path ? `${activeDirectory.path}/${entry.name}` : entry.name
-                return entry.kind === 'directory' ? (
-                  <button
-                    key={`dir:${target}`}
-                    type="button"
-                    role="listitem"
-                    className="mailbox-entry mailbox-entry--dir"
-                    disabled={busy !== null}
-                    onClick={() => onOpenFilesDirectory(target)}
-                  >
-                    <Folder size={15} aria-hidden="true" />
-                    <span className="mailbox-entry-name">{entry.name}</span>
-                    <ChevronRight size={14} aria-hidden="true" />
-                  </button>
-                ) : (
-                  <div key={`file:${target}`} role="listitem" className="mailbox-entry mailbox-entry--file">
-                    <FileText size={15} aria-hidden="true" />
-                    <span className="mailbox-entry-name">{entry.name}</span>
-                    <span className="mailbox-entry-size">{formatBytes(entry.bytes)}</span>
-                    <span className="mailbox-entry-actions">
-                      <button
-                        type="button"
-                        className="button secondary small mailbox-entry-action"
-                        disabled={busy !== null}
-                        aria-label={t("其他应用打开 {0}", entry.name)}
-                        onClick={() => onExternalFileAction('open', target)}
-                      >
-                        <ExternalLink size={12} aria-hidden="true" />
-                        {t("打开")}
-                      </button>
-                      <button
-                        type="button"
-                        className="button secondary small mailbox-entry-action"
-                        disabled={busy !== null}
-                        aria-label={t("分享 {0}", entry.name)}
-                        onClick={() => onExternalFileAction('share', target)}
-                      >
-                        <Share2 size={12} aria-hidden="true" />
-                        {t("分享")}
-                      </button>
-                    </span>
-                  </div>
-                )
-              })}
+          {place === 'mailbox' && mailbox?.available && !needsPermission && (
+            <MailboxSessionFilter onChange={filter => {
+              setSelected(null)
+              setLocalDirectory(null)
+              setSessionFilter(filter)
+            }} />
+          )}
+          {needsPermission && <div className="fm-note" role="status">
+            <p>{t('需要授予「所有文件访问」')}</p><button className="fm-link" type="button" onClick={props.onOpenAllFilesAccess}>{t('去系统设置授权')}</button>
+          </div>}
+          {externalSupported === false && (place === 'shared' || place === 'mailbox' || place === 'sdcard') && <p className="fm-note">{t('此系统不支持「所有文件访问」，可通过控制台上传。')}</p>}
+          {place === 'mailbox' && mailbox?.availability === 'unwritable' && <p className="fm-note">{t('系统无法访问投递目录，请检查手机存储后重试。')}</p>}
+          {(permissionReadFailed || problem || operationError || (sharedEntry && !sharedEntry.available)) && (
+            <div className="fm-note fm-error" role="alert">
+              <span>{operationError ?? problem ?? (permissionReadFailed ? t('文件与目录状态读取失败，请重试') : storageDirMessage(sharedEntry?.reasonCode, undefined))}</span>
+              <button type="button" className="fm-link" onClick={permissionReadFailed || (sharedEntry && !sharedEntry.available) ? props.onRefreshMailbox : refresh}><RefreshCw size={15} />{t('重新读取')}</button>
             </div>
           )}
-
-          {activeDirectory?.truncated && (
-            <p className="mailbox-browser-note">{t("当前目录条目较多，仅显示前 {0} 项；请进入子目录继续浏览。", 256)}</p>
-          )}
-        </div>
-
-        {/* 统一工作区导入/导出操作栏：对内置投递目录和已授权共享目录同等生效 */}
-        <div className="files-transfer-bar" role="region" aria-label={t("工作区导入与导出")}>
-          {activeRootAvailable && activeDirectory !== null && !activeDirectoryReadFailed && (
-            <p className="mailbox-meta">
-              {visibleTars.length > 0
-                ? `${t("可导入的 tar：")}${visibleTars.map(item => `${item.name} (${formatBytes(item.bytes)})`).join('、')}`
-                : t("当前目录暂无 .tar 归档")}
-            </p>
-          )}
-
-          <div className="files-action-row">
-            <button
-              type="button"
-              className="button primary small"
-              disabled={!canTransferWorkspace}
-              onClick={onImportMailbox}
-            >
-              {archiveTransfer === 'import'
-                ? <Loader2 size={14} className="spin" aria-hidden="true" />
-                : <FolderInput size={14} aria-hidden="true" />}
-              {archiveTransfer === 'import' ? t("导入中…") : t("导入到工作区")}
-            </button>
-            <button
-              type="button"
-              className="button secondary small"
-              disabled={!canTransferWorkspace}
-              onClick={onExportMailbox}
-            >
-              {archiveTransfer === 'export'
-                ? <Loader2 size={14} className="spin" aria-hidden="true" />
-                : <FolderOutput size={14} aria-hidden="true" />}
-              {archiveTransfer === 'export' ? t("正在导出…") : exportToCurrentLabel}
-            </button>
-            <button
-              type="button"
-              className="button secondary small"
-              disabled={busy !== null}
-              onClick={onRefreshMailbox}
-            >
-              {busy === 'mailbox-refresh'
-                ? <Loader2 size={14} className="spin" aria-hidden="true" />
-                : <RefreshCw size={14} aria-hidden="true" />}
-              {t("重新检查")}
-            </button>
-          </div>
-
-          {lastMailboxImport && (
-            <p className="mailbox-meta">
-              {t(
-                "最近一次导入：{0} 个条目 · {1} · manifest {2}",
-                lastMailboxImport.entryCount,
-                formatBytes(lastMailboxImport.bytes),
-                lastMailboxImport.manifestName ?? t("未附带"),
-              )}
-              {lastMailboxImport.ignoredFiles > 0 ? t(" · 忽略 {0} 个散文件", lastMailboxImport.ignoredFiles) : ''}
-            </p>
-          )}
-          {lastMailboxExport && (
-            <p className="mailbox-meta">
-              {t(
-                "最近一次导出：{0} 个条目 · {1} · manifest {2}",
-                lastMailboxExport.entryCount,
-                formatBytes(lastMailboxExport.bytes),
-                lastMailboxExport.manifestName,
-              )}
-              {lastExportPath ? ` · ${lastExportPath}` : ''}
-            </p>
-          )}
-          {mailboxBusy && !activeRootAvailable && (
-            <p className="mailbox-meta">{t("正在处理文件操作…")}</p>
-          )}
-        </div>
-      </section>
-
-      {/* 卡片 2：统一挂载目录清单（内置投递目录 + 用户选择的共享目录共用同款目录行元素） */}
-      <section className="settings-section files-card" id="files-directories" aria-labelledby="files-directories-heading">
-        <div className="settings-section-head">
-          <h2 id="files-directories-heading">{t("挂载目录")}</h2>
-          <span className={`status-chip status-chip--${storageDirs === null ? 'warning' : (storageDirs.supported && storageDirs.granted ? 'ready' : 'neutral')}`}>
-            {storageDirsCountLabel}
-          </span>
-        </div>
-
-        <div className="settings-status-list">
-          <div className="settings-status-row">
-            <span>{t("存储访问档位")}</span>
-            <strong>{storageDirsTierLabel}</strong>
-          </div>
-          <div className="settings-status-row">
-            <span>{t("挂载目录数量")}</span>
-            <strong>
-              {storageDirs === null
-                ? t("未读取")
-                : t("内置 {0} 个 · 共享 {1}/{2} 个", builtInDirectories.length, storageDirCount, storageDirLimit)}
-            </strong>
-          </div>
-        </div>
-
-        <div className="storage-dir-list" role="list" aria-label={t("已挂载目录列表")}>
-          {builtInDirectories.map(item => {
-            const active = filesRoot.kind === 'mailbox' && filesRoot.root === item.root
-            const statusTone = mailbox === null
-              ? 'warning'
-              : mailbox.availability === 'available'
-                ? 'ready'
-                : mailbox.availability === 'unwritable'
-                  ? 'danger'
-                  : mailbox.availability === 'needsPermission'
-                    ? 'warning'
-                    : 'neutral'
-            const statusText = mailbox === null
-              ? t("未读取")
-              : mailbox.availability === 'available'
-                ? t("可用")
-                : mailbox.availability === 'needsPermission'
-                  ? t("需要授权")
-                  : mailbox.availability === 'unsupported'
-                    ? t("不支持")
-                    : t("不可写")
-            return (
-              <div key={item.root} className={`storage-dir-row${active ? ' storage-dir-row--active' : ''}`} role="listitem">
-                <div className="storage-dir-head">
-                  <div className="storage-dir-title">
-                    <strong className="storage-dir-name">{item.name}</strong>
-                    <span className="files-kind-badge">{t("内置")}</span>
-                  </div>
-                  <span className={`status-chip status-chip--${statusTone}`}>
-                    {statusText}
-                  </span>
-                </div>
-                <code className="mailbox-path storage-dir-path">{item.guestPath}</code>
-                <code className="mailbox-path storage-dir-source">{item.hostPath}</code>
-                <div className="storage-dir-actions">
-                  <button
-                    type="button"
-                    className="button secondary small"
-                    disabled={busy !== null || active}
-                    onClick={() => onSelectFilesRoot({ kind: 'mailbox', root: item.root })}
-                  >
-                    <FolderOpen size={13} aria-hidden="true" />
-                    {active ? t("正在浏览") : t("浏览")}
+          {place === 'shared' && !sharedEntry && externalGranted && <p className="fm-note">{t('从目录列表添加或选择一个共享目录。')}</p>}
+          {place === 'mailbox' && mailboxRoot === 'inbox' && directory && <p className="fm-note"><Inbox size={16} />{t('导入会把 .tar 解到 /root/1/mailbox-import/，原文件保留。')}</p>}
+          {directory && <>
+            <div className="fm-list-summary"><span>{selected ? t('已选 {0} 项', selectedEntries.length) : t('{0} 个项目 · 按名称', entries.length)}</span><span>{t('共 {0}', selected ? formatByteCount(selectedEntries.reduce((sum, entry) => sum + entry.bytes, 0)) : total)}</span></div>
+            <ul className="fm-rows" aria-label={t('文件列表')}>
+              {entries.map(entry => (
+                <li key={entry.name} className={'fm-row' + (selected?.has(entry.name) ? ' fm-row--selected' : '')}>
+                  <button type="button" className="fm-row-main" aria-pressed={selected ? selected.has(entry.name) : undefined} onClick={() => {
+                    if (selected) toggleSelection(entry.name)
+                    else external('open', entry)
+                  }}>
+                    {selected && <span className="fm-check">{selected.has(entry.name) && <Check size={15} />}</span>}
+                    <span className={'fm-tile' + (entry.kind === 'directory' ? ' fm-tile--folder' : '')}>{entry.kind === 'directory' ? <Folder size={18} /> : entry.kind === 'symlink' ? <Link2 size={18} /> : <FileText size={18} />}</span>
+                    <span><strong>{entry.name}</strong><small>{entry.kind === 'directory' ? t('目录') : entry.kind === 'symlink' ? t('符号链接') : formatByteCount(entry.bytes)}</small></span>
                   </button>
-                </div>
-              </div>
-            )
-          })}
+                  {!selected && (place === 'mailbox' || place === 'shared') && entry.kind === 'file' && /[.]tar$/iu.test(entry.name) &&
+                    <button type="button" className="fm-import" disabled={archiveDisabled} onClick={() => props.onImportMailbox(entry.name)}>{t('导入')}</button>}
+                  {!selected && <button type="button" className="fm-dot" disabled={workingNow} aria-label={t('{0} 的操作', entry.name)} onClick={() => setSheet({ kind: 'actions', entry })}><MoreHorizontal size={21} /></button>}
+                </li>
+              ))}
+            </ul>
+            {directory.nextCursor && (isLocal || filteringMailbox) && <button type="button" className="fm-add-directory" disabled={moreWorking} onClick={() => void loadMore()}>{t('加载更多')}</button>}
+            {directory.truncated && !directory.nextCursor && <p className="fm-note">{t('目录内容较多，仅显示部分项目。')}</p>}
+            {entries.length === 0 && filteringMailbox && !directory.nextCursor && <p className="fm-note" role="status">{t('当前目录中没有匹配的会话投递文件。')}</p>}
+            {entries.length === 0 && !filteringMailbox && <div className="fm-empty">
+              <Folder size={34} /><h2>{t('这个目录还是空的')}</h2><p>{t('新建的文件和上传的文件都会落到 {0}。', displayPath)}</p>
+              <button type="button" className="button button-primary" disabled={!canAct} onClick={() => askInput('file')}>{t('新建文件')}</button>
+              <button type="button" className="button button-secondary" disabled={!canAct} onClick={() => void perform(() => runtimeBridge.uploadManagedFile(managedRoot, path), true)}>{t('从手机上传')}</button>
+            </div>}
+            {entries.length > 0 && <p className="fm-note">{locationNote}</p>}
+          </>}
+          {!directory && !needsPermission && !permissionReadFailed && !problem && (isLocal || filteringMailbox || props.busy !== null) && <p className="fm-note" role="status">{t('正在读取目录…')}</p>}
+          {props.lastMailboxImport && (place === 'mailbox' || place === 'workspace' || place === 'shared') && <p className="fm-note" role="status">
+            {t('归档已导入工作区')} · {props.lastMailboxImport.tarName} · {props.lastMailboxImport.verified ? t('已核验清单') : t('未附带清单')}
+          </p>}
+          {props.lastMailboxExport && (place === 'mailbox' || place === 'shared') && <p className="fm-note" role="status">{t('工作区已导出')} · {props.lastMailboxExport.exportDirectoryName}</p>}
+          {selected ? <div className="fm-bottom-actions">
+            <button type="button" disabled={!canAct || !selectedEntries.length} onClick={() => askInput('move', selectedEntries)}><FolderInput size={18} />{t('移动')}</button>
+            <button type="button" disabled={!canAct || !selectedEntries.length} onClick={() => askInput('copy', selectedEntries)}><Copy size={18} />{t('复制')}</button>
+            <button type="button" disabled={!canAct || !selectedEntries.length || selectedEntries.length > 256 || selectedEntries.some(entry => entry.kind === 'symlink')} onClick={() => void perform(() => runtimeBridge.managedFileAction(managedRoot, 'share', selectedEntries.map(entry => joinPath(path, entry.name))))}><Share2 size={18} />{t('分享')}</button>
+            <button type="button" className="fm-danger" disabled={!canAct || !selectedEntries.length} onClick={() => setSheet({ kind: 'delete', entries: selectedEntries })}><Trash2 size={18} />{t('删除')}</button>
+          </div> : directory && <button type="button" className="fm-fab" disabled={!canAct} onClick={() => setSheet({ kind: 'create' })}><Plus size={23} />{t(place === 'mailbox' ? '添加' : '新建')}</button>}
+        </>
+      )}
 
-          {storageDirList.map(entry => {
-            const removing = busy === storageDirRemoveBusyId(entry.path)
-            const active = filesRoot.kind === 'storage' && filesRoot.guestPath === entry.guestPath && filesRoot.path === entry.path
-            const status = storageEntryStatus(entry)
-            const reasonText = entry.availability === 'unavailable'
-              ? (entry.reasonCode
-                ? storageDirMessage(entry.reasonCode, t("该目录当前不可用（错误码 {0}）", entry.reasonCode))
-                : t("这一条当前不可用，但原生侧没有返回原因码；请移除后重新添加。"))
-              : null
-            return (
-              <div key={entry.path} className={`storage-dir-row${active ? ' storage-dir-row--active' : ''}`} role="listitem">
-                <div className="storage-dir-head">
-                  <div className="storage-dir-title">
-                    <strong className="storage-dir-name">{entry.displayName}</strong>
-                    <span className="files-kind-badge files-kind-badge--shared">{t("共享")}</span>
-                  </div>
-                  <span className={`status-chip status-chip--${status.tone}`}>
-                    {status.label}
-                  </span>
-                </div>
-                <code className="mailbox-path storage-dir-path">{entry.guestPath}</code>
-                <code className="mailbox-path storage-dir-source">{entry.path}</code>
-                {reasonText && <p className="storage-dir-reason">{reasonText}</p>}
-                <div className="storage-dir-actions">
-                  <button
-                    type="button"
-                    className="button secondary small"
-                    disabled={busy !== null || active}
-                    onClick={() => onSelectFilesRoot({ kind: 'storage', guestPath: entry.guestPath, path: entry.path })}
-                  >
-                    <FolderOpen size={13} aria-hidden="true" />
-                    {active ? t("正在浏览") : t("浏览")}
-                  </button>
-                  <button
-                    type="button"
-                    className="button secondary small"
-                    disabled={busy !== null}
-                    onClick={() => onRemoveStorageDirectory(entry.path)}
-                  >
-                    {removing
-                      ? <Loader2 size={13} className="spin" aria-hidden="true" />
-                      : <Trash2 size={13} aria-hidden="true" />}
-                    {removing ? t("正在移除…") : t("移除")}
-                  </button>
-                </div>
-              </div>
-            )
-          })}
+      {sheet?.kind === 'locations' && <FileDialog key="locations" title={t('文件位置')} onClose={closeSheet}>
+        {Object.entries({ workspace: '/root', ...systemRoots, sdcard: '/sdcard' }).map(([kind, value]) => (
+          <SheetAction key={kind} icon={<Folder size={19} />} label={value} onClick={() => { if (place === kind) closeSheet(); else changePlace(kind as Place) }} />
+        ))}
+      </FileDialog>}
+
+      {sheet?.kind === 'create' && <FileDialog key="create" title={t(place === 'mailbox' ? mailboxRoot === 'inbox' ? '添加到收件箱' : '添加到发件箱' : '新建')} onClose={closeSheet}>
+        <p className="fm-note">{t('落到 {0}', displayPath)}</p>
+        {place !== 'mailbox' && <SheetAction icon={<FileText size={19} />} label={t('新建文件')} detail={t('在当前目录建立空文件。')} onClick={() => askInput('file')} />}
+        {place === 'mailbox' && <SheetAction icon={<ArrowUpFromLine size={19} />} label={t('从手机上传')} detail={t('选文件后拷进来，原文件不动。')} onClick={() => { closeSheet(); void perform(() => runtimeBridge.uploadManagedFile(managedRoot, path), true) }} />}
+        <SheetAction icon={<FolderPlus size={19} />} label={t('新建文件夹')} detail={t('在当前目录下新建一层。')} onClick={() => askInput('folder')} />
+        {place !== 'mailbox' && <SheetAction icon={<ArrowUpFromLine size={19} />} label={t('从手机上传')} detail={t('选文件后拷进来，原文件不动。')} onClick={() => { closeSheet(); void perform(() => runtimeBridge.uploadManagedFile(managedRoot, path), true) }} />}
+        {(place === 'mailbox' || place === 'shared') && <SheetAction icon={<FolderInput size={19} />} label={t('把工作区导出到这里')} detail={t('打一个 tar，手机上直接能取走。')} disabled={archiveDisabled} onClick={() => { closeSheet(); props.onExportMailbox() }} />}
+        {(place === 'workspace' || systemPlace) && <SheetAction icon={<Inbox size={19} />} label={t('从投递区导入')} detail={t('解压一个 tar 到工作区 mailbox-import/。')} disabled={archiveDisabled} onClick={() => setSheet({ kind: 'import' })} />}
+        <button type="button" className="fm-cancel" onClick={closeSheet}>{t('取消')}</button>
+        <p className="fm-dialog-foot">{place === 'mailbox' ? t('导出只读取工作区，工作区原文件保留。') : t('新建和上传落到当前目录。')}</p>
+      </FileDialog>}
+
+      {sheet?.kind === 'import' && <FileDialog key="import" title={t('从投递区导入')} onClose={closeSheet}>
+        <p className="fm-note">{t('导入会把 .tar 解到 /root/1/mailbox-import/，原文件保留。')}</p>
+        {mailbox?.supported && !mailbox.granted && <button type="button" className="fm-link" onClick={props.onOpenAllFilesAccess}>{t('去系统设置授权')}</button>}
+        {tars.map(entry => <SheetAction key={entry.name} icon={<Inbox size={19} />} label={entry.name} detail={formatByteCount(entry.bytes)} disabled={archiveDisabled} onClick={() => { closeSheet(); props.onImportMailbox(entry.name, true) }} />)}
+        {!tars.length && <button type="button" className="fm-cancel" onClick={() => changePlace('mailbox')}>{t('查看投递区')}</button>}
+      </FileDialog>}
+
+      {actions && <FileDialog key="actions" title={actions.name} onClose={closeSheet}>
+        <p className="fm-note">{joinPath(displayPath, actions.name)}</p>
+        {actions.kind !== 'symlink' && <>
+          <SheetAction icon={<ExternalLink size={19} />} label={t('打开')} onClick={() => external('open', actions)} />
+          <SheetAction icon={<Share2 size={19} />} label={t('分享')} detail={t('交给其他应用，或发给别人。')} onClick={() => external('share', actions)} />
+        </>}
+        {actions.kind === 'file' && <>
+          <SheetAction icon={<Pencil size={19} />} label={t('编辑文本')} onClick={() => setSheet({ kind: 'edit', entry: actions, path: joinPath(path, actions.name), root: managedRoot })} />
+          <SheetAction icon={<RefreshCw size={19} />} label={t('从手机替换')} onClick={() => setSheet({ kind: 'replace', entry: actions })} />
+        </>}
+        <SheetAction icon={<Pencil size={19} />} label={t('重命名')} onClick={() => askInput('rename', [actions])} />
+        <SheetAction icon={<FolderInput size={19} />} label={t('移动到…')} onClick={() => askInput('move', [actions])} />
+        <SheetAction icon={<Trash2 size={19} />} label={t('删除')} detail={t('不能撤销，也不会进回收站。')} danger onClick={() => setSheet({ kind: 'delete', entries: [actions] })} />
+      </FileDialog>}
+
+      {sheet?.kind === 'edit' && <TextFileEditor entry={sheet.entry} root={sheet.root} path={sheet.path} onClose={closeSheet} onSaved={() => { closeSheet(); refresh() }} />}
+      {sheet?.kind === 'replace' && <FileDialog key="replace" title={t('替换 {0}', sheet.entry.name)} centered onClose={closeSheet}>
+        <p className="fm-note">{t('所选文件的内容会覆盖当前文件。')}</p>
+        <div className="fm-confirm">
+          <button type="button" className="button button-secondary" onClick={closeSheet}>{t('取消')}</button>
+          <button type="button" className="button button-primary" onClick={() => {
+            const target = joinPath(path, sheet.entry.name)
+            closeSheet()
+            void perform(() => runtimeBridge.replaceManagedFile(managedRoot, target), true)
+          }}>{t('选择文件')}</button>
         </div>
+      </FileDialog>}
 
-        <div className="files-action-row storage-dirs-actions">
-          <button
-            type="button"
-            className="button primary small"
-            disabled={!canAddStorageDirectory}
-            onClick={onAddStorageDirectory}
-          >
-            {addingStorageDirectory
-              ? <Loader2 size={14} className="spin" aria-hidden="true" />
-              : <FolderPlus size={14} aria-hidden="true" />}
-            {addingStorageDirectory ? t("正在选择目录…") : t("添加目录")}
-          </button>
+      {sheet?.kind === 'delete' && <FileDialog key="delete" title={t('删除 {0} 个项目？', sheet.entries.length)} centered onClose={closeSheet}>
+        {sheet.entries.some(entry => entry.kind === 'directory') && <p className="fm-note">{t('文件夹及其中的内容会一起删除。')}</p>}
+        <ul className="fm-delete-list">{sheet.entries.map(entry => <li key={entry.name}><code>{joinPath(path, entry.name)}</code><small>{entry.kind === 'directory' ? t('目录') : entry.kind === 'symlink' ? t('符号链接') : formatByteCount(entry.bytes)}</small></li>)}</ul>
+        <p className="fm-delete-warning">{place === 'mailbox' || place === 'shared' || place === 'sdcard' ? t('会删除手机上的原文件，无法撤销。') : t('删除不可撤销。引用这些文件的会话会读到缺失。')}</p>
+        <div className="fm-confirm">
+          <button type="button" className="button button-secondary" onClick={closeSheet}>{t('取消')}</button>
+          <button type="button" className="button fm-delete-button" onClick={() => { void mutate('delete', sheet.entries); closeSheet() }}>{t('删除 {0} 个项目', sheet.entries.length)}</button>
         </div>
+      </FileDialog>}
 
-        <p className="settings-note">
-          {t("增删共享目录将在下次启动运行时生效")}
-        </p>
-      </section>
-
-      {/* 工作区文件：不必先导出到 outbox 也能把 Agent 写出来的文件取走（见组件注释）。 */}
-      <WorkspaceFilesCard />
+      {sheet?.kind === 'input' && <FileDialog key="input" title={t(({ file: '新建文件', folder: '新建文件夹', rename: '重命名', move: '移动到…', copy: '复制到…' })[sheet.action])} onClose={closeSheet}>
+        <form onSubmit={submitInput}>
+          {destinationPicker ? <>
+            <p className="fm-note">{t('落到 {0}', input ? joinPath(rootPath, input) : rootPath)}</p>
+            {input && <button type="button" className="fm-link" onClick={() => setInput(parentPath(input) ?? '')}>{t('上一级')}</button>}
+            {destinationError && <p className="fm-error" role="alert">{destinationError}</p>}
+            {destinationFolders.map(entry => <SheetAction key={entry.name} icon={<Folder size={19} />} label={entry.name} onClick={() => setInput(joinPath(input, entry.name))} />)}
+            {destinationCursor && <button type="button" className="fm-add-directory" onClick={() => void loadMoreDestinations()}>{t('加载更多')}</button>}
+          </> : <label className="fm-name">{t('名称')}<input autoFocus value={input} onChange={event => setInput(event.target.value)} maxLength={255} required /></label>}
+          <div className="fm-confirm"><button type="button" className="button button-secondary" onClick={closeSheet}>{t('取消')}</button>
+            <button type="submit" className="button button-primary" disabled={destinationPicker && (Boolean(destinationError) || input === (path ?? ''))}>{t('确定')}</button></div>
+        </form>
+      </FileDialog>}
     </main>
   )
 }

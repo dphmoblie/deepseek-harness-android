@@ -127,21 +127,32 @@ function liveInstalledSource(name) {
  * 优先走 peer 根（与 Node 的实际解析一致，且能证明补丁落在运行时会加载的位置上）。
  * 但**不是每个被补的包都是 `dsh-base` 的依赖**（`dsh-host-frontend-static` 就不是），
  * 这时 peer 根里没有它；而且打过补丁与没打过补丁的两份会同时留在 `.pnpm` 下
- * （目录名只差一个哈希后缀），所以扫描时要**按内容里的 `marker` 认**，
- * 不能按目录名或时间挑——挑错了会让「补丁没生效」这类问题被静默放过。
+ * （目录名只差一个哈希后缀），所以扫描时同时核对清单版本和补丁标记。
+ * 升级后仍在虚拟存储区的旧副本可能有同一个补丁标记，但函数契约已经变化。
  */
-function installedSourceFor(name, marker) {
+function installedSourceFor(name, version, marker) {
+  const matchesVersion = source => {
+    const manifest = path.join(path.dirname(source), '..', 'package.json')
+    return JSON.parse(fs.readFileSync(manifest, 'utf8')).version === version
+  }
   const direct = liveInstalledSource(name)
-  if (direct !== undefined && fs.readFileSync(direct, 'utf8').includes(marker)) return direct
+  let matchingVersion
+  if (direct !== undefined && matchesVersion(direct)) {
+    if (fs.readFileSync(direct, 'utf8').includes(marker)) return direct
+    matchingVersion = direct
+  }
   const store = path.join(runtimeProfile, 'node_modules', '.pnpm')
-  if (!fs.existsSync(store)) return direct
+  if (!fs.existsSync(store)) return matchingVersion
   const suffix = path.join('node_modules', name, 'lib', 'index.js')
   for (const entry of fs.readdirSync(store)) {
     const candidate = path.join(store, entry, suffix)
     if (!fs.existsSync(candidate)) continue
-    if (fs.readFileSync(candidate, 'utf8').includes(marker)) return fs.realpathSync(candidate)
+    const realSource = fs.realpathSync(candidate)
+    if (!matchesVersion(realSource)) continue
+    if (fs.readFileSync(realSource, 'utf8').includes(marker)) return realSource
+    matchingVersion ??= realSource
   }
-  return direct
+  return matchingVersion
 }
 
 // 夹具：把补丁后的整份模块源码复制到临时目录，只替换 `link` 的来源与 sharp。
@@ -161,11 +172,12 @@ const FS_PROMISES_STUB = [
 const SHARP_STUB = '// sharp 是原生模块；被测的发布路径不经过它，夹具只要求它能被导入。\nexport default function sharp() {\n	throw new Error("sharp 桩不应被调用");\n}\n'
 
 async function loadPatchedModule(t, patchedPackage) {
-  const { name, entry, entries = [entry], marker = FALLBACK_MARKER } = patchedPackage
-  const sourceFile = installedSourceFor(name, marker)
+  const { name, key, entry, entries = [entry], marker = FALLBACK_MARKER } = patchedPackage
+  const version = key.slice(name.length + 1)
+  const sourceFile = installedSourceFor(name, version, marker)
   assert.ok(
     sourceFile,
-    `未能从 scripts/runtime-profile/node_modules 解析 ${name}：请先运行 pnpm --dir scripts/runtime-profile install`,
+    `未找到锁定的运行时依赖 ${key}，请先运行 pnpm --dir scripts/runtime-profile install --frozen-lockfile`,
   )
   const source = fs.readFileSync(sourceFile, 'utf8')
   assert.ok(
@@ -187,9 +199,7 @@ async function loadPatchedModule(t, patchedPackage) {
   fs.writeFileSync(path.join(dir, 'fs-promises-stub.mjs'), FS_PROMISES_STUB)
   fs.writeFileSync(path.join(dir, 'sharp-stub.mjs'), SHARP_STUB)
   const fixtureFile = path.join(dir, 'patched-module.mjs')
-  // 上游有的包**本来就导出了**我们要驱动的函数（`dsh-host-frontend-static` 就导出 `serveStatic`），
-  // 无条件追加 `export { ... }` 会撞成 `Duplicate export` 语法错误。因此先解析已有的导出语句，
-  // 只补真正缺的那些。
+  // 模块可能已导出夹具要调用的函数。只补缺失的导出，避免重复声明。
   const alreadyExported = new Set(
     [...rewritten.matchAll(/export\s*\{([^}]*)\}/gu)]
       .flatMap(match => match[1].split(',').map(part => part.trim().split(/\s+as\s+/u).pop()))

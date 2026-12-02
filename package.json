@@ -1,6 +1,6 @@
 {
   "name": "deepseek-harness-mobile",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -11,7 +11,7 @@
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && node scripts/build-shell.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "test": "vitest run",
     "test:scripts": "node --test scripts/*.test.mjs",
@@ -31,9 +31,12 @@
     "@capacitor/core": "7.6.9",
     "@xterm/addon-fit": "0.10.0",
     "@xterm/xterm": "5.5.0",
+    "abortcontroller-polyfill": "1.7.8",
+    "core-js": "3.46.0",
     "lucide-react": "0.468.0",
     "react": "18.3.1",
-    "react-dom": "18.3.1"
+    "react-dom": "18.3.1",
+    "resize-observer-polyfill": "1.5.1"
   },
   "devDependencies": {
     "@capacitor/cli": "7.6.9",

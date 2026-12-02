@@ -1,138 +1,100 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { availableMailbox, beforeEachAppTest, bridge, openFilesPage, openSettingsPage, storageAccess, unavailableMailbox } from './__tests__/appTestHarness'
 import type { MailboxImportResult } from './platform/types'
 
 vi.mock('./platform/native', () => ({ runtimeBridge: bridge }))
-vi.mock('./components/TerminalPanel', () => ({
-  TerminalPanel: () => <div data-testid="terminal-panel" />,
-}))
-
+vi.mock('./components/TerminalPanel', () => ({ TerminalPanel: () => <div data-testid="terminal-panel" /> }))
 import { App } from './App'
 
-/**
- * 投递区（「运行与后台」页里的工作区导入/导出）。
- *
- * 从原来的单文件 `App.test.tsx` 按 view 拆出（登记册 5.6-J）。
- * 这一组的共同前提是「档位如实显示」：不可用/不支持/读取失败三种降级各有各的文案与按钮状态，
- * 混在启动与设置用例中间时，改一处档位很容易漏测另一处。
- */
-describe('投递区', () => {
+const tar = (name: string) => ({ name, kind: 'file', bytes: 4096 })
+const mailboxListing = (entries: ReturnType<typeof tar>[]) => ({ root: 'inbox', entries, truncated: false })
+const showMailbox = async () => {
+  render(<App />)
+  await openFilesPage()
+  fireEvent.click(screen.getByRole('button', { name: '投递区' }))
+}
+
+describe('文件管理投递区', () => {
   beforeEach(beforeEachAppTest)
 
-  it('未授予存储权限时如实显示需要授权、禁用两个按钮并给出授权入口', async () => {
-    render(<App />)
-    await waitFor(() => expect(bridge.getMailboxState).toHaveBeenCalledTimes(1))
-
-    await openFilesPage()
-
-    // 档位与原因都如实显示，全页只有一份权限提示与一个授权按钮。
-    const browserCard = screen.getByRole('region', { name: '外部文件与工作区' })
+  it('缺 Android 授权时显示引导，工作区仍能读取', async () => {
+    await showMailbox()
     expect(await screen.findByText('需要授予「所有文件访问」')).toBeVisible()
-    expect(browserCard).toHaveTextContent('需要授权')
-    expect(screen.getByText(/授权后即可浏览、搬运工作区并挂载共享目录/)).toBeVisible()
-
-    // 两个内置路径在挂载目录卡片中清晰列出，用户照着往 inbox 放文件。
-    const mountedCard = screen.getByRole('region', { name: '挂载目录' })
-    expect(mountedCard).toHaveTextContent('/storage/emulated/0/Documents/DSH/inbox')
-    expect(mountedCard).toHaveTextContent('/storage/emulated/0/Documents/DSH/outbox')
-    expect(mountedCard).toHaveTextContent('/mnt/inbox')
-    expect(mountedCard).toHaveTextContent('/mnt/outbox')
-
-    // 不可用时一键按钮必须禁用，且不能因为「点了没反应」而消失。
-    expect(screen.getByRole('button', { name: /导入到工作区/ })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /导出工作区/ })).toBeDisabled()
-    // 授权入口全页唯一一份且可点。
-    const permissionButtons = screen.getAllByRole('button', { name: /去开启「所有文件访问」/ })
-    expect(permissionButtons).toHaveLength(1)
-    expect(permissionButtons[0]).toBeEnabled()
-
-    fireEvent.click(permissionButtons[0])
-    await waitFor(() => expect(bridge.openAllFilesAccessSettings).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole('button', { name: '去系统设置授权' })).toBeEnabled()
+    expect(bridge.listManagedFiles).toHaveBeenCalledWith({ place: 'workspace' }, undefined)
     expect(bridge.importMailbox).not.toHaveBeenCalled()
     expect(bridge.exportMailbox).not.toHaveBeenCalled()
   })
 
-  it('系统不支持「所有文件访问」时不给授权入口，改为说明走控制台上传', async () => {
-    bridge.getMailboxState.mockResolvedValue({
-      ...unavailableMailbox,
-      availability: 'unsupported',
-      supported: false,
-    })
+  it('系统没有所有文件访问时显示控制台上传方式', async () => {
+    bridge.getMailboxState.mockResolvedValue({ ...unavailableMailbox, supported: false, availability: 'unsupported' })
     bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesSupported: false })
-
-    render(<App />)
-    await waitFor(() => expect(bridge.getMailboxState).toHaveBeenCalledTimes(1))
-    await openFilesPage()
-
-    expect(await screen.findByText('当前系统不支持「所有文件访问」')).toBeVisible()
-    expect(screen.getByText(/Android 11 以下不支持共享存储/)).toBeVisible()
-    // 系统根本没有这一档：不提供会跳到空页面的入口。
-    expect(screen.queryByRole('button', { name: /去开启「所有文件访问」/ })).toBeNull()
-    expect(screen.getByRole('button', { name: /导入到工作区/ })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /导出工作区/ })).toBeDisabled()
+    await showMailbox()
+    expect(await screen.findByText(/可通过控制台上传/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: '去系统设置授权' })).toBeNull()
   })
 
-  it('从系统授权页仅收到 focus 时，立即读取目录并解锁搬运', async () => {
-    render(<App />)
-    await openFilesPage()
-    fireEvent.click(await screen.findByRole('button', { name: /去开启「所有文件访问」/ }))
-    await waitFor(() => expect(bridge.openAllFilesAccessSettings).toHaveBeenCalledTimes(1))
-    expect(bridge.getMailboxDirectory).not.toHaveBeenCalled()
+  it('从系统授权页只收到焦点事件时，立即读取投递区并允许搬运', async () => {
+    await showMailbox()
+    fireEvent.click(await screen.findByRole('button', { name: '去系统设置授权' }))
+    await waitFor(() => expect(bridge.openAllFilesAccessSettings).toHaveBeenCalledOnce())
+    expect(screen.queryByRole('button', { name: '导入' })).toBeNull()
+    bridge.getMailboxDirectory.mockClear()
 
     bridge.getMailboxState.mockResolvedValue(availableMailbox)
     bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
+    bridge.getMailboxDirectory.mockResolvedValue(mailboxListing([tar('workspace.tar')]))
     fireEvent.focus(window)
 
-    await waitFor(() => expect(screen.getByRole('button', { name: '导入到工作区' })).toBeEnabled())
+    expect(await screen.findByRole('button', { name: '导入' })).toBeEnabled()
     expect(bridge.getMailboxDirectory).toHaveBeenCalledWith('inbox', undefined)
-    expect(screen.getByRole('button', { name: '导出工作区' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '添加' }))
+    expect(screen.getByRole('button', { name: /^把工作区导出到这里/ })).toBeEnabled()
   })
 
-  it('归档原生调用超过通用看门狗时仍防重复搬运并显示迟到结果', async () => {
+  it('归档超过通用看门狗时防止重复搬运，离开再回来仍可查看迟到结果', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
       bridge.getMailboxState.mockResolvedValue(availableMailbox)
       bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
+      bridge.getMailboxDirectory.mockResolvedValue(mailboxListing([tar('workspace.tar')]))
       let finishImport!: (result: MailboxImportResult) => void
       bridge.importMailbox.mockImplementationOnce(() => new Promise<MailboxImportResult>(resolve => { finishImport = resolve }))
 
-      render(<App />)
-      await openFilesPage()
-      fireEvent.click(await screen.findByRole('button', { name: '导入到工作区' }))
+      await showMailbox()
+      fireEvent.click(await screen.findByRole('button', { name: '导入' }))
       await act(async () => { await vi.advanceTimersByTimeAsync(46_000) })
-      fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
+      expect(screen.getByText('导入中…')).toBeVisible()
+      fireEvent.click(screen.getByRole('button', { name: '返回' }))
       await screen.findByRole('heading', { name: '设置', level: 1 })
       await openFilesPage()
+      fireEvent.click(screen.getByRole('button', { name: '投递区' }))
 
-      const importing = screen.getByRole('button', { name: '导入中…' })
-      const exporting = screen.getByRole('button', { name: '导出工作区' })
+      expect(screen.getByText('导入中…')).toBeVisible()
+      const importing = await screen.findByRole('button', { name: '导入' })
       expect(importing).toBeDisabled()
-      expect(exporting).toBeDisabled()
       fireEvent.click(importing)
+      fireEvent.click(screen.getByRole('button', { name: '添加' }))
+      const addDialog = screen.getByRole('dialog', { name: '添加到收件箱' })
+      const exporting = within(addDialog).getByRole('button', { name: /^把工作区导出到这里/ })
+      expect(exporting).toBeDisabled()
       fireEvent.click(exporting)
       expect(bridge.importMailbox).toHaveBeenCalledTimes(1)
       expect(bridge.exportMailbox).not.toHaveBeenCalled()
 
       await act(() => {
         finishImport({
-          entryCount: 1,
-          fileCount: 1,
-          directoryCount: 0,
-          symlinkCount: 0,
-          hardlinkCount: 0,
-          bytes: 1024,
-          tarName: 'late-workspace.tar',
-          tarBytes: 2048,
-          verified: false,
-          ignoredFiles: 0,
-          target: 'mailbox-import',
+          entryCount: 1, fileCount: 1, directoryCount: 0, symlinkCount: 0, hardlinkCount: 0,
+          bytes: 1024, tarName: 'late-workspace.tar', tarBytes: 2048, verified: false,
+          ignoredFiles: 0, target: 'mailbox-import',
         })
         return Promise.resolve()
       })
-      expect(await screen.findByText(/最近一次导入：1 个条目/)).toBeVisible()
-      expect(screen.getByRole('button', { name: '导入到工作区' })).toBeEnabled()
+      expect(await screen.findByText(/归档已导入工作区 · late-workspace\.tar/)).toBeVisible()
       expect(exporting).toBeEnabled()
+      fireEvent.click(within(addDialog).getByRole('button', { name: '关闭' }))
+      expect(await screen.findByRole('button', { name: '导入' })).toBeEnabled()
     } finally {
       vi.useRealTimers()
     }
@@ -143,10 +105,10 @@ describe('投递区', () => {
     bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
     let finishImport!: (result: MailboxImportResult) => void
     bridge.importMailbox.mockImplementationOnce(() => new Promise<MailboxImportResult>(resolve => { finishImport = resolve }))
-    render(<App />)
-    await openFilesPage()
-    fireEvent.click(await screen.findByRole('button', { name: '导入到工作区' }))
-    fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
+    bridge.getMailboxDirectory.mockResolvedValue(mailboxListing([tar('workspace.tar')]))
+    await showMailbox()
+    fireEvent.click(await screen.findByRole('button', { name: '导入' }))
+    fireEvent.click(screen.getByRole('button', { name: '返回' }))
     await openSettingsPage('模型与密钥')
 
     const key = screen.getByLabelText(/DeepSeek API Key/)
@@ -180,137 +142,59 @@ describe('投递区', () => {
     }))
   })
 
-  it('可用时两个按钮才可点，并且只有点击才搬运', async () => {
-    bridge.getMailboxState.mockResolvedValue({ ...availableMailbox })
-    bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
-    bridge.importMailbox.mockResolvedValue({
-      entryCount: 3,
-      fileCount: 2,
-      directoryCount: 1,
-      symlinkCount: 0,
-      hardlinkCount: 0,
-      bytes: 2048,
-      tarName: 'dsh-workspace.tar',
-      tarBytes: 4096,
-      verified: true,
-      manifestName: 'dsh-workspace.manifest.json',
-      ignoredFiles: 1,
-      target: 'mailbox-import',
-    })
-    bridge.exportMailbox.mockResolvedValue({
-      entryCount: 5,
-      bytes: 8192,
-      tarName: 'dsh-workspace.tar',
-      tarBytes: 10240,
-      tarSha256: 'b'.repeat(64),
-      manifestName: 'dsh-workspace.manifest.json',
-      skippedLinks: 0,
-      skippedSpecial: 0,
-    })
-
-    render(<App />)
-    await waitFor(() => expect(bridge.getMailboxState).toHaveBeenCalledTimes(1))
-    await openFilesPage()
-
-    expect(await screen.findByText(/可导入的 tar：dsh-workspace\.tar/)).toBeVisible()
-    expect(screen.getByRole('region', { name: '外部文件与工作区' })).toHaveTextContent('可用')
-
-    // 仅仅进页面不会搬运：任何自动执行都是不允许的。
+  it('同目录有两个 tar 时，导入实际点选的文件，原生收到归档名', async () => {
+    bridge.getMailboxState.mockResolvedValue(availableMailbox)
+    bridge.getMailboxDirectory.mockResolvedValue({ root: 'inbox', entries: [tar('first.tar'), tar('second.tar')], truncated: false })
+    bridge.importMailbox.mockResolvedValue({ tarName: 'second.tar', verified: false })
+    await showMailbox()
+    await screen.findByText('second.tar')
     expect(bridge.importMailbox).not.toHaveBeenCalled()
-    expect(bridge.exportMailbox).not.toHaveBeenCalled()
-
-    const importButton = screen.getByRole('button', { name: /导入到工作区/ })
-    const exportButton = screen.getByRole('button', { name: /导出工作区/ })
-    expect(importButton).toBeEnabled()
-    expect(exportButton).toBeEnabled()
-
-    fireEvent.click(importButton)
-    await waitFor(() => expect(bridge.importMailbox).toHaveBeenCalledTimes(1))
-    // 最近一次结果：条目数、字节数与 manifest 文件名。
-    expect(await screen.findByText(/最近一次导入：3 个条目 · 2\.0 KB · manifest dsh-workspace\.manifest\.json/)).toBeVisible()
-
-    fireEvent.click(exportButton)
-    await waitFor(() => expect(bridge.exportMailbox).toHaveBeenCalledTimes(1))
-    expect(await screen.findByText(/最近一次导出：5 个条目 · 8\.0 KB · manifest dsh-workspace\.manifest\.json/)).toBeVisible()
+    const row = screen.getByText('second.tar').closest('li')
+    if (!row) throw new Error('缺少归档所在行')
+    fireEvent.click(within(row).getByRole('button', { name: '导入' }))
+    await waitFor(() => expect(bridge.importMailbox).toHaveBeenCalledWith({ root: 'inbox', archiveName: 'second.tar' }))
+    expect(await screen.findByText(/second\.tar · 未附带清单/)).toBeVisible()
   })
 
-  it('可在投递区根目录间切换、进入子目录并创建分类文件夹', async () => {
-    bridge.getMailboxState.mockResolvedValue({ ...availableMailbox })
-    bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
-    bridge.getMailboxDirectory.mockImplementation((root: 'inbox' | 'outbox', path?: string) => Promise.resolve({
-      root,
-      path,
-      entries: path === undefined
-        ? [{ name: 'weekly', kind: 'directory' as const, bytes: 0 }, { name: 'readme.txt', kind: 'file' as const, bytes: 5 }]
-        : [],
+  it('按会话保留仍存在的文件和通向它的目录，清除后显示全部', async () => {
+    bridge.getMailboxState.mockResolvedValue(availableMailbox)
+    const entries = [tar('match.tar'), tar('other.tar'), { name: 'team', kind: 'directory', bytes: 0 }]
+    bridge.getMailboxDirectory.mockResolvedValue({ root: 'inbox', entries, truncated: false })
+    bridge.listManagedFiles.mockImplementation((root: { place: string }) =>
+      Promise.resolve({ entries: root.place === 'inbox' ? entries : [], truncated: false }))
+    bridge.listSessions.mockResolvedValue({ status: 'ready', sessions: [{ id: 'session-a', title: '任务 A', updatedAt: 1, depth: 0 }], truncated: false })
+    bridge.listMailboxSessionFiles.mockResolvedValue({
+      references: [{ root: 'inbox', path: 'match.tar' }, { root: 'inbox', path: 'missing.tar' }, { root: 'inbox', path: 'team/result.tar' }, { root: 'outbox', path: 'other.tar' }],
       truncated: false,
+    })
+    await showMailbox()
+    await screen.findByText('other.tar')
+    expect(bridge.listMailboxSessionFiles).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '按会话筛选' }))
+    const select = await screen.findByRole('combobox', { name: '选择会话' })
+    fireEvent.change(select, { target: { value: 'session-a' } })
+    await waitFor(() => expect(screen.queryByText('other.tar')).toBeNull())
+    expect(await screen.findByText('match.tar')).toBeVisible()
+    expect(screen.getByText('team')).toBeVisible()
+    expect(screen.queryByText('missing.tar')).toBeNull()
+    expect(bridge.listMailboxSessionFiles).toHaveBeenCalledWith('session-a')
+    fireEvent.change(select, { target: { value: '' } })
+    expect(await screen.findByText('other.tar')).toBeVisible()
+  })
+
+  it('发件箱子目录的导出实际落到当前路径', async () => {
+    bridge.getMailboxState.mockResolvedValue(availableMailbox)
+    bridge.getMailboxDirectory.mockImplementation((root: string, path?: string) => Promise.resolve({
+      root, path, entries: path ? [] : [{ name: 'archives', kind: 'directory', bytes: 0 }], truncated: false,
     }))
-    bridge.createMailboxFolder.mockResolvedValue({
-      root: 'inbox',
-      path: undefined,
-      entries: [{ name: 'new-folder', kind: 'directory', bytes: 0 }],
-      truncated: false,
-    })
-
-    render(<App />)
-    await waitFor(() => expect(bridge.getMailboxDirectory).toHaveBeenCalledWith('inbox', undefined))
-    await openFilesPage()
-
-    expect(await screen.findByText('weekly')).toBeVisible()
-    fireEvent.click(screen.getByText('weekly'))
-    await waitFor(() => expect(bridge.getMailboxDirectory).toHaveBeenCalledWith('inbox', 'weekly'))
-
-    fireEvent.click(screen.getByRole('tab', { name: /outbox · 产物取出/ }))
-    await waitFor(() => expect(bridge.getMailboxDirectory).toHaveBeenCalledWith('outbox', undefined))
-
-    const prompt = vi.spyOn(window, 'prompt').mockReturnValue('new-folder')
-    fireEvent.click(screen.getByRole('button', { name: /新建文件夹/ }))
-    await waitFor(() => expect(bridge.createMailboxFolder).toHaveBeenCalledWith('outbox', 'new-folder'))
-    prompt.mockRestore()
-  })
-
-  it('缺少 manifest 的导入如实显示「未附带」而不是编造文件名', async () => {
-    bridge.getMailboxState.mockResolvedValue({ ...availableMailbox })
-    bridge.importMailbox.mockResolvedValue({
-      entryCount: 1,
-      fileCount: 1,
-      directoryCount: 0,
-      symlinkCount: 0,
-      hardlinkCount: 0,
-      bytes: 4,
-      tarName: 'loose.tar',
-      tarBytes: 10240,
-      verified: false,
-      ignoredFiles: 0,
-      target: 'mailbox-import',
-    })
-
-    render(<App />)
-    await waitFor(() => expect(bridge.getMailboxState).toHaveBeenCalledTimes(1))
-    await openFilesPage()
-    fireEvent.click(await screen.findByRole('button', { name: /导入到工作区/ }))
-
-    await waitFor(() => expect(bridge.importMailbox).toHaveBeenCalledTimes(1))
-    expect(await screen.findByText(/最近一次导入：1 个条目 · 4 B · manifest 未附带/)).toBeVisible()
-  })
-
-  it('状态读取失败时显示读取失败并可重试，不把失败当成不可用', async () => {
-    bridge.getMailboxState.mockRejectedValue(new Error('投递区状态格式无效'))
-
-    render(<App />)
-    await waitFor(() => expect(bridge.getMailboxState).toHaveBeenCalledTimes(1))
-    await openFilesPage()
-
-    expect(await screen.findByText('文件与目录状态读取失败，请重试')).toBeVisible()
-    expect(screen.getByRole('region', { name: '外部文件与工作区' })).toHaveTextContent('未读取')
-    // 状态未知时搬运按钮保持禁用：宁可让用户先重试，也不要出现「按钮可点但状态未知」。
-    expect(screen.getByRole('button', { name: /导入到工作区/ })).toBeDisabled()
-    expect(screen.getByRole('button', { name: /导出工作区/ })).toBeDisabled()
-
-    bridge.getMailboxState.mockResolvedValue({ ...availableMailbox })
-    bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess, allFilesGranted: true })
-    fireEvent.click(screen.getByRole('button', { name: /重新检查/ }))
-    await waitFor(() => expect(screen.getByRole('button', { name: /导入到工作区/ })).toBeEnabled())
-    expect(screen.getByRole('region', { name: '外部文件与工作区' })).toHaveTextContent('可用')
+    bridge.exportMailbox.mockResolvedValue({ exportDirectoryName: 'dsh-workspace-new' })
+    await showMailbox()
+    fireEvent.click(await screen.findByRole('button', { name: '发件箱' }))
+    fireEvent.click(await screen.findByRole('button', { name: /^archives 目录$/ }))
+    await waitFor(() => expect(bridge.getMailboxDirectory).toHaveBeenCalledWith('outbox', 'archives'))
+    fireEvent.click(await screen.findByRole('button', { name: '添加' }))
+    fireEvent.click(screen.getByRole('button', { name: /^把工作区导出到这里/ }))
+    await waitFor(() => expect(bridge.exportMailbox).toHaveBeenCalledWith(undefined, 'archives', { root: 'outbox' }))
+    expect(await screen.findByText(/dsh-workspace-new/)).toBeVisible()
   })
 })

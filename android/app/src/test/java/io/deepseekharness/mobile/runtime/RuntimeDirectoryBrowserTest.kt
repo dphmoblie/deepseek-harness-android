@@ -71,6 +71,18 @@ class RuntimeDirectoryBrowserTest {
     }
 
     @Test
+    fun `mailbox references must point to visible existing regular files`() {
+        file("results/report.tar")
+        file(".dsh-export-pending/report.tar")
+        val root = temporaryFolder.root
+        assertTrue(RuntimeDirectoryBrowser.isVisibleManagedFile(root, "results/report.tar", mailbox))
+        assertFalse(RuntimeDirectoryBrowser.isVisibleManagedFile(root, "results/missing.tar", mailbox))
+        assertFalse(RuntimeDirectoryBrowser.isVisibleManagedFile(root, "results", mailbox))
+        assertFalse(RuntimeDirectoryBrowser.isVisibleManagedFile(root, ".dsh-export-pending/report.tar", mailbox))
+        assertFalse(RuntimeDirectoryBrowser.isVisibleManagedFile(root, "../results/report.tar", mailbox))
+    }
+
+    @Test
     fun `lists directories before files and sorts each group by name`() {
         file("b.txt", 2)
         file("a.txt", 1)
@@ -181,7 +193,7 @@ class RuntimeDirectoryBrowserTest {
 
     @Test
     fun `keeps symbolic links out of the listing and out of directory resolution`() {
-        File(temporaryFolder.root, "real-dir").mkdirs()
+        file("real-dir/nested.txt")
         val realFile = file("real.txt", 3)
         createSymbolicLinkOrSkip(File(temporaryFolder.root, "link-dir").toPath(), File(temporaryFolder.root, "real-dir").toPath())
         createSymbolicLinkOrSkip(File(temporaryFolder.root, "link-file").toPath(), realFile.toPath())
@@ -191,6 +203,8 @@ class RuntimeDirectoryBrowserTest {
         // 符号链接既不按目录也不按文件列出：口径与投递区快照的 isRegularFileNoFollow 一致，
         // 否则一条指向外部的链接就会变成「能点进去的目录」。
         assertEquals(listOf("real-dir", "real.txt"), snapshot.entries.map { it.name })
+        assertFalse(RuntimeDirectoryBrowser.isVisibleManagedFile(temporaryFolder.root, "link-dir/nested.txt", mailbox))
+        assertFalse(RuntimeDirectoryBrowser.isVisibleManagedFile(temporaryFolder.root, "link-file", mailbox))
 
         val refusal = assertThrows(RuntimeFailure::class.java) {
             RuntimeDirectoryBrowser.snapshot(temporaryFolder.root, "link-dir", shared)

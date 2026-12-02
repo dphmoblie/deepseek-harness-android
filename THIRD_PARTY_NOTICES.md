@@ -21,6 +21,9 @@ PRoot, and Operit runtime materials.
 | React | Management UI | MIT |
 | xterm.js | Terminal emulator | MIT |
 | Lucide | Interface icons | ISC |
+| core-js | 旧 WebView 的 JavaScript API 兼容层 | MIT |
+| abortcontroller-polyfill | 旧 WebView 的请求取消兼容层 | MIT |
+| resize-observer-polyfill | 旧 WebView 的控件尺寸监听兼容层 | MIT |
 | Vite | Web build tooling | MIT |
 | TypeScript | Type checking and compilation | Apache-2.0 |
 | ESLint | Source linting | MIT |

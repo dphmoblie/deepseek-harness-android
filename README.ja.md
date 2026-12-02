@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [한국어](README.ko.md)
 
-[![最新版](https://img.shields.io/github/v/release/dphmoblie/deepseek-harness-android?label=%E6%9C%80%E6%96%B0%E7%89%88&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases)
+[![最新の安定版](https://img.shields.io/github/v/release/dphmoblie/deepseek-harness-android?label=%E6%9C%80%E6%96%B0%E3%81%AE%E5%AE%89%E5%AE%9A%E7%89%88&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases/latest)
 [![ダウンロード](https://img.shields.io/github/downloads/dphmoblie/deepseek-harness-android/total?label=%E3%83%80%E3%82%A6%E3%83%B3%E3%83%AD%E3%83%BC%E3%83%89&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases)
 [![ライセンス](https://img.shields.io/github/license/dphmoblie/deepseek-harness-android?label=%E3%83%A9%E3%82%A4%E3%82%BB%E3%83%B3%E3%82%B9)](LICENSE)
 [![最終コミット](https://img.shields.io/github/last-commit/dphmoblie/deepseek-harness-android?label=%E6%9C%80%E7%B5%82%E3%82%B3%E3%83%9F%E3%83%83%E3%83%88)](https://github.com/dphmoblie/deepseek-harness-android/commits)
@@ -34,7 +34,7 @@ Root 権限は不要です。通常の Android 端末上で [PRoot](https://gith
 - [インストールと初期設定](#インストールと初期設定)
 - [モデルプロバイダー](#モデルプロバイダー)
 - [Shizuku 連携と端末自動化（オプション）](#shizuku-連携と端末自動化オプション)
-- [対象アプリ用仮想ディスプレイ（実験的機能）](#対象アプリ用仮想ディスプレイ実験的機能)
+- [対象アプリ用仮想ディスプレイ](#対象アプリ用仮想ディスプレイ)
 - [ソースからのビルド](#ソースからのビルド)
 - [セキュリティとプライバシー](#セキュリティとプライバシー)
 - [コントリビューション](#コントリビューション)
@@ -78,7 +78,7 @@ Root 権限は不要です。通常の Android 端末上で [PRoot](https://gith
 
 ## インストールと初期設定
 
-1. [Releases](https://github.com/dphmoblie/deepseek-harness-android/releases) から最新の APK をダウンロードし、リリースノートを確認します。
+1. [最新の安定版](https://github.com/dphmoblie/deepseek-harness-android/releases/latest)から `app-release.apk` をダウンロードし、リリースノートを確認します。新機能を試す場合は、[リリース一覧](https://github.com/dphmoblie/deepseek-harness-android/releases)で **Pre-release（プレリリース）** と表示された版を選んでください。
 2. 端末に APK をインストールします（必要に応じて不明なアプリのインストールを許可してください）。
 3. 初回起動後、3 ステップのガイドに沿って設定を進めます（**無料・オープンソースの案内 → モデル設定 → ランタイム導入**）。
    - **無料・オープンソースの案内**：本アプリは完全無料のオープンソースソフトウェアであり、公式配布元は GitHub Releases のみです。有料版や有料代行インストールは存在しません。
@@ -123,13 +123,13 @@ Shizuku 連携は完全なオプション機能であり、アプリには同梱
 - **障害の切り離し**：Shizuku が未起動・未認可・切断状態でも、エラーが出るのは端末連携ツールだけで、Ubuntu 環境や通常のチャットには影響しません。
 - **Shizuku 更新後に接続タイムアウトする場合**：Shizuku アプリ更新後に旧バックグラウンドサービスが残っているとタイムアウトすることがあります。Shizuku 側でサービスを再起動（または端末を再起動）してからお試しください。なお、本アプリ 0.3.5 以前と Shizuku 13.6.0 の互換性問題は **0.3.6 以降で解消済み**です。
 
-## 対象アプリ用仮想ディスプレイ（実験的機能）
+## 対象アプリ用仮想ディスプレイ
 
-**設定 → AI Shell → 対象アプリ用仮想ディスプレイ（実験的機能）**からアプリを選ぶと、独立した仮想ディスプレイ上で起動し、アプリ内プレビューやドラッグ可能な小窓から表示・操作できます（AI チャット用の小窓とは別の機能です）。
+**設定 → 自動化 → 対象アプリのサブ画面**からアプリを選ぶと、独立した仮想ディスプレイ上で起動し、アプリ内プレビューやドラッグ可能な小窓から表示・操作できます（AI チャット用の小窓とは別の機能です）。
 
 - **利用条件**：Android 10 以上、Shizuku の許可と接続、AI Shell の有効化が必要です。画面ロック中・消灯中は読み取りと入力が自動停止します。
 - **主な機能**：状態やフレーム情報の取得、PNG キャプチャ、仮想ディスプレイ専用のユーザー補助ツリー取得とスクリーンショット不要の画面差分検出、タップ／スワイプ／戻る操作、日本語・中国語などのテキスト入力（ユーザー補助経由・クリップボード併用）、フレームレート設定（15/30/60 fps など）、セッション終了。映像は動画ストリームではなくフレーム単位の取得です。
-- **制限事項**：現在も実験段階であり、端末・OS バージョン・対象アプリによって挙動が異なります。APK 更新後、既存ランタイムで新ツールを使うには `dsh-mobile-shizuku` プラグインの更新または再パッケージが必要です。詳しい仕組みと実機検証の記録は[対象アプリ用仮想ディスプレイの説明](docs/design/目标应用副屏.md)を参照してください。
+- **制限事項**：端末・OS バージョン・対象アプリによって互換性や挙動が異なります。APK 更新後、既存ランタイムで新ツールを使うには `dsh-mobile-shizuku` プラグインの更新または再パッケージが必要です。詳しい仕組みと実機検証の記録は[対象アプリ用仮想ディスプレイの説明](docs/design/目标应用副屏.md)を参照してください。
 
 ## ソースからのビルド
 

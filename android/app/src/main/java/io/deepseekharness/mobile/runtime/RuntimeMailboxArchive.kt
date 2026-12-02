@@ -28,12 +28,20 @@ import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermission
 import java.security.MessageDigest
 
-/** 一次导入/导出使用的限额。默认取 [RuntimeMailboxLimits]，单元测试用小限额覆盖边界分支。 */
+/**
+ * 一次导入/导出使用的限额。
+ *
+ * **大小默认不设上限**：三个 size 字段默认 `Long.MAX_VALUE`，判定分支因此永不触发——
+ * 用户导入多大的内容只受设备剩余空间与文件系统约束。
+ *
+ * 字段保留是为了让单元测试注入小值覆盖边界分支（见 `RuntimeMailboxArchiveTest`），
+ * 不是给产品留一个隐藏的闸门。要恢复产品级限额，改这里的默认值即可，判定代码不用动。
+ */
 internal data class MailboxLimits(
     val maxEntries: Int = RuntimeMailboxLimits.MAX_ENTRIES,
-    val maxTotalBytes: Long = RuntimeMailboxLimits.MAX_TOTAL_BYTES,
-    val maxFileBytes: Long = RuntimeMailboxLimits.MAX_FILE_BYTES,
-    val maxTarBytes: Long = RuntimeMailboxLimits.MAX_TAR_BYTES,
+    val maxTotalBytes: Long = Long.MAX_VALUE,
+    val maxFileBytes: Long = Long.MAX_VALUE,
+    val maxTarBytes: Long = Long.MAX_VALUE,
 )
 
 internal object MailboxDigest {
@@ -299,6 +307,8 @@ internal class MailboxArchiveReader(private val limits: MailboxLimits = MailboxL
         if (tarBytes <= 0L) {
             throw RuntimeFailure(MailboxCodes.INPUT_NOT_TAR, "投递输入为空文件")
         }
+        // 大小默认不设上限（[MailboxLimits] 的三个 size 字段默认 Long.MAX_VALUE）：
+        // 只有测试注入有限值时才可能走到这里。产品口径是「用户导入多大的文件都行」。
         if (tarBytes > limits.maxTarBytes) {
             throw RuntimeFailure(MailboxCodes.SIZE_LIMIT, "投递归档大小超出限额")
         }
@@ -411,6 +421,7 @@ internal class MailboxArchiveReader(private val limits: MailboxLimits = MailboxL
                 if (entry.isSparse || entry.size < 0L) {
                     throw RuntimeFailure(MailboxCodes.ENTRY_TYPE_REJECTED, "归档包含稀疏或无效文件")
                 }
+                // 同 [plan] 的 tar 上限：产品默认不限制单文件与总量，这两条只为测试注入的有限值保留。
                 if (entry.size > limits.maxFileBytes) {
                     throw RuntimeFailure(MailboxCodes.SIZE_LIMIT, "归档内单个文件超过投放限额")
                 }
@@ -528,6 +539,7 @@ internal class MailboxArchiveExtractor(private val limits: MailboxLimits = Mailb
                                 MailboxEntryKind.SYMLINK -> symlinks += target to (expected.linkTarget ?: "")
                                 MailboxEntryKind.HARDLINK -> hardlinks += target to (expected.hardlinkTarget ?: "")
                                 MailboxEntryKind.FILE -> {
+                                    // 默认无上限；写满磁盘由文件系统报错并按失败语义整树回滚。
                                     if (writtenBytes > limits.maxTotalBytes - expected.bytes) {
                                         throw RuntimeFailure(
                                             MailboxCodes.SIZE_LIMIT,
@@ -627,6 +639,7 @@ internal class MailboxArchiveExtractor(private val limits: MailboxLimits = Mailb
             }
             val bytes = MailboxTree.sizeOrNull(source)
                 ?: throw RuntimeFailure(MailboxCodes.LINK_INVALID, "归档硬链接源不可读")
+            // 硬链接复制沿用同一份总量口径；默认无上限。
             if (total > limits.maxTotalBytes - bytes) {
                 throw RuntimeFailure(MailboxCodes.SIZE_LIMIT, "投递内容总大小超过限额")
             }
@@ -768,6 +781,7 @@ internal class MailboxWorkspaceScanner(private val limits: MailboxLimits = Mailb
         budget: Budget,
     ): MailboxEntry {
         val name = RuntimeMailboxPolicy.normalizeEntryName(prefix + relativeName(root, file))
+        // 导出与导入同一口径：默认不限制，导出多大的工作区由剩余空间决定。
         if (attrs.size() > limits.maxFileBytes) {
             throw RuntimeFailure(MailboxCodes.EXPORT_LIMIT, "工作区单个文件超过导出限额")
         }
@@ -836,6 +850,7 @@ internal class MailboxWorkspaceScanner(private val limits: MailboxLimits = Mailb
             throw RuntimeFailure(MailboxCodes.EXPORT_LIMIT, "工作区条目数量超过导出限额")
         }
         budget.entries += 1
+        // 默认无上限；只有测试注入的有限值会让这条生效。
         if (budget.bytes > limits.maxTotalBytes - entry.bytes) {
             throw RuntimeFailure(MailboxCodes.EXPORT_LIMIT, "工作区内容总大小超过导出限额")
         }
@@ -980,7 +995,7 @@ private const val TAR_ENCODING = "UTF-8"
 internal object MailboxInputSelection {
     class Selected(val tar: File, val manifest: File?, val sha256File: File?, val ignoredFiles: Int)
 
-    fun select(inbox: File): Selected {
+    fun select(inbox: File, archiveName: String? = null): Selected {
         if (!MailboxTree.isRealDirectory(inbox.toPath())) {
             throw RuntimeFailure(MailboxCodes.UNAVAILABLE, "投递区 inbox 目录不可用")
         }
@@ -988,6 +1003,8 @@ internal object MailboxInputSelection {
             .filter { MailboxTree.isRealRegularFile(it.toPath()) && !it.name.startsWith(PROBE_PREFIX) }
         val tars = files.filter { it.name.lowercase().endsWith(".tar") }
         val chosen = when {
+            archiveName != null -> tars.firstOrNull { it.name == archiveName }
+                ?: throw RuntimeFailure(MailboxCodes.INPUT_INVALID, "所选 tar 文件已不在当前目录")
             tars.isEmpty() -> throw RuntimeFailure(
                 MailboxCodes.INPUT_INVALID,
                 "inbox 里没有 tar 文件；散文件不会被导入，请先打成 tar",
@@ -1001,7 +1018,8 @@ internal object MailboxInputSelection {
             )
         }
         val base = chosen.name.removeSuffix(".tar")
-        val manifest = listOf("$base.manifest.json", "manifest.json")
+        // 目录中有多个 tar 时，通用清单无法证明属于点选的那一项。
+        val manifest = (if (archiveName != null && tars.size > 1) listOf("$base.manifest.json") else listOf("$base.manifest.json", "manifest.json"))
             .map { File(inbox, it) }
             .firstOrNull { MailboxTree.isRealRegularFile(it.toPath()) }
         val sha256File = listOf("${chosen.name}.sha256", "$base.sha256")

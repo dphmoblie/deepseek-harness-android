@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [简体中文](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-[![最新版本](https://img.shields.io/github/v/release/dphmoblie/deepseek-harness-android?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases)
+[![正式版](https://img.shields.io/github/v/release/dphmoblie/deepseek-harness-android?label=%E6%AD%A3%E5%BC%8F%E7%89%88&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases/latest)
 [![下載總量](https://img.shields.io/github/downloads/dphmoblie/deepseek-harness-android/total?label=%E4%B8%8B%E8%BC%89%E7%B8%BD%E9%87%8F&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases)
 [![授權條款](https://img.shields.io/github/license/dphmoblie/deepseek-harness-android?label=%E6%8E%88%E6%AC%8A%E6%A2%9D%E6%AC%BE)](LICENSE)
 [![最近提交](https://img.shields.io/github/last-commit/dphmoblie/deepseek-harness-android?label=%E6%9C%80%E8%BF%91%E6%8F%90%E4%BA%A4)](https://github.com/dphmoblie/deepseek-harness-android/commits)
@@ -34,7 +34,7 @@
 - [安裝與首次設定](#安裝與首次設定)
 - [模型供應商](#模型供應商)
 - [選用的 Shizuku 與自動化整合](#選用的-shizuku-與自動化整合)
-- [目標應用副螢幕（實驗功能）](#目標應用副螢幕實驗功能)
+- [目標應用副螢幕](#目標應用副螢幕)
 - [從原始碼建置](#從原始碼建置)
 - [安全與隱私](#安全與隱私)
 - [參與貢獻](#參與貢獻)
@@ -78,7 +78,7 @@
 
 ## 安裝與首次設定
 
-1. 前往 [Releases](https://github.com/dphmoblie/deepseek-harness-android/releases) 頁面下載最新版 APK，並閱讀該版本的發行說明。
+1. 從[最新正式版](https://github.com/dphmoblie/deepseek-harness-android/releases/latest)下載 `app-release.apk`，並閱讀該版本的發行說明。若想試用新功能，可在[測試版發行清單](https://github.com/dphmoblie/deepseek-harness-android/releases)選擇標示為「預先發行」的版本。
 2. 在手機上安裝 APK（依系統提示允許安裝來自可信來源的應用程式）。
 3. 首次開啟應用程式，依照三步驟引導完成設定：**免費聲明 → 設定模型 → 安裝執行環境**：
    - **免費聲明**：本專案完全免費且開源，官方下載管道僅有本 GitHub Releases；沒有付費版或付費代裝，若遇收費請立即退款並檢舉。
@@ -123,13 +123,13 @@ Shizuku 完全選用，不會隨應用程式一同安裝：
 - **故障隔離**：Shizuku 未啟動、未授權或斷線時，僅裝置工具會顯示錯誤，不影響 Ubuntu 執行環境與一般對話。
 - **Shizuku 更新後連線逾時**：更新 Shizuku 應用程式後，舊版背景服務可能仍在運作而導致連線逾時，只需在 Shizuku 內重啟服務（或重開機）再重試即可。此外，0.3.5 及更早版本與 Shizuku 13.6.0 有相容問題，升級至 **0.3.6 以上版本**即可解決。
 
-## 目標應用副螢幕（實驗功能）
+## 目標應用副螢幕
 
-在 **設定 → AI Shell → 目標應用副螢幕（實驗功能）** 中選擇目標應用程式，可嘗試將其啟動到獨立的虛擬顯示器中，並透過應用程式內預覽頁或可拖曳小視窗檢視與操作（此小視窗顯示的是目標應用程式畫面，與 AI 對話懸浮視窗互不干擾）。
+在 **設定 → 自動化 → 目標應用副屏** 中選擇目標應用程式，可嘗試將其啟動到獨立的虛擬顯示器中，並透過應用程式內預覽頁或可拖曳小視窗檢視與操作（此小視窗顯示的是目標應用程式畫面，與 AI 對話懸浮視窗互不干擾）。
 
 - **前置條件**：Android 10 以上、已授權並連線 Shizuku、已開啟 AI Shell；螢幕鎖定或關閉時會自動暫停讀取與輸入。
 - **支援能力**：檢視副螢幕狀態與效能指標、擷取 PNG 畫面、讀取副螢幕專屬無障礙節點樹與免截圖結構變化偵測、點擊／滑動／返回、中文文字輸入（無障礙寫入並支援剪貼簿備援）、15/30/60 fps 等影格率檔位切換與結束工作階段。畫面採逐幀擷取，並非視訊串流編碼。
-- **目前限制**：此功能仍屬實驗階段，不同機型、系統版本與第三方應用程式的相容性差異較大；升級 APK 後，既有的執行環境需同步更新或重新封裝 `dsh-mobile-shizuku` 外掛才能使用新增工具。詳細機制、介面與實機測試記錄見 [目標應用副螢幕說明](docs/design/目标应用副屏.md)。
+- **目前限制**：不同機型、系統版本與第三方應用程式的相容性差異較大。升級 APK 後，既有的執行環境需同步更新或重新封裝 `dsh-mobile-shizuku` 外掛才能使用新增工具。詳細機制、介面與實機測試記錄見 [目標應用副螢幕說明](docs/design/目标应用副屏.md)。
 
 ## 從原始碼建置
 

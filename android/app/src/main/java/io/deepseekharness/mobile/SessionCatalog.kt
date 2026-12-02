@@ -4,7 +4,11 @@ import android.content.Context
 import android.system.Os
 import com.getcapacitor.JSObject
 import io.deepseekharness.mobile.runtime.ProcessProbe
+import io.deepseekharness.mobile.runtime.RuntimeDirectoryBrowser
+import io.deepseekharness.mobile.runtime.RuntimeFailure
 import io.deepseekharness.mobile.runtime.RuntimeLaunchResolver
+import io.deepseekharness.mobile.runtime.RuntimeMailbox
+import io.deepseekharness.mobile.runtime.RuntimeMailboxPolicy
 import io.deepseekharness.mobile.runtime.RuntimeStore
 import java.io.File
 import java.nio.file.Files
@@ -34,6 +38,11 @@ internal object SessionCatalogPayload {
      * 界面上的「已归档」档于是永远是空的——那不是「没有归档会话」，是没读到。
      */
     const val MAX_SESSIONS = 80
+
+    /** 投递筛选仅回传有界的目录内相对位置。 */
+    const val MAX_MAILBOX_REFERENCES = 64
+    const val MAILBOX_SESSION_NOT_FOUND = "SESSION_MAILBOX_SESSION_NOT_FOUND"
+    const val MAILBOX_SESSION_ID_INVALID = "SESSION_MAILBOX_SESSION_ID_INVALID"
 
     /** 标题上限（UTF-16 字符数）：宿主侧最长 80 字节，留足余量即可判定为不可信。 */
     const val MAX_TITLE_CHARS = 200
@@ -96,6 +105,57 @@ internal object SessionCatalogPayload {
         return sanitize(payload) ?: unavailable(FAILED)
     }
 
+    fun mailboxFromProbe(succeeded: Boolean, timedOut: Boolean, output: String): JSONObject {
+        if (timedOut) throw mailboxFailure(TIMEOUT)
+        val line = output.trimEnd().lineSequence().lastOrNull().orEmpty()
+        if (line.isEmpty() || line.length > MAX_PAYLOAD_CHARS) throw mailboxFailure(FAILED)
+        val payload = try {
+            JSONObject(line)
+        } catch (_: Exception) {
+            throw mailboxFailure(FAILED)
+        }
+        if (!succeeded || payload.has("error")) {
+            val code = when (payload.opt("error")) {
+                "SESSION_CATALOG_MAILBOX_SESSION_NOT_FOUND" -> MAILBOX_SESSION_NOT_FOUND
+                TIMEOUT -> TIMEOUT
+                else -> FAILED
+            }
+            throw mailboxFailure(code)
+        }
+        return sanitizeMailboxReferences(payload) ?: throw mailboxFailure(FAILED)
+    }
+
+    fun mailboxFailure(code: String): RuntimeFailure = RuntimeFailure(code, when (code) {
+        MAILBOX_SESSION_NOT_FOUND -> "找不到所选会话"
+        MAILBOX_SESSION_ID_INVALID -> "会话标识无效"
+        NOT_INSTALLED -> "运行时尚未安装"
+        TIMEOUT -> "读取会话投递记录超时"
+        else -> "无法读取会话投递记录"
+    })
+
+    private fun sanitizeMailboxReferences(payload: JSONObject): JSONObject? {
+        val raw = payload.optJSONArray("references") ?: return null
+        val truncated = payload.opt("truncated") as? Boolean ?: return null
+        if (raw.length() > MAX_MAILBOX_REFERENCES) return null
+        val references = JSONArray()
+        val seen = mutableSetOf<Pair<String, String>>()
+        for (index in 0 until raw.length()) {
+            val entry = raw.optJSONObject(index) ?: return null
+            val root = entry.opt("root") as? String ?: return null
+            val path = entry.opt("path") as? String ?: return null
+            if (root != "inbox" && root != "outbox") return null
+            // 安全校验点：仅回传规范相对路径，目录存在性由文件管理列表核对。
+            val normalized = try {
+                RuntimeMailboxPolicy.normalizeEntryName(path)
+            } catch (_: RuntimeFailure) {
+                return null
+            }
+            if (normalized != path) return null
+            if (seen.add(root to path)) references.put(JSONObject().put("root", root).put("path", path))
+        }
+        return JSONObject().put("references", references).put("truncated", truncated)
+    }
+
     /**
      * 载荷白名单投影；返回 `null` 表示载荷不可信（缺 `sessions`、类型不对、条数超上限、
      * 或**一条都没能通过校验**）。
@@ -143,7 +203,7 @@ internal object SessionCatalogPayload {
         return value.takeIf(::isValidIdentifier)
     }
 
-    private fun isValidIdentifier(value: String): Boolean {
+    fun isValidIdentifier(value: String): Boolean {
         if (value.isEmpty() || value.length > 200) return false
         if (value.startsWith(".")) return false
         return !FORBIDDEN_IN_IDENTIFIER.containsMatchIn(value)
@@ -189,7 +249,7 @@ internal object SessionCatalogPayload {
  * （APK 资产 → 访客 `/root/.dsh-mobile/` → `/opt/node/bin/node` → 一行 JSON），
  * 不新造沙箱、不新造明文通道、也不把凭据交给这个进程（`includeCredentials = false`）。
  *
- * 隐私边界：脚本只回元数据，标题来自日志里最后一条 `session/title` 事件；正文、消息片段、
+ * 隐私边界：列表只回元数据，投递筛选只回选定会话的投递目录内相对位置。正文、消息片段、
  * `cwd` 与会话文件路径都不进 WebView（见 [SessionCatalogPayload] 与该脚本头部注释）。
  *
  * 失败语义：**读不到就报读不到**。运行时未安装 → `RUNTIME_NOT_INSTALLED`；
@@ -232,6 +292,42 @@ class SessionCatalog(context: Context, private val store: RuntimeStore) {
             // 投递失败、解析器起不来、路径不可信……都折算成同一个受控码：不回原始异常文本。
             JSObject(SessionCatalogPayload.unavailable(SessionCatalogPayload.FAILED).toString())
         }
+    }
+
+    /** 读取指定会话登记的投递位置，桥接仅回投递目录和目录内相对路径。 */
+    fun listMailboxFiles(sessionId: String?): JSObject {
+        if (sessionId == null || !SessionCatalogPayload.isValidIdentifier(sessionId)) {
+            throw SessionCatalogPayload.mailboxFailure(SessionCatalogPayload.MAILBOX_SESSION_ID_INVALID)
+        }
+        if (store.installedManifest() == null) {
+            throw SessionCatalogPayload.mailboxFailure(SessionCatalogPayload.NOT_INSTALLED)
+        }
+        val result = try {
+            prepareScript()
+            ProcessProbe.run(
+                resolver.launch(listOf(NODE_BINARY, SCRIPT_PATH, "--mailbox", sessionId)),
+                store.currentRoot,
+                TIMEOUT_SECONDS,
+                outputLimit = OUTPUT_LIMIT,
+            )
+        } catch (_: Exception) {
+            throw SessionCatalogPayload.mailboxFailure(SessionCatalogPayload.FAILED)
+        }
+        val payload = SessionCatalogPayload.mailboxFromProbe(result.succeeded, result.timedOut, result.output)
+        val references = payload.getJSONArray("references")
+        val visible = JSONArray()
+        val mailbox = RuntimeMailbox(store)
+        val roots = mutableMapOf<String, File>()
+        for (index in 0 until references.length()) {
+            val reference = references.getJSONObject(index)
+            val place = reference.getString("root")
+            val root = roots.getOrPut(place) { mailbox.managedRoot(place) }
+            if (RuntimeDirectoryBrowser.isVisibleManagedFile(root, reference.getString("path"), RuntimeDirectoryBrowser.MAILBOX)) {
+                visible.put(reference)
+            }
+        }
+        payload.put("references", visible)
+        return JSObject(payload.toString())
     }
 
     /**

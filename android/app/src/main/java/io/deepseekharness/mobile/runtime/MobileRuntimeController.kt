@@ -702,6 +702,8 @@ class MobileRuntimeController(
         operation()
     }
 
+    internal fun <T> withFilesOperation(operation: () -> T): T = withStartOperationLock(operation)
+
     fun <T> withMailboxTransfer(operation: () -> T): T = withLongOperationLock {
         ensureOpen()
         operation()

@@ -154,7 +154,7 @@ describe('设置首页：分组与分类筛选', () => {
     fireEvent.click(within(runtimeGroup).getByRole('button', { name: /版本管理/ }))
 
     expect(await screen.findByRole('heading', { name: '版本管理' })).toBeVisible()
-    expect(await screen.findByRole('heading', { name: '运行时版本管理' })).toBeVisible()
+    expect(screen.getByRole('button', { name: /^运行时版本/ })).toBeVisible()
 
     fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
     expect(await screen.findByRole('heading', { name: '设置' })).toBeVisible()
@@ -167,9 +167,10 @@ describe('设置首页：分组与分类筛选', () => {
     fireEvent.click(within(runtimeGroup).getByRole('button', { name: /文件管理/ }))
 
     expect(await screen.findByRole('heading', { level: 1, name: '文件管理' })).toBeVisible()
-    expect(screen.getByRole('tablist')).toBeVisible()
-    expect(screen.getByRole('region', { name: '外部文件与工作区' })).toBeVisible()
-    expect(screen.getByRole('region', { name: '挂载目录' })).toBeVisible()
+    const locations = screen.getByRole('navigation', { name: '文件位置' })
+    expect(within(locations).getByRole('button', { name: '工作区' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(locations).getByRole('button', { name: '投递区' })).toBeVisible()
+    expect(within(locations).getByRole('button', { name: '共享目录' })).toBeVisible()
   })
 
   it('切到英文后整屏四个分组的入口都是英文，无中文残留', async () => {

@@ -1,24 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Download, Loader2, RefreshCw, RotateCcw, Square, Trash2 } from 'lucide-react'
+import { Download, Loader2, Package, RefreshCw, RotateCcw, Square, Trash2 } from 'lucide-react'
 import { t, useLanguage } from '../i18n'
 import { formatByteCount } from '../downloadTelemetry'
+import type { HarnessVersionActivity } from '../harnessVersionActivity'
 import type { RuntimeBridge, RuntimeState } from '../platform/types'
-import type { HarnessInstallStage, HarnessProgress, HarnessReleaseList, HarnessVersionOperation, HarnessVersionsState } from '../platform/harnessVersions'
+import type { HarnessInstallStage, HarnessReleaseList, HarnessVersionsState } from '../platform/harnessVersions'
 
 interface Props {
   bridge: RuntimeBridge
   runtime: RuntimeState
   refreshRuntime: () => Promise<void>
-  /**
-   * 把「Harness 版本长操作正在跑」告诉外层。
-   *
-   * npm 安装/切换/删除都持有原生生命周期锁数分钟；如果外层不知道，用户在别的页面点
-   * 「打开对话」时请求会排在安装后面（原生启动入口已另有快速失败，这里是界面层的提前禁用）。
-   * 组件因导航被卸载时**不能**在这里复位：底层调用仍在跑，直到 finally 才结束。
-   */
-  onBusyChange?: (busy: boolean) => void
-  /** 外层记录的忙状态：离开版本页再回来时，安装仍在进行也要禁用重复操作。 */
-  externalBusy?: boolean
+  activity: HarnessVersionActivity | null
+  /** 安装、切换和删除持有原生生命周期锁，直到调用完成才释放外层忙状态。 */
+  onActivityChange: (operation: HarnessVersionActivity['operation'] | null) => void
   /** 外层的运行时操作尚未完成时，版本操作也不能继续排队。 */
   runtimeBusy?: boolean
   /**
@@ -49,7 +43,7 @@ function elapsedText(millis: number): string {
 }
 
 /** 上游 npm 目录与本地已安装版本分开加载；断网不影响离线切换。 */
-export function HarnessVersionsSection({ bridge, runtime, refreshRuntime, onBusyChange, onListBusyChange, externalBusy = false, runtimeBusy = false, onStop }: Props) {
+export function HarnessVersionsSection({ bridge, runtime, refreshRuntime, activity, onActivityChange, onListBusyChange, runtimeBusy = false, onStop }: Props) {
   useLanguage()
   const [local, setLocal] = useState<HarnessVersionsState | null>(null)
   const [remote, setRemote] = useState<HarnessReleaseList | null>(null)
@@ -57,17 +51,15 @@ export function HarnessVersionsSection({ bridge, runtime, refreshRuntime, onBusy
   const [remoteError, setRemoteError] = useState(false)
   const [loading, setLoading] = useState(false)
   const [localLoading, setLocalLoading] = useState(false)
-  const [busy, setBusy] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
   const [deleting, setDeleting] = useState<string | null>(null)
-  const [progress, setProgress] = useState<HarnessProgress | null>(null)
-  const [startedAt, setStartedAt] = useState(0)
-  const [now, setNow] = useState(0)
+  const [now, setNow] = useState(Date.now)
   const alive = useRef(true)
   const actionLock = useRef(false)
   const previousPhase = useRef(runtime.phase)
-  const previousBlocked = useRef(externalBusy || runtimeBusy)
+  const busyNow = activity !== null || runtimeBusy
+  const previousBlocked = useRef(busyNow)
   const localReadRevision = useRef(0)
   const remoteReadRevision = useRef(0)
   const loadLocal = useCallback(() => {
@@ -93,56 +85,37 @@ export function HarnessVersionsSection({ bridge, runtime, refreshRuntime, onBusy
   }, [bridge])
   useEffect(() => {
     alive.current = true
-    loadLocal()
+    // 返回时若操作还持有原生锁，等它释放再读已安装版本。
+    if (!previousBlocked.current) loadLocal()
     loadRemote()
     return () => { alive.current = false; localReadRevision.current += 1; remoteReadRevision.current += 1 }
   }, [loadLocal, loadRemote])
-  // 本页提供的“停止 Harness”完成后，重新读一次选择记录；这也会把中断切换留下的
-  // pending 状态交给原生入口恢复，而不要求用户手动猜该按哪个刷新按钮。
+  // 停止 Harness 或跨页操作结束后重读本地版本，交由原生恢复中断的切换记录。
   useEffect(() => {
-    if (runtime.phase === 'running') {
-      previousPhase.current = 'running'
-      return
-    }
-    if (previousPhase.current === 'running' && !runtimeBusy && !externalBusy && !actionLock.current) {
-      previousPhase.current = runtime.phase
-      loadLocal()
-    }
-  }, [externalBusy, loadLocal, runtime.phase, runtimeBusy])
-  // If this page is reopened while an operation is still running, its initial list read is
-  // expected to fail fast. Refresh once the operation really ends so the page self-heals.
-  useEffect(() => {
-    const blocked = externalBusy || runtimeBusy
     const wasBlocked = previousBlocked.current
-    previousBlocked.current = blocked
-    if (wasBlocked && !blocked && !actionLock.current) loadLocal()
-  }, [externalBusy, loadLocal, runtimeBusy])
-  // 阶段事件由原生在安装过程中推送；插件销毁时事件直接丢弃，这里只保留最后一次。
-  useEffect(() => {
-    let handle: { remove: () => Promise<void> } | null = null
-    let cancelled = false
-    void bridge.addHarnessProgressListener(event => { if (alive.current) setProgress(event) })
-      .then(value => { if (cancelled) void Promise.resolve(value.remove?.()).catch(() => undefined); else handle = value })
-      .catch(() => undefined)
-    return () => { cancelled = true; void Promise.resolve(handle?.remove?.()).catch(() => undefined) }
-  }, [bridge])
+    const stoppedRunning = previousPhase.current === 'running' && runtime.phase !== 'running'
+    previousBlocked.current = busyNow
+    if (runtime.phase === 'running' || !busyNow) {
+      previousPhase.current = runtime.phase
+    }
+    if (!busyNow && !actionLock.current && (wasBlocked || stoppedRunning)) loadLocal()
+  }, [busyNow, loadLocal, runtime.phase])
   // 已用时间每秒走一格：npm 安装几分钟不吐可用字节数，时间是最诚实的参照。
+  const startedAt = activity?.startedAt
   useEffect(() => {
-    if (busy === null) return
+    if (startedAt === undefined) return
+    setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [busy])
-  const act = async (operation: HarnessVersionOperation, version: string) => {
-    if (actionLock.current || externalBusy || runtimeBusy) return
+  }, [startedAt])
+  const act = async (operation: HarnessVersionActivity['operation'], version: string) => {
+    if (actionLock.current || busyNow) return
     actionLock.current = true
     // 操作结果比开始前的列表新，迟到的读取不能把默认版本和安装状态改回去。
     localReadRevision.current += 1
     setLocalLoading(false)
-    setBusy(`${operation}:${version}`)
-    onBusyChange?.(true)
+    onActivityChange(operation)
     setMessage(null)
-    setProgress(null)
-    setStartedAt(Date.now())
     setNow(Date.now())
     try {
       const result = await bridge.manageHarnessVersions(operation, version)
@@ -171,38 +144,35 @@ export function HarnessVersionsSection({ bridge, runtime, refreshRuntime, onBusy
       } else {
         void refreshed
       }
-      onBusyChange?.(false)
-      if (alive.current) setBusy(null)
+      // 发起操作的页面已收到返回值或发起错误后的刷新。重新挂载的页面有自己的标记，会在解锁后补读。
+      previousBlocked.current = false
+      onActivityChange(null)
     }
   }
+  const progress = activity?.progress
   const stageLabel = progress ? t(STAGE_TEXT[progress.stage]) : t('正在处理 Harness 版本…')
-  const installing = busy?.startsWith('install:') === true
+  const installing = activity?.operation === 'install'
   const percent = progress?.percent ?? 0
-  const elapsed = elapsedText(now - startedAt)
-  // 本页自己发起的操作看 `busy`；离开本页再回来时只剩外层的 `externalBusy`，
-  // 两者都必须禁用按钮，否则第二次点击只会排在第一次后面继续等。
-  const busyNow = busy !== null || externalBusy || runtimeBusy
-  const blocked = externalBusy || runtimeBusy || ['preparing', 'downloading', 'verifying', 'extracting', 'stopping'].includes(runtime.phase)
+  const elapsed = elapsedText(now - (startedAt ?? now))
+  const blocked = busyNow || ['preparing', 'downloading', 'verifying', 'extracting', 'stopping'].includes(runtime.phase)
   const environmentUnavailable = local?.environmentAvailable === false
   const compatibilityDeferred = environmentUnavailable && runtime.phase === 'running'
-  const stopped = runtime.phase !== 'running' && !externalBusy
+  const stopped = runtime.phase !== 'running'
   const releases = expanded ? remote?.entries : remote?.entries.slice(0, 5)
   return (
     <section className="settings-section" aria-labelledby="harness-versions-title">
-      <div className="section-title section-title-plain">
+      <div className="section-title">
+        <span className="section-icon"><Package size={19} aria-hidden="true" /></span>
         <div><h2 id="harness-versions-title">{t('Harness 上游版本')}</h2>
           <p>{t('安装官方 @deepseek-ai/dsh，独立于 Ubuntu 与会话')}</p></div>
       </div>
       <p className="settings-note">{t('切换会自动重启并校验，启动失败自动回退旧版')}</p>
       {message && <p className="settings-note" role="status">{message}</p>}
-      {externalBusy && busy === null && <p className="settings-note" role="status">
-        <Loader2 size={16} className="spin" /> {t('Harness 版本操作仍在进行，请等待完成后再启动或修复运行环境。')}
-      </p>}
-      {runtimeBusy && busy === null && <p className="settings-note" role="status">
+      {runtimeBusy && activity === null && <p className="settings-note" role="status">
         <Loader2 size={16} className="spin" /> {t('其它运行环境操作仍在进行，请等待完成后再管理 Harness。')}
       </p>}
       {localLoading && <p className="harness-log-state">{t('正在读取本地 Harness 版本…')}</p>}
-      {busy && !installing && <p className="settings-note" role="status"><Loader2 size={16} className="spin" /> {busy.startsWith('select:') ? t('正在切换 Harness…') : t('正在删除 Harness…')} {t('已用 {0}', elapsed)}</p>}
+      {activity && !installing && <p className="settings-note" role="status"><Loader2 size={16} className="spin" /> {activity.operation === 'select' ? t('正在切换 Harness…') : t('正在删除 Harness…')} {t('已用 {0}', elapsed)}</p>}
       {installing && <div className="download-progress" role="status">
         <p className="progress-copy"><span><Loader2 size={16} className="spin" /> {stageLabel}</span><strong>{progress ? `${percent}%` : t('准备中…')}</strong></p>
         <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}

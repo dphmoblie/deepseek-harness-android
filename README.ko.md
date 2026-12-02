@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md)
 
-[![최신 버전](https://img.shields.io/github/v/release/dphmoblie/deepseek-harness-android?label=%EC%B5%9C%EC%8B%A0%20%EB%B2%84%EC%A0%84&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases)
+[![최신 정식 버전](https://img.shields.io/github/v/release/dphmoblie/deepseek-harness-android?label=%EC%B5%9C%EC%8B%A0%20%EC%A0%95%EC%8B%9D%20%EB%B2%84%EC%A0%84&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases/latest)
 [![다운로드](https://img.shields.io/github/downloads/dphmoblie/deepseek-harness-android/total?label=%EB%8B%A4%EC%9A%B4%EB%A1%9C%EB%93%9C&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases)
 [![라이선스](https://img.shields.io/github/license/dphmoblie/deepseek-harness-android?label=%EB%9D%BC%EC%9D%B4%EC%84%A0%EC%8A%A4)](LICENSE)
 [![최근 커밋](https://img.shields.io/github/last-commit/dphmoblie/deepseek-harness-android?label=%EC%B5%9C%EA%B7%BC%20%EC%BB%A4%EB%B0%8B)](https://github.com/dphmoblie/deepseek-harness-android/commits)
@@ -34,7 +34,7 @@
 - [설치 및 초기 설정](#설치-및-초기-설정)
 - [모델 공급자](#모델-공급자)
 - [Shizuku 연동 및 기기 자동화(선택 사항)](#shizuku-연동-및-기기-자동화선택-사항)
-- [대상 앱 가상 화면(실험 기능)](#대상-앱-가상-화면실험-기능)
+- [대상 앱 가상 화면](#대상-앱-가상-화면)
 - [소스에서 빌드하기](#소스에서-빌드하기)
 - [보안 및 개인정보](#보안-및-개인정보)
 - [기여하기](#기여하기)
@@ -78,7 +78,7 @@
 
 ## 설치 및 초기 설정
 
-1. [Releases](https://github.com/dphmoblie/deepseek-harness-android/releases) 페이지에서 최신 APK를 다운로드하고 해당 버전의 릴리스 노트를 확인합니다.
+1. [최신 정식 버전](https://github.com/dphmoblie/deepseek-harness-android/releases/latest)에서 `app-release.apk`를 다운로드하고 릴리스 노트를 확인합니다. 새 기능을 미리 사용하려면 [릴리스 목록](https://github.com/dphmoblie/deepseek-harness-android/releases)에서 **Pre-release(테스트 버전)** 표시가 있는 버전을 선택하세요.
 2. 기기에 APK를 설치합니다(시스템 안내에 따라 신뢰할 수 있는 출처의 앱 설치 허용).
 3. 처음 실행하면 3단계 안내에 따라 초기 설정을 진행합니다(**무료·오픈소스 안내 → 모델 설정 → 런타임 설치**).
    - **무료·오픈소스 안내**: 이 앱은 완전 무료 오픈소스 소프트웨어이며 공식 배포 채널은 GitHub Releases뿐입니다. 유료 버전이나 유료 설치 대행은 존재하지 않습니다.
@@ -123,13 +123,13 @@ Shizuku는 완전히 선택 사항이며 앱에 함께 설치되지 않습니다
 - **오류 격리**: Shizuku가 꺼져 있거나 권한이 없어도 기기 연동 도구만 오류를 반환할 뿐 Ubuntu 런타임과 일반 대화는 정상 동작합니다.
 - **Shizuku 업데이트 후 연결 시간 초과**: Shizuku 앱 업데이트 직후 이전 백그라운드 서비스가 남아 있으면 연결이 시간 초과될 수 있습니다. Shizuku에서 서비스를 재시작하거나 기기를 재부팅한 뒤 다시 시도하세요. 또한 본 앱 0.3.5 이하 버전과 Shizuku 13.6.0 간 호환성 문제는 **0.3.6 이상에서 해결**되었습니다.
 
-## 대상 앱 가상 화면(실험 기능)
+## 대상 앱 가상 화면
 
-**설정 → AI Shell → 대상 앱 가상 화면(실험 기능)**에서 앱을 선택하면 별도의 가상 디스플레이에서 해당 앱을 실행하고, 앱 내 미리보기나 드래그 가능한 미니 창으로 확인하고 조작할 수 있습니다(AI 채팅 미니 창과는 별도 기능입니다).
+**설정 → 자동화 → 대상 앱 보조 화면**에서 앱을 선택하면 별도의 가상 디스플레이에서 해당 앱을 실행하고, 앱 내 미리보기나 드래그 가능한 미니 창으로 확인하고 조작할 수 있습니다(AI 채팅 미니 창과는 별도 기능입니다).
 
 - **사용 조건**: Android 10 이상, Shizuku 권한 부여 및 연결 완료, AI Shell 활성화가 필요합니다. 화면이 잠기거나 꺼지면 읽기와 입력이 자동으로 일시 중지됩니다.
 - **지원 기능**: 상태 및 성능 지표 조회, PNG 화면 캡처, 가상 디스플레이 전용 접근성 트리 조회 및 스크린샷 없는 UI 변경 감지, 탭·스와이프·뒤로 가기, 다국어 텍스트 입력(접근성 입력 + 클립보드 대체), 15/30/60 fps 등 프레임 레이트 설정, 세션 종료를 지원합니다. 화면은 동영상 스트리밍이 아닌 프레임 단위 캡처 방식입니다.
-- **제한 사항**: 아직 실험 단계이므로 기기·OS 버전·대상 앱에 따라 호환성 차이가 있습니다. APK를 업데이트한 뒤 기존 런타임에서 새 도구를 사용하려면 `dsh-mobile-shizuku` 플러그인도 함께 업데이트하거나 다시 패키징해야 합니다. 상세 구조와 실기기 테스트 기록은 [대상 앱 가상 화면 안내](docs/design/目标应用副屏.md)를 참조하세요.
+- **제한 사항**: 기기, OS 버전, 대상 앱에 따라 호환성과 동작이 달라질 수 있습니다. APK를 업데이트한 뒤 기존 런타임에서 새 도구를 사용하려면 `dsh-mobile-shizuku` 플러그인도 함께 업데이트하거나 다시 패키징해야 합니다. 상세 구조와 실기기 테스트 기록은 [대상 앱 가상 화면 안내](docs/design/目标应用副屏.md)를 참조하세요.
 
 ## 소스에서 빌드하기
 

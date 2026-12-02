@@ -70,8 +70,7 @@ class HarnessActivity : AppCompatActivity() {
     private val exitConfirmationPolicy = HarnessExitConfirmationPolicy()
     private var exitConfirmationDialog: AlertDialog? = null
 
-    /** 等待用户从系统选择器返回的 WebView 回调；同一时刻只允许一个，页面靠它继续上传。 */
-    private var pendingFileChooser: ValueCallback<Array<Uri>>? = null
+    private val fileChooser = HarnessFileChooserRequest<ValueCallback<Array<Uri>>>()
 
     /**
      * 单选：用 SAF 的 OpenDocument，保证返回 content:// 且能按 MIME 过滤（页面请求图片类型时
@@ -98,6 +97,7 @@ class HarnessActivity : AppCompatActivity() {
         const val AUTH_TOKEN_COOKIE = "dsh_mobile_token"
         const val EXTRA_SESSION_ID = "io.deepseekharness.mobile.extra.SESSION_ID"
         const val EXTRA_RESET_TO_HOME = "io.deepseekharness.mobile.extra.RESET_TO_HOME"
+        private const val STATE_FILE_CHOOSER_PENDING = "harness_file_chooser_pending"
 
         /**
          * 任意 MIME 类型。
@@ -141,7 +141,6 @@ class HarnessActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        exitConfirmationPolicy.reset()
         // 控制台与外壳共用同一个「是否在前台」计数器：控制台叠在外壳之上，
         // 只有两者都停了才算切到后台（用布尔标志会在关闭控制台时误判，见 AppForeground 的说明）。
         AppForeground.onActivityStarted()
@@ -149,6 +148,7 @@ class HarnessActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        resetExitConfirmation()
         AppForeground.onActivityStopped()
         io.deepseekharness.mobile.runtime.TaskNotification.refreshTaskStatus(this)
         super.onStop()
@@ -200,6 +200,9 @@ class HarnessActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState?.getBoolean(STATE_FILE_CHOOSER_PENDING) == true) {
+            fileChooser.restorePendingResult()
+        }
         AppOrientationPreference.apply(this)
         val access = AppAuthenticationState.harnessAccess() ?: run {
             finish()
@@ -260,16 +263,14 @@ class HarnessActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                when (exitConfirmationPolicy.onBackPressed(
-                    canGoBack = webView.canGoBack(),
-                    nowMs = SystemClock.elapsedRealtime(),
-                )) {
-                    HarnessExitConfirmationPolicy.Decision.WEB_BACK -> webView.goBack()
-                    HarnessExitConfirmationPolicy.Decision.PROMPT -> showExitConfirmation()
-                    HarnessExitConfirmationPolicy.Decision.EXIT -> returnToMainActivity()
-                }
+                handleExitBack()
             }
         })
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_FILE_CHOOSER_PENDING, fileChooser.waitingForResult)
     }
 
     private fun bindHarnessAccess(access: HarnessAccess, sessionId: String?, clearHistory: Boolean = false) {
@@ -295,7 +296,7 @@ class HarnessActivity : AppCompatActivity() {
         pageRetryHandler.removeCallbacksAndMessages(null)
         pageFailureHandled = false
         pageRetryCount = 0
-        deliverFileChooserResult(emptyList())
+        cancelFileChooserCallback()
         closeAuthorizationPopup()
         webView.stopLoading()
         if (discardHistory) webView.clearHistory()
@@ -369,10 +370,8 @@ class HarnessActivity : AppCompatActivity() {
                     !AppAuthenticationState.ownsHarnessAccess(authenticationOwner)
                 ) return@post
                 when (gate.onCookieStored(accepted)) {
-                    CookieLoadDecision.LOAD -> {
-                        cookies.flush()
-                        webView.loadUrl(entryUrl)
-                    }
+                    // 回调成功时会话 Cookie 已可用于请求，页面加载无需等待磁盘写入。
+                    CookieLoadDecision.LOAD -> webView.loadUrl(entryUrl)
                     CookieLoadDecision.REJECT -> {
                         Toast.makeText(this, R.string.harness_session_failed, Toast.LENGTH_SHORT).show()
                         returnToMainActivity()
@@ -440,7 +439,7 @@ class HarnessActivity : AppCompatActivity() {
         pageLoadGate.cancel()
         if (!isChangingConfigurations) OverlayBallService.closeConversation()
         // 页面可能仍在等待选择结果：必须显式回传 null，否则该 input 会永久处于"等待选择文件"。
-        deliverFileChooserResult(emptyList())
+        cancelFileChooserCallback()
         if (::webView.isInitialized) {
             HarnessThemeBridge.detach(webView)
             webView.stopLoading()
@@ -477,40 +476,46 @@ class HarnessActivity : AppCompatActivity() {
         )
     }
 
-    /** 在 DSH 入口页离开前明确提醒用户，避免系统返回手势误触导致切回应用。 */
-    private fun showExitConfirmation() {
+    /** 系统返回只用于离开 DSH。网页历史可能指向旧会话或文件面板，交给网页自己的控件管理。 */
+    private fun handleExitBack() {
         if (isFinishing || isDestroyed) return
-        exitConfirmationDialog?.let { dialog ->
-            if (dialog.isShowing) return
+        when (exitConfirmationPolicy.onBackPressed(SystemClock.elapsedRealtime())) {
+            HarnessExitConfirmationPolicy.Decision.PROMPT -> showExitConfirmation()
+            HarnessExitConfirmationPolicy.Decision.EXIT -> returnToMainActivity()
         }
-        exitConfirmationDialog = AlertDialog.Builder(this)
+    }
+
+    private fun showExitConfirmation() {
+        if (exitConfirmationDialog?.isShowing == true) return
+        val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.harness_exit_confirm_title)
             .setMessage(R.string.harness_exit_confirm_message)
             .setNegativeButton(R.string.harness_exit_confirm_cancel) { _, _ ->
                 resetExitConfirmation()
             }
             .setPositiveButton(R.string.harness_exit_confirm_ok) { _, _ ->
-                resetExitConfirmation()
                 returnToMainActivity()
             }
             .create()
-            .also { dialog ->
-                // 对话框打开后再次按系统返回，视为用户完成了第二次确认；
-                // 点击对话框外部不会取消，避免误触直接离开 DSH。
-                dialog.setCanceledOnTouchOutside(false)
-                dialog.setOnCancelListener {
-                    resetExitConfirmation()
-                    returnToMainActivity()
-                }
-                dialog.setOnDismissListener { exitConfirmationDialog = null }
-                dialog.show()
+        dialog.setCanceledOnTouchOutside(false)
+        // 对话框有自己的返回事件。复用外层的计时判定，超时后保留确认框并重新计时。
+        dialog.onBackPressedDispatcher.addCallback(dialog, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                handleExitBack()
             }
+        })
+        dialog.setOnDismissListener {
+            if (exitConfirmationDialog === dialog) resetExitConfirmation()
+        }
+        exitConfirmationDialog = dialog
+        dialog.show()
     }
 
     private fun resetExitConfirmation() {
         exitConfirmationPolicy.reset()
-        exitConfirmationDialog?.dismiss()
+        val dialog = exitConfirmationDialog
         exitConfirmationDialog = null
+        dialog?.dismiss()
     }
 
     /**
@@ -558,8 +563,16 @@ class HarnessActivity : AppCompatActivity() {
      *  - 无结果 → 回传 null，让页面恢复可交互。
      */
     private fun deliverFileChooserResult(uris: List<Uri>) {
-        val callback = pendingFileChooser ?: return
-        pendingFileChooser = null
+        val callback = fileChooser.finish() ?: return
+        replyFileChooser(callback, uris)
+    }
+
+    private fun cancelFileChooserCallback() {
+        val callback = fileChooser.cancelCallback() ?: return
+        replyFileChooser(callback, emptyList())
+    }
+
+    private fun replyFileChooser(callback: ValueCallback<Array<Uri>>, uris: List<Uri>) {
         val accepted = uris.filter { it.scheme == ContentResolver.SCHEME_CONTENT }
         try {
             callback.onReceiveValue(accepted.takeIf { it.isNotEmpty() }?.toTypedArray())
@@ -618,9 +631,12 @@ class HarnessActivity : AppCompatActivity() {
             fileChooserParams: WebChromeClient.FileChooserParams?,
         ): Boolean {
             if (filePathCallback == null) return false
-            // 上一次选择还没回来就又触发一次：先取消旧的，避免页面拿到错位的结果。
-            deliverFileChooserResult(emptyList())
-            pendingFileChooser = filePathCallback
+            if (webView !== this@HarnessActivity.webView || isFinishing || isDestroyed ||
+                !AppAuthenticationState.ownsHarnessAccess(authenticationOwner) || !fileChooser.start(filePathCallback)
+            ) {
+                replyFileChooser(filePathCallback, emptyList())
+                return true
+            }
             // 只接受标准 MIME（含 "/"）；页面给的是扩展名（如 ".png"）时退化为任意类型，
             // 因为 SAF 不接受扩展名过滤。
             val mimeTypes = fileChooserParams?.acceptTypes
@@ -629,15 +645,13 @@ class HarnessActivity : AppCompatActivity() {
                 ?.takeIf { it.isNotEmpty() }
                 ?: arrayOf(ANY_MIME_TYPE)
             val multiple = fileChooserParams?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
-            return try {
+            try {
                 if (multiple) multipleFileChooser.launch(mimeTypes) else singleFileChooser.launch(mimeTypes)
-                true
-            } catch (_: Throwable) {
-                // 无法拉起选择器时立即回传 null，页面保持可交互；返回 false 让 WebView 走默认
-                //（即什么都不做），两者都不会让页面卡住。
+            } catch (_: Exception) {
+                // 无法拉起选择器时释放该次请求。由这里发送一次取消结果。
                 deliverFileChooserResult(emptyList())
-                false
             }
+            return true
         }
     }
 
@@ -833,6 +847,37 @@ class HarnessActivity : AppCompatActivity() {
             } else onRendererGone(view)
             return true
         }
+    }
+}
+
+/** 系统选择器结单之前，同一个 Activity 实例只接收一次网页上传请求。 */
+internal class HarnessFileChooserRequest<T : Any> {
+    private var callback: T? = null
+    var waitingForResult = false
+        private set
+
+    fun start(next: T): Boolean {
+        if (waitingForResult) return false
+        waitingForResult = true
+        callback = next
+        return true
+    }
+
+    /** Activity 重建后，系统仍会结单，原 WebView 回调随旧窗口释放。 */
+    fun restorePendingResult() {
+        waitingForResult = true
+    }
+
+    fun finish(): T? {
+        waitingForResult = false
+        return cancelCallback()
+    }
+
+    /** 切换页面时取消网页回调，等到系统选择器返回再接新请求。 */
+    fun cancelCallback(): T? {
+        val current = callback
+        callback = null
+        return current
     }
 }
 

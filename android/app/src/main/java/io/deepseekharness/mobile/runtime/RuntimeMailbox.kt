@@ -434,17 +434,17 @@ internal class RuntimeMailbox(private val store: RuntimeStore) : OptionalBindPro
             recordOutcome = ::recordOutcome,
         )
 
-    fun importInbox(sourceDirectory: String? = null, rootName: String = RuntimeMailboxLayout.INBOX_DIRECTORY): MailboxImportOutcome {
+    fun importInbox(sourceDirectory: String? = null, rootName: String = RuntimeMailboxLayout.INBOX_DIRECTORY, archiveName: String? = null): MailboxImportOutcome {
         val directories = requireDirectories()
         val root = directoryFor(directories, rootName)
         val normalizedSource = RuntimeMailboxPolicy.normalizeSubdirectory(sourceDirectory)
         val source = resolveDirectory(root, normalizedSource)
-        return importFromDirectory(source)
+        return importFromDirectory(source, archiveName)
     }
 
     /** 从任意已通过边界校验的真实目录导入 tar 归档到工作区 `mailbox-import/`。 */
-    fun importFromDirectory(sourceDirectory: File): MailboxImportOutcome =
-        transferEngine.importFromDirectory(sourceDirectory)
+    fun importFromDirectory(sourceDirectory: File, archiveName: String? = null): MailboxImportOutcome =
+        transferEngine.importFromDirectory(sourceDirectory, archiveName)
 
     fun exportWorkspace(
         subdirectory: String?,
@@ -465,6 +465,8 @@ internal class RuntimeMailbox(private val store: RuntimeStore) : OptionalBindPro
         destinationDirectory: String? = null,
     ): MailboxExportOutcome =
         transferEngine.exportWorkspaceToDirectory(subdirectory, outputDirectory, destinationDirectory)
+
+    internal fun managedRoot(root: String): File = directoryFor(requireDirectories(), root)
 
     private fun requireDirectories(): HostDirectories {
         if (!accessSupported()) {
@@ -625,14 +627,14 @@ internal class MailboxTransferEngine(
     private val exchangeImport: (java.nio.file.Path, java.nio.file.Path) -> Unit =
         RuntimeSharedFilePublisher::exchangeMailbox,
 ) {
-    fun importFromDirectory(sourceDirectory: File): MailboxImportOutcome {
+    fun importFromDirectory(sourceDirectory: File, archiveName: String? = null): MailboxImportOutcome {
         val target = requireWorkspace()
         if (!MailboxTree.isRealDirectory(sourceDirectory.toPath()) || !sourceDirectory.canRead()) {
             throw RuntimeFailure(MailboxCodes.UNAVAILABLE, "导入源目录不可读或已不存在")
         }
         val parent = stagingParent.toPath().toAbsolutePath().normalize()
         synchronized(importStagingLock) { cleanInterruptedImports(parent) }
-        val input = MailboxInputSelection.select(sourceDirectory)
+        val input = MailboxInputSelection.select(sourceDirectory, archiveName)
         val destination = File(target, RuntimeMailboxLayout.IMPORT_DIRECTORY)
         // 规划阶段不写任何文件：越界、绝对符号链接、超限、重复条目都在这里被拒绝，
         // 因此被拒绝的导入在访客私有区里不产生任何改动。

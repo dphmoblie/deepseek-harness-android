@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [繁體中文](README.zh-TW.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-[![最新版本](https://img.shields.io/github/v/release/dphmoblie/deepseek-harness-android?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases)
+[![正式版](https://img.shields.io/github/v/release/dphmoblie/deepseek-harness-android?label=%E6%AD%A3%E5%BC%8F%E7%89%88&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases/latest)
 [![下载总量](https://img.shields.io/github/downloads/dphmoblie/deepseek-harness-android/total?label=%E4%B8%8B%E8%BD%BD%E6%80%BB%E9%87%8F&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases)
 [![许可证](https://img.shields.io/github/license/dphmoblie/deepseek-harness-android?label=%E8%AE%B8%E5%8F%AF%E8%AF%81)](LICENSE)
 [![最近提交](https://img.shields.io/github/last-commit/dphmoblie/deepseek-harness-android?label=%E6%9C%80%E8%BF%91%E6%8F%90%E4%BA%A4)](https://github.com/dphmoblie/deepseek-harness-android/commits)
@@ -34,7 +34,7 @@
 - [安装与首次配置](#安装与首次配置)
 - [模型供应商](#模型供应商)
 - [可选的 Shizuku 与自动化集成](#可选的-shizuku-与自动化集成)
-- [目标应用副屏（实验功能）](#目标应用副屏实验功能)
+- [目标应用副屏](#目标应用副屏)
 - [从源码构建](#从源码构建)
 - [安全与隐私](#安全与隐私)
 - [参与贡献](#参与贡献)
@@ -78,7 +78,7 @@
 
 ## 安装与首次配置
 
-1. 前往 [Releases](https://github.com/dphmoblie/deepseek-harness-android/releases) 页面下载最新版 APK，并留意对应版本的发布说明。
+1. 从[最新正式版](https://github.com/dphmoblie/deepseek-harness-android/releases/latest)下载 `app-release.apk`，并阅读该版本的发布说明。如需试用新功能，可在[测试版发布列表](https://github.com/dphmoblie/deepseek-harness-android/releases)选择标有「预发布」的版本。
 2. 在手机上安装 APK（按系统提示允许安装来自可信来源的应用）。
 3. 首次打开应用，跟随三步引导完成初始化：**免费声明 → 配置模型 → 安装运行环境**：
    - **免费声明**：本项目完全免费开源，官方渠道仅有本 GitHub Releases；不存在付费版或付费代装，如遇收费请及时退款并举报。
@@ -123,13 +123,13 @@ Shizuku 完全可选，不会随应用捆绑安装：
 - **故障隔离**：当 Shizuku 未启动、未授权或断开时，仅设备工具会报错，不影响 Ubuntu 运行环境与正常对话。
 - **Shizuku 更新后连接超时提示**：更新 Shizuku 应用后，旧版服务端可能仍在后台运行，导致连接超时。此时只需在 Shizuku 中重启服务（或重启手机）后重试即可。另外，0.3.5 及更早版本与 Shizuku 13.6.0 存在兼容问题，升级至 **0.3.6 及以上版本**即可解决。
 
-## 目标应用副屏（实验功能）
+## 目标应用副屏
 
-在 **设置 → AI Shell → 目标应用副屏（实验功能）** 中选择目标应用，可尝试将其启动到独立的虚拟显示屏中，并通过应用内预览页或可拖动悬浮小窗观看与操控（此小窗显示的是目标应用画面，与 AI 对话悬浮窗相互独立）。
+在 **设置 → 自动化 → 目标应用副屏** 中选择目标应用，可尝试将其启动到独立的虚拟显示屏中，并通过应用内预览页或可拖动悬浮小窗观看与操控（此小窗显示的是目标应用画面，与 AI 对话悬浮窗相互独立）。
 
 - **前置条件**：Android 10 及以上、已授权并连接 Shizuku、已开启 AI Shell；手机锁屏或熄屏时自动暂停读取与输入。
 - **支持能力**：查看副屏状态与性能指标、截取 PNG 画面、读取副屏专属无障碍控件树与无截图结构变化检测、点击/滑动/返回、中文文本输入（无障碍写入并支持剪贴板兜底）、15/30/60 fps 等帧率档位切换与结束会话。画面采用逐帧抓取而非视频流编码。
-- **当前限制**：该功能仍处于实验阶段，不同机型、系统版本及第三方应用的兼容性差异较大；更新 APK 后，已有运行环境需同步更新或重新打包 `dsh-mobile-shizuku` 插件才能使用新增工具。详细原理、接口与实机验证记录见 [目标应用副屏说明](docs/design/目标应用副屏.md)。
+- **当前限制**：不同机型、系统版本及第三方应用的兼容性差异较大。更新 APK 后，已有运行环境需同步更新或重新打包 `dsh-mobile-shizuku` 插件才能使用新增工具。详细原理、接口与实机验证记录见 [目标应用副屏说明](docs/design/目标应用副屏.md)。
 
 ## 从源码构建
 

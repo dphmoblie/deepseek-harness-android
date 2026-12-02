@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PluginSettings } from './PluginSettings'
 import { createBrowserBridge } from '../platform/browser'
@@ -31,10 +31,12 @@ function setup(state = runtime, first: PluginCatalog = upgraded) {
   const bridge = {
     ...createBrowserBridge(),
     managePlugins: vi.fn().mockResolvedValueOnce(first),
-    stopRuntime: vi.fn().mockResolvedValue({ ...state, phase: 'ready' }),
   }
-  render(<PluginSettings bridge={bridge} runtime={state} onBack={vi.fn()} onStopRuntime={async () => { await bridge.stopRuntime() }} />)
-  return bridge
+  const onGoHome = vi.fn()
+  const page = (next: RuntimeState) => <PluginSettings bridge={bridge} runtime={next} importing={false}
+    onOpenImport={vi.fn()} onCloseImport={vi.fn()} onGoHome={onGoHome} />
+  const { rerender } = render(page(state))
+  return { ...bridge, onGoHome, setRuntime: (next: RuntimeState) => rerender(page(next)) }
 }
 
 /** 等待首屏列表到位，并先自检量具：初始那一次 `list` 必须真的被记录下来。 */
@@ -65,7 +67,8 @@ describe('插件恢复的人工修复入口', () => {
     const bridge = setup()
     bridge.managePlugins.mockResolvedValueOnce(repaired)
     const button = await ready(bridge)
-    expect(screen.getByText('config/plugins.yml · 未安装')).toBeInTheDocument()
+    const card = within(screen.getByText('dsh-web-mobile').closest('article')!)
+    expect(card.getByText(/未安装/)).toBeInTheDocument()
     // 修复请求必须原样是 repair：不带 id、不带 enabled，原生侧只按运行时状态自己决定修什么。
     fireEvent.click(button)
     await waitFor(() => expect(bridge.managePlugins).toHaveBeenCalledTimes(2))
@@ -74,7 +77,7 @@ describe('插件恢复的人工修复入口', () => {
     expect(screen.getByText('插件已恢复')).toBeInTheDocument()
     expect(screen.getByText('已恢复 0 个配置、重新链接 1 个插件。')).toBeInTheDocument()
     // 列表被这次调用的返回值替换：同一个包从「未安装」变成 3.0.3。
-    expect(screen.getByText('config/plugins.yml · 3.0.3')).toBeInTheDocument()
+    expect(card.getByText(/3\.0\.3/)).toBeInTheDocument()
     expect(screen.queryByText('有插件未接回运行时')).not.toBeInTheDocument()
   })
 
@@ -93,8 +96,10 @@ describe('插件恢复的人工修复入口', () => {
     const bridge = setup({ ...runtime, phase: 'running' })
     const button = await ready(bridge)
     expect(button).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: '停止运行环境' }))
-    await waitFor(() => expect(button).toBeEnabled())
+    fireEvent.click(screen.getByRole('button', { name: '前往首页停止' }))
+    expect(bridge.onGoHome).toHaveBeenCalledOnce()
+    bridge.setRuntime({ ...runtime, phase: 'ready' })
+    expect(button).toBeEnabled()
     expect(bridge.managePlugins).toHaveBeenCalledTimes(1)
   })
 

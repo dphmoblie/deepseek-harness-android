@@ -144,6 +144,14 @@ export const bridge = {
   setOverlayBallEnabled: vi.fn(),
   openOverlaySettings: vi.fn(),
   getMailboxState: vi.fn(),
+  listManagedFiles: vi.fn(),
+  readManagedTextFile: vi.fn(),
+  writeManagedTextFile: vi.fn(),
+  replaceManagedFile: vi.fn(),
+  listMailboxSessionFiles: vi.fn(),
+  mutateManagedFiles: vi.fn(),
+  uploadManagedFile: vi.fn(),
+  managedFileAction: vi.fn(),
   getMailboxDirectory: vi.fn(),
   createMailboxFolder: vi.fn(),
   // 「文件管理」一级页会读共享目录（`/mnt/user/<序号>`）。放在投递区两条旁边：
@@ -575,6 +583,14 @@ export function beforeEachAppTest(): void {
   bridge.openOverlaySettings.mockResolvedValue(undefined)
   // 默认投递区不可用（未授予「所有文件访问」）：与真机首次安装后的状态一致。
   bridge.getMailboxState.mockResolvedValue({ ...unavailableMailbox })
+  bridge.readManagedTextFile.mockReset().mockResolvedValue({ text: '', revision: 'a'.repeat(64) })
+  bridge.writeManagedTextFile.mockReset().mockResolvedValue(undefined)
+  bridge.replaceManagedFile.mockReset().mockResolvedValue(undefined)
+  bridge.listMailboxSessionFiles.mockReset().mockResolvedValue({ references: [], truncated: false })
+  bridge.listManagedFiles.mockReset().mockResolvedValue({ entries: [], truncated: false })
+  bridge.mutateManagedFiles.mockReset().mockResolvedValue(undefined)
+  bridge.uploadManagedFile.mockReset().mockResolvedValue(undefined)
+  bridge.managedFileAction.mockReset().mockResolvedValue(undefined)
   bridge.getMailboxDirectory.mockResolvedValue({ root: 'inbox', path: undefined, entries: [], truncated: false })
   bridge.createMailboxFolder.mockResolvedValue({ root: 'inbox', path: undefined, entries: [], truncated: false })
   // 共享目录的默认值同样给「第 1 条 + 根目录 + 空目录」：形状必须过得了 validateStorageDirectoryState，

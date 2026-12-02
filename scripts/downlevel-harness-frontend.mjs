@@ -8,7 +8,7 @@
  * 页面白屏、控制台一行都没跑，`HarnessPolyfill` 这类注入脚本没有任何机会生效。
  * 语法层只能靠转换产物解决，API 层才归 polyfill。
  *
- * 四条边界：
+ * 打包规则：
  * 1. **绝不改原件**。`--from` 只读；产物写进 `--to`（默认仓库根的 `dist-legacy/`）。
  *    `harness-web/scripts/build-official-frontend.mjs` 的"逐字节保留官方产物"契约因此
  *    依然成立：被降级的是另一份派生目录。
@@ -16,8 +16,8 @@
  *    `git status` 出现 `M harness-web`。派生目录因此落在仓库根，与本仓库的 `dist/` 并列。
  * 3. **派生资源使用独立的缓存地址**。静态服务会长期缓存 `assets/`，因此入口、预加载和模块
  *    引用都使用派生的 JS 文件名。
- * 4. **不改语义**。只做 esbuild 的语法 lowering（`?.`、`??`、`??=`、class 私有成员、
- *    static block 等）。派生页面在模块入口前加载原生侧同一份 WebView API 补丁。
+ * 4. 两个入口从同一份重写后的模块图构建，并在客户端模块前加载 WebView API 补丁。
+ *    Android 8 经典入口内置随包提供的模块，按运行期地址加载的客户端插件会收到明确的失败。
  *
  * 用法：
  *   node scripts/downlevel-harness-frontend.mjs                     # → dist-legacy
@@ -34,14 +34,21 @@ import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promi
 import { existsSync } from 'node:fs'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Script } from 'node:vm'
 import ts from 'typescript'
 import { readPolyfillScript, syntaxFloor } from './webview-compat-contract.mjs'
+import { assertClassicModuleSyntax, routeLegacyEntry } from './legacy-webview-entry.mjs'
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_FROM = join(projectRoot, 'harness-web/dist')
 const DEFAULT_TO = join(projectRoot, 'dist-legacy')
 const DEFAULT_TARGET = 'chrome74'
 const HARNESS_POLYFILL_SOURCE = join(projectRoot, 'android/app/src/main/java/io/deepseekharness/mobile/HarnessPolyfill.kt')
+const ANDROID8_APIS = join(projectRoot, 'src/android8BrowserApis.ts')
+const POLYFILL_FILE = 'dsh-webview-polyfill.js'
+const STARTUP_FILE = 'dsh-webview-entry.js'
+const LEGACY_BUNDLE_FILE = 'dsh-android8.js'
+const LEGACY_STYLES_FILE = 'dsh-android8.css'
 
 const HELP = `官方前端语法降级（派生产物）
   node scripts/downlevel-harness-frontend.mjs [选项]
@@ -49,7 +56,7 @@ const HELP = `官方前端语法降级（派生产物）
 选项：
   --from <目录>     源产物，默认 harness-web/dist（只读）
   --to <目录>       输出目录，默认 dist-legacy（仓库根，已 gitignore）
-  --target <目标>   esbuild 目标，默认 ${DEFAULT_TARGET}（Android 10 出厂 WebView）
+  --target <目标>   模块入口的 esbuild 目标，默认 ${DEFAULT_TARGET}，经典入口固定兼容 Chromium 58
   --check           只统计不写盘
   --quiet           只输出结论行`
 
@@ -99,8 +106,99 @@ export async function downlevelUntilStable(code, filename, target) {
   return { code: current, passes, warnings: [], unstable: true }
 }
 
+/**
+ * 将派生产物中的静态模块和已知的动态模块打成经典脚本。
+ * import.meta.url 仍指向各模块原始的同源资源位置，例如语言包旁的静态资源。
+ */
+async function buildLegacyBundle(root, modulePath) {
+  const { build, normalizePath } = await import('vite')
+  const entry = resolve(root, modulePath.replace(/^\//u, ''))
+  if (!isInside(root, entry) || !entry.endsWith('.js') || !existsSync(entry)) {
+    throw new Error('Harness 模块入口不是派生目录中的 JavaScript 文件')
+  }
+  // 安全边界：仅从已校验的派生目录绑定入口。已知动态导入由 Rollup 内联，
+  // 运行期地址由经典分支明确拒绝，避免通过其他脚本加载能力改变原有信任边界。
+  const syntheticEntry = '\0dsh-android8-entry'
+  const bundleDirectory = dirname(join(root, LEGACY_BUNDLE_FILE))
+  const imports = new Map([
+    ['dsh:android8-apis', ANDROID8_APIS],
+    ['dsh:harness-polyfill', join(root, POLYFILL_FILE)],
+    ['dsh:harness-entry', entry],
+  ])
+  const plugin = {
+    name: 'dsh-harness-android8',
+    resolveId(id) {
+      return id === syntheticEntry ? id : imports.get(id)
+    },
+    load(id) {
+      if (id === syntheticEntry) {
+        return [...imports.keys()].map(path => `import ${JSON.stringify(path)}`).join('\n')
+      }
+    },
+    resolveImportMeta(property, { moduleId }) {
+      const source = normalizePath(moduleId)
+      if (property !== 'url' || !source.startsWith(`${normalizePath(root)}/`)) return null
+      const moduleUrl = normalizePath(relative(bundleDirectory, source))
+      return `new URL(${JSON.stringify(moduleUrl)}, dshLegacyBundleUrl).href`
+    },
+    renderDynamicImport() {
+      // 已内联的模块由 Rollup 直接生成 Promise。其余导入到此处，保留参数求值但拒绝加载。
+      return {
+        left: "(function () { return Promise.reject(new Error('当前 WebView 无法加载未随应用打包的客户端模块')) })(",
+        right: ')',
+      }
+    },
+    generateBundle(_, files) {
+      for (const file of Object.values(files)) {
+        if (file.type !== 'chunk') continue
+        if (file.imports.length || file.dynamicImports.length) {
+          throw new Error('Harness 经典脚本存在外部模块依赖')
+        }
+        assertClassicModuleSyntax(file.code)
+      }
+    },
+  }
+  const result = await build({
+    configFile: false,
+    root: projectRoot,
+    publicDir: false,
+    logLevel: 'silent',
+    plugins: [plugin],
+    build: {
+      write: false,
+      target: 'chrome58',
+      minify: 'esbuild',
+      modulePreload: false,
+      rollupOptions: {
+        input: syntheticEntry,
+        onwarn(warning, warn) {
+          if (warning.code === 'UNRESOLVED_IMPORT' || warning.code === 'UNRESOLVED_ENTRY') {
+            throw new Error(warning.message)
+          }
+          warn(warning)
+        },
+        output: {
+          format: 'iife',
+          inlineDynamicImports: true,
+          entryFileNames: LEGACY_BUNDLE_FILE,
+          intro: 'var dshLegacyBundleUrl = document.currentScript.src;',
+        },
+      },
+    },
+  })
+  const chunks = result.output.filter(file => file.type === 'chunk')
+  if (chunks.length !== 1 || chunks[0].fileName !== LEGACY_BUNDLE_FILE) {
+    throw new Error('Harness 经典入口未生成单一脚本')
+  }
+  const { code } = chunks[0]
+  // 经典脚本解析检查会拦截残余的静态 import/export 和 import.meta。
+  new Script(code, { filename: LEGACY_BUNDLE_FILE })
+  return code
+}
+
 /** 递归列出 `.js`（跳过 `.map`）。 */
-async function collect(dir) {  const entries = await readdir(dir, { recursive: true, withFileTypes: true })
+async function collect(dir) {
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true })
   return entries
     .filter(entry => entry.isFile() && entry.name.endsWith('.js'))
     .map(entry => join(entry.parentPath, entry.name))
@@ -126,7 +224,7 @@ function scriptReferenceParts(code, path, names) {
   const parts = []
   let offset = 0
   function visit(node) {
-    // Imports, re-exports, Vite's dependency arrays and new URL() share these literal forms.
+    // 导入、转导出、Vite 依赖数组和 new URL() 都可能以字面量引用资产。
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
       const reference = assetReference(node.text, path, names)
       if (reference !== node.text) {
@@ -142,7 +240,7 @@ function scriptReferenceParts(code, path, names) {
 }
 
 function prepareLegacyAssets(scripts) {
-  // Hash the rewritten module graph with a placeholder so it covers cross-imports without hash cycles.
+  // 对带占位符的模块图计算摘要，让缓存地址随依赖变化，同时避免摘要互相引用。
   const placeholder = '@legacy-hash@'
   const names = new Map()
   for (const path of scripts.keys()) {
@@ -270,15 +368,24 @@ async function main() {
   )
   const head = /<head\b[^>]*>/iu
   if (!head.test(indexHtml)) throw new Error('派生前端缺少 <head>，无法在启动前加载 WebView 补丁')
+  const { html, modulePath, startupCode } = routeLegacyEntry(indexHtml, {
+    startupPath: `./${STARTUP_FILE}`,
+    legacyPath: `./${LEGACY_BUNDLE_FILE}`,
+    legacyStylesPath: `./${LEGACY_STYLES_FILE}`,
+  })
   const polyfill = readPolyfillScript(await readFile(HARNESS_POLYFILL_SOURCE, 'utf8'))
-  await writeFile(join(options.to, 'dsh-webview-polyfill.js'), polyfill, 'utf8')
-  await writeFile(indexPath, indexHtml.replace(head, match =>
-    `${match}\n    <script src="./dsh-webview-polyfill.js"></script>`,
+  await writeFile(join(options.to, POLYFILL_FILE), polyfill, 'utf8')
+  const legacyCode = await buildLegacyBundle(options.to, modulePath)
+  await writeFile(join(options.to, LEGACY_BUNDLE_FILE), legacyCode, 'utf8')
+  await cp(join(projectRoot, 'scripts', LEGACY_STYLES_FILE), join(options.to, LEGACY_STYLES_FILE))
+  await writeFile(join(options.to, STARTUP_FILE), startupCode, 'utf8')
+  await writeFile(indexPath, html.replace(head, match =>
+    `${match}<script data-dsh-webview-early src="./${POLYFILL_FILE}"></script>`,
   ), 'utf8')
 
   if (!options.quiet) {
     console.log(`源：${options.from}（${sourceFiles.length} 个 JS，${formatBytes(before.bytes)}）`)
-    console.log(`输出：${options.to}（${formatBytes(afterBytes)}，目标 ${options.target}）`)
+    console.log(`输出：${options.to}（模块 ${formatBytes(afterBytes)}，经典脚本 ${formatBytes(Buffer.byteLength(legacyCode))}）`)
     console.log(`体积变化：+${formatBytes(Math.max(0, afterBytes - before.bytes))}`)
     if (before.hits.size > 0) {
       console.log('源产物语法残留：')

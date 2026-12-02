@@ -1,9 +1,11 @@
 package io.deepseekharness.mobile
 
+import io.deepseekharness.mobile.runtime.RuntimeFailure
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -58,6 +60,37 @@ class SessionCatalogTest {
         val output = "proot: 正在启动\n诊断行\n" + payload(entry("session-a", "标题", 1000L)).toString() + "\n"
         val result = SessionCatalogPayload.fromProbe(true, false, output)
         assertEquals(1, result.getJSONArray("sessions").length())
+    }
+
+    @Test
+    fun keepsOnlyUniqueValidatedMailboxReferences() {
+        val entry = JSONObject().put("root", "outbox").put("path", "结果/报告.tar").put("description", "不会回传")
+        val output = JSONObject().put("references", JSONArray(listOf(entry, entry))).put("truncated", true)
+        val result = SessionCatalogPayload.mailboxFromProbe(true, false, output.toString())
+        val references = result.getJSONArray("references")
+        assertEquals(1, references.length())
+        assertEquals(setOf("root", "path"), references.getJSONObject(0).keys().asSequence().toSet())
+        assertTrue(result.getBoolean("truncated"))
+    }
+
+    @Test
+    fun rejectsMalformedMailboxReferencesAndDistinguishesFailures() {
+        for (path in listOf("./report.tar", "../report.tar", "report.tar/", "/root/report.tar")) {
+            val entry = JSONObject().put("root", "inbox").put("path", path)
+            val output = JSONObject().put("references", JSONArray(listOf(entry))).put("truncated", false)
+            val failure = assertThrows(RuntimeFailure::class.java) {
+                SessionCatalogPayload.mailboxFromProbe(true, false, output.toString())
+            }
+            assertEquals(SessionCatalogPayload.FAILED, failure.code)
+        }
+        val missing = assertThrows(RuntimeFailure::class.java) {
+            SessionCatalogPayload.mailboxFromProbe(false, false, "{\"error\":\"SESSION_CATALOG_MAILBOX_SESSION_NOT_FOUND\"}")
+        }
+        assertEquals(SessionCatalogPayload.MAILBOX_SESSION_NOT_FOUND, missing.code)
+        val timeout = assertThrows(RuntimeFailure::class.java) {
+            SessionCatalogPayload.mailboxFromProbe(false, true, "")
+        }
+        assertEquals(SessionCatalogPayload.TIMEOUT, timeout.code)
     }
 
     @Test

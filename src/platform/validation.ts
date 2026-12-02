@@ -1,3 +1,4 @@
+import type { MailboxSessionFiles, ManagedDirectory, ManagedTextFile } from './types'
 import type {
   AppOrientationMode,
   AccessibilityAutomationAction,
@@ -1887,6 +1888,68 @@ export function validateMailboxState(value: unknown): MailboxState {
   }
 }
 
+const filePathEncoder = new TextEncoder()
+
+/** 管理器的相对路径保留空格；每个分量都对应目录里显示的实际名称。 */
+export function assertManagedPath(value: unknown): string {
+  if (typeof value !== 'string' || !value || filePathEncoder.encode(value).length >= 4096
+    || value.split('/').some(part => !part || part === '.' || part === '..'
+      || filePathEncoder.encode(part).length > 255 || part.includes('\\')
+      || [...part].some(char => [0, 10, 13].includes(char.charCodeAt(0))))) {
+    throw new Error('文件路径无效')
+  }
+  return value
+}
+
+export function validateManagedDirectory(value: unknown): ManagedDirectory {
+  const source = asRecord(value, '文件目录')
+  if (!Array.isArray(source.entries) || source.entries.length > MAX_MAILBOX_DIRECTORY_ENTRIES) {
+    throw new Error('文件目录条目无效')
+  }
+  const cursor = source.nextCursor
+  if (cursor != null && (typeof cursor !== 'string' || !cursor || filePathEncoder.encode(cursor).length > 257)) {
+    throw new Error('文件目录游标无效')
+  }
+  return {
+    ...(source.path == null ? {} : { path: assertManagedPath(source.path) }),
+    ...(typeof cursor === 'string' ? { nextCursor: cursor } : {}),
+    entries: source.entries.map(item => {
+      const entry = asRecord(item, '文件目录条目')
+      const kind = entry.kind
+      if (kind !== 'file' && kind !== 'directory' && kind !== 'symlink') throw new Error('文件目录类型无效')
+      const name = assertManagedPath(entry.name)
+      if (name.includes('/')) throw new Error('文件目录条目名称无效')
+      return { name, kind, bytes: byteCount(entry.bytes, '文件大小') }
+    }),
+    truncated: requiredBoolean(source.truncated, '文件目录截断状态'),
+  }
+}
+
+export function validateManagedTextFile(value: unknown): ManagedTextFile {
+  const source = asRecord(value, '文本文件')
+  if (typeof source.text !== 'string' || source.text.length > 1024 * 1024
+    || typeof source.revision !== 'string' || !/^[0-9a-f]{64}$/u.test(source.revision)) {
+    throw new Error('文本文件响应无效')
+  }
+  return { text: source.text, revision: source.revision }
+}
+
+export function validateMailboxSessionFiles(value: unknown): MailboxSessionFiles {
+  const source = asRecord(value, '会话投递文件')
+  if (!Array.isArray(source.references) || source.references.length > 64) {
+    throw new Error('会话投递文件列表无效')
+  }
+  return {
+    references: source.references.map(item => {
+      const entry = asRecord(item, '会话投递文件条目')
+      const root: unknown = entry.root
+      if (root !== 'inbox' && root !== 'outbox') throw new Error('投递区根目录格式无效')
+      return { root, path: assertManagedPath(entry.path) }
+    }),
+    truncated: requiredBoolean(source.truncated, '会话投递文件截断状态'),
+  }
+}
+
 /** 校验投递区目录浏览快照；路径和条目均只允许固定根下的相对值。 */
 export function validateMailboxDirectoryState(value: unknown): MailboxDirectoryState {
   const source = asRecord(value, '投递区目录状态')
@@ -2306,7 +2369,7 @@ export function validateAppUpdateState(value: unknown): AppUpdateState {
  * 按码点扫描而不是写正则：`[\u0000-\u001F]` 这样的字符组会触发 `no-control-regex`，
  * 本仓库没有豁免先例，而扫描与文件内 `containsControlCharacter` 是同一套写法。
  */
-function isCatalogSessionId(value: unknown): value is string {
+export function isCatalogSessionId(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > MAX_SESSION_ID_CHARS) return false
   if (value.startsWith('.')) return false
   return !Array.from(value).some(character => {

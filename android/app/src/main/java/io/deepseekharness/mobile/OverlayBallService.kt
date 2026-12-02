@@ -891,7 +891,12 @@ class OverlayBallService : Service() {
                 onDeepSeekAuthorization = ::openDeepSeekAuthorization,
                 onMainFrameFailure = { if (conversationWebView === web) error.visibility = View.VISIBLE },
                 onRendererGone = { detachConversation() },
-                onMainFrameLoaded = { loaded -> HarnessThemeBridge.apply(loaded) },
+                onMainFrameLoaded = { loaded ->
+                    if (conversationWebView === loaded) {
+                        HarnessThemeBridge.apply(loaded)
+                        HarnessPolyfill.apply(loaded)
+                    }
+                },
                 // 小窗与主界面共用同一份档位：改完设置立刻生效，不必重开小窗。
                 pageNetwork = { settingsStore.pageNetworkAccess() },
             )
@@ -994,6 +999,8 @@ class OverlayBallService : Service() {
             HarnessCacheMode.NORMAL -> WebSettings.LOAD_DEFAULT
             HarnessCacheMode.BYPASS -> WebSettings.LOAD_NO_CACHE
         }
+        // 旧运行时可能没有把兼容脚本打进入口页，小窗与全屏共用同一份按源注入。
+        HarnessPolyfill.installDocumentStart(web, origin.originRule())
         CookieManager.getInstance().setCookie(HarnessSessionCookie.origin(origin.port), cookie) { accepted ->
             if (conversationWebView !== web) return@setCookie
             // 悬浮球窗口可能早于整页 Activity 创建；Cookie 还没写好就加载入口页一定会失败。
@@ -1001,7 +1008,6 @@ class OverlayBallService : Service() {
                 conversationError?.visibility = View.VISIBLE
                 return@setCookie
             }
-            CookieManager.getInstance().flush()
             web.loadUrl(entry)
         }
     }

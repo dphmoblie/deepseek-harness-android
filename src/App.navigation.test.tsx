@@ -69,6 +69,7 @@ const bridge = vi.hoisted(() => ({
   externalFileAction: vi.fn(),
   clearDiagnosticLog: vi.fn(),
   addRuntimeProgressListener: vi.fn(),
+  addHarnessProgressListener: vi.fn(),
   addSettingsHarnessRestartListener: vi.fn(),
   addTerminalOutputListener: vi.fn(),
   addTerminalExitListener: vi.fn(),
@@ -236,6 +237,7 @@ beforeEach(() => {
   bridge.getStorageAccessState.mockResolvedValue({ ...storageAccess })
   bridge.getDiagnosticLogState.mockResolvedValue({ ...diagnostic })
   bridge.addRuntimeProgressListener.mockResolvedValue({ remove: vi.fn().mockResolvedValue(undefined) })
+  bridge.addHarnessProgressListener.mockResolvedValue({ remove: vi.fn().mockResolvedValue(undefined) })
   bridge.addSettingsHarnessRestartListener.mockResolvedValue({ remove: vi.fn().mockResolvedValue(undefined) })
   bridge.saveSettings.mockImplementation((value: RuntimeSettingsUpdate) => Promise.resolve(value))
   bridge.startHarness.mockResolvedValue({ ...readyState, phase: 'running' })

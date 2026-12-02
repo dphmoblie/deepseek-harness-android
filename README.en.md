@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-[![Latest release](https://img.shields.io/github/v/release/dphmoblie/deepseek-harness-android?label=release&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases)
+[![Latest stable release](https://img.shields.io/github/v/release/dphmoblie/deepseek-harness-android?label=Latest%20stable%20release&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases/latest)
 [![Total downloads](https://img.shields.io/github/downloads/dphmoblie/deepseek-harness-android/total?label=downloads&logo=github)](https://github.com/dphmoblie/deepseek-harness-android/releases)
 [![License](https://img.shields.io/github/license/dphmoblie/deepseek-harness-android?label=license)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/dphmoblie/deepseek-harness-android?label=last%20commit)](https://github.com/dphmoblie/deepseek-harness-android/commits)
@@ -34,7 +34,7 @@ No root access required. Ubuntu runs in userspace via [PRoot](https://github.com
 - [Installation and First-Time Setup](#installation-and-first-time-setup)
 - [Model Providers](#model-providers)
 - [Optional Shizuku and Automation](#optional-shizuku-and-automation)
-- [Target-App Virtual Display (Experimental)](#target-app-virtual-display-experimental)
+- [Target-App Virtual Display](#target-app-virtual-display)
 - [Building from Source](#building-from-source)
 - [Security and Privacy](#security-and-privacy)
 - [Contributing](#contributing)
@@ -78,7 +78,7 @@ For full architectural and security details, see [docs/ARCHITECTURE.md](docs/ARC
 
 ## Installation and First-Time Setup
 
-1. Download the latest APK from the [Releases](https://github.com/dphmoblie/deepseek-harness-android/releases) page and review its release notes.
+1. Download `app-release.apk` from the [latest stable release](https://github.com/dphmoblie/deepseek-harness-android/releases/latest) and review its release notes. To try upcoming changes, choose a release marked **Pre-release** from the [release list](https://github.com/dphmoblie/deepseek-harness-android/releases).
 2. Install the APK (allow installation from trusted sources when prompted by Android).
 3. Open the app and follow the 3-step onboarding flow: **Free & Open-Source Notice → Model Setup → Runtime Setup**:
    - **Notice**: This app is completely free and open source, distributed exclusively through GitHub Releases. There is no paid edition or paid installation service.
@@ -123,13 +123,13 @@ With Shell enabled, the AI can read or write authorized files and inspect app pr
 - **Failure isolation**: If Shizuku is stopped, unauthorized, or disconnected, only device tools report an error—the Ubuntu runtime and normal chat keep working unaffected.
 - **Timeout after updating Shizuku**: After upgrading the Shizuku app, the previous background service may still be running and cause connection timeouts. Restart the Shizuku service (or reboot your phone) and try again. Also note that app versions 0.3.5 and earlier had a compatibility issue with Shizuku 13.6.0, which is fixed in **0.3.6 and later**.
 
-## Target-App Virtual Display (Experimental)
+## Target-App Virtual Display
 
-Select an app under **Settings → AI Shell → Target-App Virtual Display (Experimental)** to run it on an isolated virtual display and interact with it through the in-app preview or a draggable mini window (separate from the AI chat floating window).
+Select an app under **Settings → Automation → Target app virtual display** to run it on an isolated virtual display and interact with it through the in-app preview or a draggable mini window (separate from the AI chat floating window).
 
 - **Requirements**: Android 10 or later, authorized and connected Shizuku, and AI Shell enabled. Reading and input automatically pause when the screen is locked or off.
 - **Capabilities**: Live status and performance metrics, PNG frame capture, virtual-display accessibility tree inspection with screenshot-free UI diffing, tap/swipe/back gestures, CJK/Unicode text input (via accessibility with clipboard fallback), selectable frame-rate tiers (15/30/60 fps and higher), and session teardown. Frames are captured individually rather than video-streamed.
-- **Current limitations**: This feature is still experimental, and behavior varies across devices, Android versions, and third-party apps. After updating the APK, existing runtimes must update or repackage the `dsh-mobile-shizuku` plugin to receive new tools. See the [Virtual Display Guide](docs/design/目标应用副屏.md) for architecture details and real-device test records.
+- **Current limitations**: Compatibility varies across devices, Android versions, and third-party apps. After updating the APK, existing runtimes must update or repackage the `dsh-mobile-shizuku` plugin to receive new tools. See the [Virtual Display Guide](docs/design/目标应用副屏.md) for architecture details and real-device test records.
 
 ## Building from Source
 

@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, ChevronDown, ChevronUp, Copy, Loader2, ScrollText, X } from 'lucide-react'
 import { readLogInsights } from '../logInsights'
+import { copyPlainText } from '../platform/clipboard'
 import { triggerHaptic } from '../platform/haptics'
 import { t } from '../i18n'
 import {
@@ -90,7 +91,7 @@ export function LogText({ text, outputClassName }: LogTextProps) {
     if (text === '') return
     void (async () => {
       try {
-        await navigator.clipboard.writeText(text)
+        await copyPlainText(text)
         triggerHaptic('success')
         setCopied(true)
         setCopyFailed(false)

@@ -5,12 +5,12 @@ import org.junit.Test
 
 class HarnessExitConfirmationPolicyTest {
     @Test
-    fun firstBackAtEntryPageRequestsConfirmation() {
+    fun firstBackRequestsConfirmation() {
         val policy = HarnessExitConfirmationPolicy()
 
         assertEquals(
             HarnessExitConfirmationPolicy.Decision.PROMPT,
-            policy.onBackPressed(canGoBack = false, nowMs = 1_000L),
+            policy.onBackPressed(nowMs = 1_000L),
         )
     }
 
@@ -18,37 +18,27 @@ class HarnessExitConfirmationPolicyTest {
     fun confirmingSecondBackWithinWindowAllowsExit() {
         val policy = HarnessExitConfirmationPolicy()
 
-        policy.onBackPressed(canGoBack = false, nowMs = 1_000L)
+        policy.onBackPressed(nowMs = 1_000L)
 
         assertEquals(
             HarnessExitConfirmationPolicy.Decision.EXIT,
-            policy.onBackPressed(canGoBack = false, nowMs = 2_000L),
+            policy.onBackPressed(nowMs = 3_000L),
         )
     }
 
     @Test
-    fun expiredConfirmationRequiresAnotherPrompt() {
+    fun expiredConfirmationRestartsTheConfirmationWindow() {
         val policy = HarnessExitConfirmationPolicy(confirmationWindowMs = 2_000L)
 
-        policy.onBackPressed(canGoBack = false, nowMs = 1_000L)
+        policy.onBackPressed(nowMs = 1_000L)
 
         assertEquals(
             HarnessExitConfirmationPolicy.Decision.PROMPT,
-            policy.onBackPressed(canGoBack = false, nowMs = 3_001L),
-        )
-    }
-
-    @Test
-    fun webHistoryBackNeverRequestsExitConfirmation() {
-        val policy = HarnessExitConfirmationPolicy()
-
-        assertEquals(
-            HarnessExitConfirmationPolicy.Decision.WEB_BACK,
-            policy.onBackPressed(canGoBack = true, nowMs = 1_000L),
+            policy.onBackPressed(nowMs = 3_001L),
         )
         assertEquals(
-            HarnessExitConfirmationPolicy.Decision.PROMPT,
-            policy.onBackPressed(canGoBack = false, nowMs = 1_100L),
+            HarnessExitConfirmationPolicy.Decision.EXIT,
+            policy.onBackPressed(nowMs = 3_500L),
         )
     }
 
@@ -56,12 +46,12 @@ class HarnessExitConfirmationPolicyTest {
     fun resetClearsPendingConfirmation() {
         val policy = HarnessExitConfirmationPolicy()
 
-        policy.onBackPressed(canGoBack = false, nowMs = 1_000L)
+        policy.onBackPressed(nowMs = 1_000L)
         policy.reset()
 
         assertEquals(
             HarnessExitConfirmationPolicy.Decision.PROMPT,
-            policy.onBackPressed(canGoBack = false, nowMs = 1_100L),
+            policy.onBackPressed(nowMs = 1_100L),
         )
     }
 }

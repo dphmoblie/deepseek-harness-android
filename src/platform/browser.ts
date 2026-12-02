@@ -677,6 +677,14 @@ export function createBrowserBridge(): RuntimeBridge {
     requestMediaPermission: () => Promise.resolve({ granted: false }),
     openAllFilesAccessSettings: () => Promise.resolve({ supported: false, granted: false }),
     // 没有真实文件系统可搬运：明确拒绝，不编造条目数与摘要。
+    listMailboxSessionFiles: () => Promise.reject(new Error('浏览器预览无法读取设备上的会话文件')),
+    readManagedTextFile: () => Promise.reject(new Error('浏览器预览无法读取设备上的文件')),
+    writeManagedTextFile: () => Promise.reject(new Error('浏览器预览无法修改设备上的文件')),
+    replaceManagedFile: () => Promise.reject(new Error('浏览器预览无法替换设备上的文件')),
+    listManagedFiles: (_root, path) => Promise.resolve({ ...(path ? { path } : {}), entries: [], truncated: false }),
+    mutateManagedFiles: () => Promise.reject(new Error('浏览器预览无法修改设备上的文件')),
+    uploadManagedFile: () => Promise.reject(new Error('浏览器预览无法上传到设备')),
+    managedFileAction: () => Promise.reject(new Error('浏览器预览无法打开设备上的文件')),
     importMailbox: options => {
       assertStorageGuestPath(options?.guestPath)
       assertMailboxSubdirectory(options?.sourceDirectory)

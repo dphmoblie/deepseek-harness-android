@@ -9,6 +9,7 @@ import java.nio.file.Path
 import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributeView
+import java.util.PriorityQueue
 
 /** Bounded, short-lived cache used for files handed to another app. */
 internal object RuntimeShareCache {
@@ -98,6 +99,7 @@ internal data class DirectorySnapshot(
     val path: String?,
     val entries: List<MailboxDirectoryEntry>,
     val truncated: Boolean,
+    val nextCursor: String? = null,
 )
 
 /**
@@ -114,6 +116,62 @@ internal data class DirectorySnapshot(
  */
 internal object RuntimeDirectoryBrowser {
     private const val MAX_SHARE_BYTES = 64L * 1024 * 1024
+    private val entryOrder = compareBy<MailboxDirectoryEntry> { pageKey(it) }
+
+    private fun pageKey(entry: MailboxDirectoryEntry): String =
+        (if (entry.kind == "directory") "0:" else "1:") + entry.name
+
+    /** 按文件管理列表的可见性判断指定路径，无需扫描相邻文件或读文件内容。 */
+    fun isVisibleManagedFile(root: File, path: String, texts: DirectoryBrowseTexts): Boolean {
+        val components = path.split('/')
+        if (components.any { !texts.nameFilter(it) || !ManagedFiles.isName(it) }) return false
+        val parent = try {
+            requireDirectory(root, path.substringBeforeLast('/', ""), texts)
+        } catch (failure: RuntimeFailure) {
+            if (failure.code != texts.codes.directoryNotFound) throw failure
+            return false
+        }
+        return MailboxTree.isRealRegularFile(parent.toPath().resolve(components.last()))
+    }
+
+    /** 管理页遍历到游标后的所有项目，但内存只保留下一页和一项探测。 */
+    fun managedSnapshot(
+        root: File,
+        path: String?,
+        texts: DirectoryBrowseTexts,
+        cursor: String?,
+        includeLinks: Boolean,
+    ): DirectorySnapshot {
+        if (cursor != null && !ManagedFiles.isCursor(cursor)) {
+            throw RuntimeFailure("FILES_TARGET_INVALID", "文件目录游标无效")
+        }
+        val target = requireDirectory(root, path, texts)
+        val pageSize = RuntimeMailboxLimits.MAX_DIRECTORY_ENTRIES
+        val entries = PriorityQueue(pageSize + 1, entryOrder.reversed())
+        try {
+            Files.newDirectoryStream(target.toPath()).use { stream ->
+                for (entry in stream) {
+                    val name = entry.fileName?.toString() ?: continue
+                    if (!texts.nameFilter(name) || !ManagedFiles.isName(name)) continue
+                    val attributes = MailboxTree.readAttributesNoFollow(entry) ?: continue
+                    val row = when {
+                        attributes.isSymbolicLink && includeLinks -> MailboxDirectoryEntry(name, "symlink", 0L)
+                        attributes.isDirectory -> MailboxDirectoryEntry(name, "directory", 0L)
+                        attributes.isRegularFile -> MailboxDirectoryEntry(name, "file", attributes.size())
+                        else -> continue
+                    }
+                    if (cursor != null && pageKey(row) <= cursor) continue
+                    entries.add(row)
+                    if (entries.size > pageSize + 1) entries.remove()
+                }
+            }
+        } catch (error: IOException) {
+            throw RuntimeFailure(texts.codes.directoryFailed, texts.unreadable, error)
+        }
+        val page = entries.sortedWith(entryOrder).take(pageSize)
+        val next = if (entries.size > pageSize) page.lastOrNull()?.let(::pageKey) else null
+        return DirectorySnapshot(path, page, next != null, next)
+    }
     /** 投递区：错误码与文案保持 `MailboxCodes` 原文，可见性过滤沿用投递区自己的口径。 */
     val MAILBOX = DirectoryBrowseTexts(
         codes = DirectoryBrowseCodes(
@@ -170,7 +228,7 @@ internal object RuntimeDirectoryBrowser {
                 stream.asSequence()
                     .filter { entry ->
                         val name = entry.fileName?.toString() ?: return@filter false
-                        texts.nameFilter(name) && isSafeEntryName(name)
+                        texts.nameFilter(name) && !name.startsWith(".dsh-file-tmp-") && isSafeEntryName(name)
                     }
                     .mapNotNull { entry ->
                         val name = entry.fileName?.toString() ?: return@mapNotNull null
@@ -229,14 +287,19 @@ internal object RuntimeDirectoryBrowser {
      * guest-controlled parent directories pinned and rejects symlink replacement
      * races instead of handing an arbitrary host file to another app.
      */
-    fun copyFileForSharing(root: File, relative: String, texts: DirectoryBrowseTexts, cacheDir: File): File {
-        val normalized = try {
-            RuntimeMailboxPolicy.normalizeEntryName(relative, texts.codes.pathInvalid, "文件路径无效")
-        } catch (failure: RuntimeFailure) {
-            throw failure
-        }
+    fun copyFileForSharing(
+        root: File,
+        relative: String,
+        texts: DirectoryBrowseTexts,
+        cacheDir: File,
+        shareSession: File? = null,
+        managedPath: Boolean = false,
+    ): File {
+        val normalized = if (managedPath) ManagedFiles.requirePath(relative)
+        else RuntimeMailboxPolicy.normalizeEntryName(relative, texts.codes.pathInvalid, "文件路径无效")
         val names = normalized.split('/')
-        val shareDirectory = RuntimeShareCache.prepare(cacheDir, RuntimeCacheEntries.EXTERNAL_SHARE)
+        val shareDirectory = shareSession ?: RuntimeShareCache.prepare(cacheDir, RuntimeCacheEntries.EXTERNAL_SHARE)
+        val limit = if (shareSession == null) MAX_SHARE_BYTES else Long.MAX_VALUE
         if (shareDirectory == null) {
             throw RuntimeFailure(texts.codes.directoryFailed, "无法准备文件分享目录")
         }
@@ -259,14 +322,14 @@ internal object RuntimeDirectoryBrowser {
              * 只是少了 openat 那一层竞态保护；把「打不开」换成「打得开」比多一层理论防护更重要。
              */
             val secureFailure = try {
-                withSecureRoot(rootPath, texts) { stream -> copyFromSecureDirectory(stream, names, 0, target, texts) }
+                withSecureRoot(rootPath, texts) { stream -> copyFromSecureDirectory(stream, names, 0, target, texts, limit) }
                 null
             } catch (error: Exception) {
                 error
             }
             if (secureFailure != null) {
                 target.delete()
-                copyByPath(rootPath, names, target, texts)
+                copyByPath(rootPath, names, target, texts, limit)
             }
             target
         } catch (error: RuntimeFailure) {
@@ -287,7 +350,7 @@ internal object RuntimeDirectoryBrowser {
      * 与目录浏览（[requireDirectory]）同一口径，因此「列表里能看到的条目」在这条路上一定打得开；
      * 真正的「文件已被移走」仍然如实报 [DirectoryBrowseCodes.directoryNotFound]。
      */
-    private fun copyByPath(root: Path, names: List<String>, target: File, texts: DirectoryBrowseTexts) {
+    private fun copyByPath(root: Path, names: List<String>, target: File, texts: DirectoryBrowseTexts, limit: Long) {
         var cursor = root
         for (index in 0 until names.lastIndex) {
             cursor = cursor.resolve(names[index])
@@ -300,7 +363,7 @@ internal object RuntimeDirectoryBrowser {
         if (attributes == null || !attributes.isRegularFile || attributes.isSymbolicLink) {
             throw RuntimeFailure(texts.codes.directoryNotFound, "文件不存在或不可用")
         }
-        if (attributes.size() > MAX_SHARE_BYTES) {
+        if (attributes.size() > limit) {
             throw RuntimeFailure(texts.codes.directoryFailed, "文件超过分享大小限制")
         }
         try {
@@ -322,7 +385,7 @@ internal object RuntimeDirectoryBrowser {
                         val read = input.read(buffer)
                         if (read < 0) break
                         total += read
-                        if (total > MAX_SHARE_BYTES) throw RuntimeFailure(texts.codes.directoryFailed, "文件超过分享大小限制")
+                        if (total > limit) throw RuntimeFailure(texts.codes.directoryFailed, "文件超过分享大小限制")
                         output.write(buffer, 0, read)
                     }
                 }
@@ -365,11 +428,12 @@ internal object RuntimeDirectoryBrowser {
         index: Int,
         target: File,
         texts: DirectoryBrowseTexts,
+        limit: Long,
     ) {
         val name = parentPath(names[index])
         if (index < names.lastIndex) {
             parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS).use { child ->
-                copyFromSecureDirectory(child, names, index + 1, target, texts)
+                copyFromSecureDirectory(child, names, index + 1, target, texts, limit)
             }
             return
         }
@@ -378,7 +442,7 @@ internal object RuntimeDirectoryBrowser {
         if (attributes == null || !attributes.isRegularFile || attributes.isSymbolicLink) {
             throw RuntimeFailure(texts.codes.directoryNotFound, "文件不存在或不可用")
         }
-        if (attributes.size() > MAX_SHARE_BYTES) {
+        if (attributes.size() > limit) {
             throw RuntimeFailure(texts.codes.directoryFailed, "文件超过分享大小限制")
         }
         java.nio.channels.Channels.newInputStream(
@@ -396,7 +460,7 @@ internal object RuntimeDirectoryBrowser {
                     val read = input.read(buffer)
                     if (read < 0) break
                     total += read
-                    if (total > MAX_SHARE_BYTES) throw RuntimeFailure(texts.codes.directoryFailed, "文件超过分享大小限制")
+                    if (total > limit) throw RuntimeFailure(texts.codes.directoryFailed, "文件超过分享大小限制")
                     output.write(buffer, 0, read)
                 }
             }

@@ -1818,7 +1818,37 @@ export interface AppLanguageState {
 
 export type AppOrientationMode = 'system' | 'portrait' | 'landscape'
 
+export type ManagedFileRoot =
+  | { place: 'workspace' | 'dsh' | 'usr' | 'etc' | 'inbox' | 'outbox' | 'sdcard' }
+  | { place: 'shared'; guestPath: string }
+
+export interface ManagedDirectory {
+  path?: string
+  entries: Array<{ name: string; kind: 'file' | 'directory' | 'symlink'; bytes: number }>
+  truncated: boolean
+  nextCursor?: string
+}
+
+export interface ManagedTextFile {
+  text: string
+  revision: string
+}
+
+export interface MailboxSessionFiles {
+  references: Array<{ root: MailboxRoot; path: string }>
+  truncated: boolean
+}
+export type ManagedFileMutation = 'file' | 'folder' | 'delete' | 'move' | 'copy'
+
 export interface RuntimeBridge {
+  listManagedFiles: (root: ManagedFileRoot, path?: string, cursor?: string) => Promise<ManagedDirectory>
+  readManagedTextFile: (root: ManagedFileRoot, path: string) => Promise<ManagedTextFile>
+  writeManagedTextFile: (root: ManagedFileRoot, path: string, text: string, revision: string) => Promise<void>
+  replaceManagedFile: (root: ManagedFileRoot, path: string) => Promise<void>
+  listMailboxSessionFiles: (sessionId: string) => Promise<MailboxSessionFiles>
+  mutateManagedFiles: (root: ManagedFileRoot, action: ManagedFileMutation, path: string, target?: string) => Promise<void>
+  uploadManagedFile: (root: ManagedFileRoot, path?: string) => Promise<void>
+  managedFileAction: (root: ManagedFileRoot, action: 'open' | 'share', path: string | string[]) => Promise<void>
   /** 应用窗口方向，独立于目标应用副屏的方向与尺寸。 */
   getAppOrientation: () => Promise<AppOrientationMode>
   setAppOrientation: (mode: AppOrientationMode) => Promise<AppOrientationMode>
@@ -2201,6 +2231,7 @@ export interface RuntimeBridge {
     root?: MailboxRoot
     guestPath?: string
     sourceDirectory?: string
+    archiveName?: string
   }) => Promise<MailboxImportResult>
   /**
    * 一键导出：工作区（或 [subdirectory] 指定的子目录）→ 投递区或已授权共享目录（及可选子目录）的

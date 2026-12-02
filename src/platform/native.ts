@@ -55,6 +55,11 @@ import {
   assertRuntimeVersionSwitchTarget,
   assertRuntimeVersionPinTarget,
   assertSessionId,
+  assertManagedPath,
+  isCatalogSessionId,
+  validateManagedDirectory,
+  validateManagedTextFile,
+  validateMailboxSessionFiles,
   assertStorageDirPath,
   assertStorageGuestPath,
   assertTerminalKind,
@@ -266,6 +271,14 @@ interface NativeRuntimePlugin {
   setOverlayBallEnabled(options: { enabled: boolean }): Promise<unknown>
   openOverlaySettings(): Promise<void>
   mailboxState(): Promise<unknown>
+  listManagedFiles(options: object): Promise<unknown>
+  readManagedTextFile(options: object): Promise<unknown>
+  writeManagedTextFile(options: object): Promise<void>
+  replaceManagedFile(options: object): Promise<void>
+  listMailboxSessionFiles(options: { sessionId: string }): Promise<unknown>
+  mutateManagedFiles(options: object): Promise<void>
+  uploadManagedFile(options: object): Promise<void>
+  managedFileAction(options: object): Promise<void>
   mailboxDirectory(options: { root: MailboxRoot; subdirectory?: string }): Promise<unknown>
   createMailboxFolder(options: { root: MailboxRoot; subdirectory: string }): Promise<unknown>
   storageDirectory(options: { guestPath: string; subdirectory?: string }): Promise<unknown>
@@ -273,7 +286,7 @@ interface NativeRuntimePlugin {
   getStorageAccessState(): Promise<unknown>
   requestMediaPermission(): Promise<unknown>
   openAllFilesAccessSettings(): Promise<unknown>
-  importMailbox(options?: { root?: MailboxRoot; guestPath?: string; sourceDirectory?: string }): Promise<unknown>
+  importMailbox(options?: { root?: MailboxRoot; guestPath?: string; sourceDirectory?: string; archiveName?: string }): Promise<unknown>
   exportMailbox(options: {
     subdirectory?: string
     destinationDirectory?: string
@@ -637,9 +650,34 @@ function createNativeBridge(): RuntimeBridge {
     getStorageAccessState: () => NativeRuntime.getStorageAccessState().then(validateStorageAccessState),
     requestMediaPermission: () => NativeRuntime.requestMediaPermission().then(validateMediaPermissionResult),
     openAllFilesAccessSettings: () => NativeRuntime.openAllFilesAccessSettings().then(validateAllFilesAccessResult),
+    listManagedFiles: (root, path, cursor) => NativeRuntime.listManagedFiles({
+      ...root, path: path === undefined ? undefined : assertManagedPath(path), cursor,
+    }).then(validateManagedDirectory),
+    readManagedTextFile: (root, path) => NativeRuntime.readManagedTextFile({ ...root, path: assertManagedPath(path) }).then(validateManagedTextFile),
+    writeManagedTextFile: (root, path, text, revision) => NativeRuntime.writeManagedTextFile({
+      ...root, path: assertManagedPath(path), text, revision,
+    }),
+    replaceManagedFile: (root, path) => NativeRuntime.replaceManagedFile({ ...root, path: assertManagedPath(path) }),
+    listMailboxSessionFiles: sessionId => {
+      if (!isCatalogSessionId(sessionId)) throw new Error('会话标识无效')
+      return NativeRuntime.listMailboxSessionFiles({ sessionId }).then(validateMailboxSessionFiles)
+    },
+    mutateManagedFiles: (root, action, path, target) => NativeRuntime.mutateManagedFiles({
+      ...root, action, path: assertManagedPath(path), target: target === undefined ? undefined : assertManagedPath(target),
+    }),
+    uploadManagedFile: (root, path) => NativeRuntime.uploadManagedFile({
+      ...root, path: path === undefined ? undefined : assertManagedPath(path),
+    }),
+    managedFileAction: (root, action, path) => NativeRuntime.managedFileAction({
+      ...root, action, ...(Array.isArray(path)
+        ? { paths: path.map(assertManagedPath) }
+        : { path: assertManagedPath(path) }),
+    }),
     importMailbox: options => {
       const guestPath = assertStorageGuestPath(options?.guestPath)
       const sourceDirectory = assertMailboxSubdirectory(options?.sourceDirectory)
+      const archiveName = assertMailboxSubdirectory(options?.archiveName)
+      if (archiveName !== undefined && !/^[^/]+[.]tar$/iu.test(archiveName)) throw new Error('请选择当前目录中的 tar 文件')
       const root = options?.root
       if (root !== undefined && root !== 'inbox' && root !== 'outbox') {
         throw new Error('投递区根目录格式无效')
@@ -648,6 +686,7 @@ function createNativeBridge(): RuntimeBridge {
         ...(root === undefined ? {} : { root }),
         ...(guestPath === undefined ? {} : { guestPath }),
         ...(sourceDirectory === undefined ? {} : { sourceDirectory }),
+        ...(archiveName === undefined ? {} : { archiveName }),
       }
       return (Object.keys(payload).length > 0 ? NativeRuntime.importMailbox(payload) : NativeRuntime.importMailbox())
         .then(validateMailboxImportResult)

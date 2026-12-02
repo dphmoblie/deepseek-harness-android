@@ -154,3 +154,5 @@ Java_io_deepseekharness_mobile_runtime_RuntimeSharedFilePublisher_exchangeMailbo
     close(staging);
     return result;
 }
+
+#include "managed_files.inc"

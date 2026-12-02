@@ -9,7 +9,7 @@
  *
  * 安全边界（改动前先读 `docs/measurements/壳页会话列表接线调研.md`）：
  * - **只读**：不写盘、不改权限、不移动文件，也不解压到磁盘（全程内存流式处理）。
- * - **只回元数据**：输出对象里只有 `id`（会话目录名可逆解码）、`title`（日志里最后一条
+ * - **会话列表只回元数据**：输出对象里只有 `id`（会话目录名可逆解码）、`title`（日志里最后一条
  *   `session/title` 事件的标题，或按宿主同款规则从首条用户消息折叠出的回退标题）、
  *   `updatedAt`（会话日志的修改时间），以及分组用的 `depth` / `parentId` / `agentName`
  *   （来自日志第一行的 `delegationDepth` / `parentSession` / `agentPreset`）。
@@ -23,7 +23,9 @@
  * - 标题折叠规则与宿主 `@deepseek-ai/dsh-session-title` 对齐（`cleanTitleText` /
  *   `truncateTitleUtf8` / `fallbackSessionTitle`），配置取 `dsh-base` 的
  *   `fallbackMaxWords: 5`、`fallbackMaxBytes: 40`、`maxTitleBytes: 80`。
- * - **路径写死在访客内**（`/root/.dsh/sessions`）：宿主只传条数上限，不传任何路径。
+ * - **按会话筛选投递区**：独立模式只读取用户选定的会话，提取已登记产物的投递区相对路径。
+ *   会话正文、产物描述、其他路径与文件内容不进入结果。
+ * - **路径写死在访客内**（`/root/.dsh/sessions`）：宿主传条数上限或会话标识，无需传路径。
  *
  * 归档状态：会话是否归档由 dsh 自己的 workspace 注册表维护，落在
  * `$DSH_HOME/storages/workspace.json` 的 `global.archivedSessionIds`（纯 JSON，不压缩）。
@@ -31,7 +33,9 @@
  * 一律当作「没有任何会话归档」——归档状态读不到不该让整份会话列表失败，也不该
  * 把未知状态说成已归档（外壳据此分「未归档 / 已归档」两个分区）。
  *
- * 用法：`node session-catalog.cjs [limit] [rootDir] [workspaceStatePath]`
+ * 按会话筛选用法：node session-catalog.cjs --mailbox <会话标识>
+ *
+ * 会话列表用法：`node session-catalog.cjs [limit] [rootDir] [workspaceStatePath]`
  *   - `limit`   **未归档**会话的条数上限，默认 50，最大 50；归档会话另有 20 条名额
  *               （总上限 80），因此旧归档会话不会被在用的会话整批挤掉；
  *   - `rootDir` **仅供本机测试**（默认 `/root/.dsh/sessions`）；应用从不传它。
@@ -74,6 +78,10 @@ const TIME_BUDGET_MS = 3000
 const MAX_SCAN_BYTES = 1024 * 1024
 /** 压缩输入同样有界，给不可压缩 JSON 与帧头/校验和留出余量。 */
 const MAX_COMPRESSED_BYTES = MAX_SCAN_BYTES * 4 + 128 * 1024
+/** 一次只读一个会话，允许较大的窗口来覆盖长对话中的已登记产物。 */
+const MAILBOX_SCAN_BYTES = 4 * 1024 * 1024
+const MAILBOX_COMPRESSED_BYTES = MAILBOX_SCAN_BYTES + 128 * 1024
+const MAX_MAILBOX_REFERENCES = 64
 /** 输出上限（字节）：超过即失败——宁可报一次可重试的失败，也不回一份被截断的列表。 */
 const MAX_OUTPUT_BYTES = 64 * 1024
 /** 兜底退出：进程因未知原因卡住时也要给宿主一行 JSON，而不是让宿主等到超时。 */
@@ -284,7 +292,7 @@ function sessionLog(directory) {
     const full = path.join(directory, entry.name)
     let stats
     try {
-      stats = fs.statSync(full)
+      stats = fs.lstatSync(full)
     } catch {
       continue
     }
@@ -308,7 +316,7 @@ function sessionLog(directory) {
 }
 
 /** 收集候选会话（只列目录 + 取 mtime，不读日志内容）。 */
-function collectCandidates(root) {
+function collectCandidates(root, sessionId = undefined, deadline = Infinity) {
   let projectEntries
   try {
     projectEntries = fs.readdirSync(root, { withFileTypes: true })
@@ -322,6 +330,7 @@ function collectCandidates(root) {
   const candidates = []
   let unreadable = 0
   for (const projectEntry of projectEntries) {
+    if (Date.now() > deadline) throw controlledError('SESSION_CATALOG_TIMEOUT')
     if (!isPlainDirectory(projectEntry)) continue
     const projectPath = path.join(root, projectEntry.name)
     let sessionEntries
@@ -332,9 +341,10 @@ function collectCandidates(root) {
       continue
     }
     for (const sessionEntry of sessionEntries) {
+      if (Date.now() > deadline) throw controlledError('SESSION_CATALOG_TIMEOUT')
       if (!isPlainDirectory(sessionEntry)) continue
       const id = decodeSegment(sessionEntry.name)
-      if (id === null) continue
+      if (id === null || (sessionId !== undefined && id !== sessionId)) continue
       const session = sessionLog(path.join(projectPath, sessionEntry.name))
       if (session === null) continue
       candidates.push({ id, log: session.log, updatedAt: session.updatedAt })
@@ -425,19 +435,20 @@ async function* zstdFrames(input, deadline, scan) {
 }
 
 /** 安全校验点：压缩输入、解压输出和截止时间都在流边界收口，长单行也不能绕过预算。 */
-async function* boundedLog(log, deadline, scan, hooks) {
-  const limit = log.compressed ? MAX_COMPRESSED_BYTES : MAX_SCAN_BYTES
-  const input = fs.createReadStream(log.full, { highWaterMark: 128 * 1024, end: limit - 1 })
+async function* boundedLog(log, deadline, scan, hooks, maxScanBytes = MAX_SCAN_BYTES, maxCompressedBytes = MAX_COMPRESSED_BYTES) {
+  const limit = log.compressed ? maxCompressedBytes : maxScanBytes
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0)
+  const input = fs.createReadStream(log.full, { flags, highWaterMark: 128 * 1024, end: limit - 1 })
   let produced = 0
   try {
     const decoded = log.compressed ? zstdFrames(input, deadline, scan) : input
     for await (const chunk of decoded) {
       if (Date.now() > deadline) { scan.exhausted = true; return }
-      const remaining = MAX_SCAN_BYTES - produced
+      const remaining = maxScanBytes - produced
       const plain = chunk.subarray(0, remaining)
       produced += plain.length
       yield plain
-      if (produced >= MAX_SCAN_BYTES) { scan.exhausted = true; return }
+      if (produced >= maxScanBytes) { scan.exhausted = true; return }
     }
     if (input.bytesRead >= limit) scan.exhausted = true
   } finally {
@@ -593,6 +604,104 @@ async function buildCatalog(limit, root, hooks = null, workspaceStatePath = defa
   }
 }
 
+/**
+ * 只接受已登记产物提供的两个固定挂载点及其规范相对路径。
+ * 不解析提示词、工具指令或内容片段，避免同名文件和任意字符串被误认为投递。
+ */
+function mailboxReference(rawPath) {
+  if (typeof rawPath !== 'string' || /[\\\u0000\r\n]/u.test(rawPath)) return null
+  const match = /^\/mnt\/(inbox|outbox)\//u.exec(rawPath)
+  if (match === null) return null
+  const [, root] = match
+  const relative = rawPath.slice(match[0].length)
+  // 与宿主 RuntimeMailboxPolicy 保持相同的路径长度、层数和分段规则。
+  if (relative.length > 240) return null
+  const segments = relative.split('/')
+  if (segments.length > 32 || segments.some(segment => segment === '' || segment === '.' || segment === '..')) return null
+  return { root, path: relative }
+}
+
+/** JSONL 以 LF 分行，保留 JSON 字符串内合法的 Unicode 分隔字符。 */
+async function* mailboxLogLines(input, scan) {
+  const source = Readable.from(input, { objectMode: false }).setEncoding('utf8')
+  let pending = ''
+  try {
+    for await (const chunk of source) {
+      const text = pending + chunk
+      let start = 0
+      let end = text.indexOf('\n', pending.length)
+      while (end !== -1) {
+        yield text.slice(start, end)
+        start = end + 1
+        end = text.indexOf('\n', start)
+      }
+      pending = text.slice(start)
+    }
+    if (pending !== '' && !scan.exhausted) yield pending
+  } finally {
+    source.destroy()
+  }
+}
+
+/** 读取一个已选会话的结构化产物位置，实际存在性由宿主投递目录判定。 */
+async function buildMailboxReferences(sessionId, root = DEFAULT_ROOT) {
+  if (!isSessionIdentifier(sessionId)) throw controlledError('SESSION_CATALOG_MAILBOX_ID_INVALID')
+  const deadline = Date.now() + TIME_BUDGET_MS
+  const { candidates, unreadable } = collectCandidates(root, sessionId, deadline)
+  if (candidates.length === 0) {
+    throw controlledError(unreadable > 0 ? 'SESSION_CATALOG_UNREADABLE' : 'SESSION_CATALOG_MAILBOX_SESSION_NOT_FOUND')
+  }
+  if (candidates.length > 1 || unreadable > 0) throw controlledError('SESSION_CATALOG_UNREADABLE')
+
+  const log = candidates[0].log
+  if (log.compressed && typeof zlib.createZstdDecompress !== 'function') {
+    throw controlledError('SESSION_CATALOG_ZSTD_UNSUPPORTED')
+  }
+  const scan = { exhausted: false }
+  const input = boundedLog(log, deadline, scan, null, MAILBOX_SCAN_BYTES, MAILBOX_COMPRESSED_BYTES)
+  const references = new Map()
+  let foundHeader = false
+  let damagedLine = false
+  try {
+    for await (const line of mailboxLogLines(input, scan)) {
+      if (Date.now() > deadline) { scan.exhausted = true; break }
+      if (!foundHeader) {
+        const header = parseEvent(line)
+        if (header?.type !== 'session' || header.id !== sessionId) {
+          throw controlledError('SESSION_CATALOG_UNREADABLE')
+        }
+        foundHeader = true
+        continue
+      }
+      if (!line.includes('deliverables/presented')) continue
+      const event = parseEvent(line)
+      if (event === null) {
+        damagedLine = true
+        continue
+      }
+      if (event.type !== 'deliverables/presented' || !Array.isArray(event.data?.files)) continue
+      for (const file of event.data.files) {
+        const reference = mailboxReference(file?.path)
+        if (reference === null) continue
+        const key = reference.root + '/' + reference.path
+        if (references.has(key)) continue
+        if (references.size === MAX_MAILBOX_REFERENCES) {
+          return { references: Array.from(references.values()), truncated: true }
+        }
+        references.set(key, reference)
+      }
+    }
+  } catch (error) {
+    // 正被追加的最后一帧可能不完整，保留已读取的有效记录并标记截断。
+    if (error?.code !== 'SESSION_CATALOG_ZSTD_INVALID' || !foundHeader) throw error
+    scan.exhausted = true
+  }
+  if (!foundHeader) {
+    throw controlledError(scan.exhausted ? 'SESSION_CATALOG_TIMEOUT' : 'SESSION_CATALOG_UNREADABLE')
+  }
+  return { references: Array.from(references.values()), truncated: scan.exhausted || damagedLine }
+}
+
 /** 参数解析：条数上限夹到 `[1, MAX_LIMIT]`，根目录必须是绝对路径（应用从不传它）。 */
 function parseArguments(argv) {
   const rawLimit = Number.parseInt(argv[2] ?? '', 10)
@@ -634,6 +743,10 @@ function output(payload, code) {
 }
 
 async function main(argv) {
+  if (argv[2] === '--mailbox') {
+    output(await buildMailboxReferences(argv[3]), 0)
+    return
+  }
   const { limit, root, workspaceStatePath } = parseArguments(argv)
   const catalog = await buildCatalog(limit, root, null, workspaceStatePath)
   output(catalog, 0)
@@ -648,4 +761,4 @@ if (require.main === module) {
   })
 }
 
-module.exports = { MAX_SCAN_BYTES, MAX_COMPRESSED_BYTES, MAX_ARCHIVED, MAX_SESSIONS_TOTAL, buildCatalog, cleanTitleText, decodeSegment, fallbackSessionTitle, normalizeSessionTitle, parseArguments, readArchivedSessionIds, truncateTitleUtf8 }
+module.exports = { MAX_SCAN_BYTES, MAX_COMPRESSED_BYTES, MAX_ARCHIVED, MAX_SESSIONS_TOTAL, buildCatalog, buildMailboxReferences, cleanTitleText, decodeSegment, fallbackSessionTitle, normalizeSessionTitle, parseArguments, readArchivedSessionIds, truncateTitleUtf8 }

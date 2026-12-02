@@ -59,6 +59,9 @@ def legalAssetSources = [
     'legal/licenses/xterm-LICENSE.txt'           : new File(appSourceRoot, 'node_modules/@xterm/xterm/LICENSE'),
     'legal/licenses/xterm-addon-fit-LICENSE.txt' : new File(appSourceRoot, 'node_modules/@xterm/addon-fit/LICENSE'),
     'legal/licenses/lucide-react-LICENSE.txt'    : new File(appSourceRoot, 'node_modules/lucide-react/LICENSE'),
+    'legal/licenses/core-js-LICENSE.txt'         : new File(appSourceRoot, 'node_modules/core-js/LICENSE'),
+    'legal/licenses/abortcontroller-polyfill-LICENSE.txt': new File(appSourceRoot, 'node_modules/abortcontroller-polyfill/LICENSE'),
+    'legal/licenses/resize-observer-polyfill-LICENSE.txt': new File(appSourceRoot, 'node_modules/resize-observer-polyfill/LICENSE'),
     'legal/licenses/proot-GPL-2.0.txt'            : new File(appSourceRoot, 'legal/licenses/proot-GPL-2.0.txt'),
     'legal/licenses/operit2-AGPL-3.0.txt'         : new File(appSourceRoot, 'legal/licenses/operit2-AGPL-3.0.txt'),
     'legal/licenses/operit-terminal-core-LGPL-3.0.txt': new File(appSourceRoot, 'legal/licenses/operit-terminal-core-LGPL-3.0.txt'),
@@ -179,8 +182,8 @@ android {
         applicationId 'io.deepseekharness.mobile'
         minSdk 26
         targetSdk 35
-        versionCode 54
-        versionName '0.4.6'
+        versionCode 55
+        versionName '0.4.7'
         def appVersionSuffix = (System.getenv('DSH_APP_VERSION_SUFFIX') ?: '').trim()
         if (!appVersionSuffix.isEmpty()) {
             if (!(appVersionSuffix ==~ /^-mobile-[0-9]+$/)) {
@@ -236,7 +239,7 @@ android {
             if (teamSigning != null) {
                 signingConfig signingConfigs.team
             }
-            // API 29 WebView 冒烟在 x86_64 模拟器安装 debug APK。
+            // 旧 WebView 测试在 x86_64 模拟器安装 debug APK。
             if (project.findProperty('dshWebViewSmoke') == 'true') {
                 ndk.abiFilters.add('x86_64')
             }

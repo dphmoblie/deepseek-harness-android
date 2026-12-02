@@ -11,20 +11,22 @@ vi.mock('./components/TerminalPanel', () => ({
 import { App } from './App'
 
 /**
- * 共享目录（「运行与后台」页里的 ≤8 条目录白名单，登记册 §5.1）。
+ * 文件管理中的共享目录，最多添加 8 个挂载目录。
  *
  * 与投递区分开一个文件（`App.mailbox.test.tsx`）的理由与当初拆分的理由一样：这一组的
  * 共同前提是**「什么叫失败」**——用户取消不是失败、条目不可用不是失败、读取失败也不是
  * 「没有目录」。混在投递区用例里改一处档位很容易漏测另一处。
  *
- * 所有断言都限定在区块内（`getByRole('region', { name: '目录' })`）：这一页上
+ * 所有断言都限定在共享目录清单内：这一页上
  * 「可用」「不可用」「需要授权」这些词在设备 Shell、投递区各有一份，全局查询会指错元素。
  */
 
 /** 区块容器：`<section aria-labelledby>` 有可访问名，因此按 region 查是稳定的。 */
 async function openStorageSection(): Promise<HTMLElement> {
   await openFilesPage()
-  return screen.findByRole('region', { name: '挂载目录' })
+  fireEvent.click(screen.getByRole('button', { name: '共享目录' }))
+  fireEvent.click(await screen.findByRole('button', { name: /^(目录列表|目录 \d+)$/u }))
+  return screen.findByRole('region', { name: '共享目录' })
 }
 
 /**
@@ -83,12 +85,11 @@ describe('共享目录（目录白名单）', () => {
 
     // 数量与上限照实显示：上限来自平台层常量（与原生侧同一个数）。
     expect(within(section).getByText('0/8')).toBeVisible()
-    expect(within(section).getByText('T0 · 未授予「所有文件访问」')).toBeVisible()
     expect(screen.getByText('需要授予「所有文件访问」')).toBeVisible()
 
     // 没有权限时不能选目录；全页统一的授权入口必须可点，否则用户被锁死在原地。
     expect(within(section).getByRole('button', { name: /添加目录/ })).toBeDisabled()
-    const permissionEntry = screen.getByRole('button', { name: /去开启「所有文件访问」/ })
+    const permissionEntry = screen.getByRole('button', { name: '去系统设置授权' })
     expect(permissionEntry).toBeEnabled()
 
     fireEvent.click(permissionEntry)
@@ -121,12 +122,11 @@ describe('共享目录（目录白名单）', () => {
     await waitFor(() => expect(bridge.getStorageDirs).toHaveBeenCalledTimes(1))
     const section = await openStorageSection()
 
-    expect(within(section).getByText('T0 · 本机没有这一档')).toBeVisible()
     // 如实说明这是能力回退（不是故障），并且不承诺授权后可用。
     expect(screen.getByText(/Android 11 以下不支持共享存储/)).toBeVisible()
     expect(within(section).getByRole('button', { name: /添加目录/ })).toBeDisabled()
     // 系统根本没有这一档：不提供会跳到空页面的入口。
-    expect(screen.queryByRole('button', { name: /去开启「所有文件访问」/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: '去系统设置授权' })).toBeNull()
   })
 
   it('已授权且为空时显示 0/8，添加按钮可用', async () => {
@@ -137,8 +137,6 @@ describe('共享目录（目录白名单）', () => {
     const section = await openStorageSection()
 
     expect(within(section).getByText('0/8')).toBeVisible()
-    expect(within(section).getByText('T2 · 所有文件访问（可读可写）')).toBeVisible()
-    expect(within(section).getByText('内置 2 个 · 共享 0/8 个')).toBeVisible()
     expect(within(section).getByRole('button', { name: /添加目录/ })).toBeEnabled()
   })
 
@@ -153,11 +151,10 @@ describe('共享目录（目录白名单）', () => {
     fireEvent.click(within(section).getByRole('button', { name: /添加目录/ }))
     await waitFor(() => expect(bridge.addStorageDirectory).toHaveBeenCalledTimes(1))
 
-    // 界面以桥返回的最新状态为准：数量、显示名、访客内挂载点、宿主路径都来自它。
+    // 界面以桥返回的最新状态为准：数量、显示名和访客内挂载点都来自它。
     expect(await within(section).findByText('1/8')).toBeVisible()
     expect(within(section).getByText('DSH-1')).toBeVisible()
     expect(within(section).getByText('/mnt/user/1')).toBeVisible()
-    expect(within(section).getByText('/storage/emulated/0/Documents/DSH-1')).toBeVisible()
   })
 
   it('移除目录：按宿主路径调用桥，并用返回值刷新界面（失效条目留下的空号不重排）', async () => {
@@ -172,9 +169,7 @@ describe('共享目录（目录白名单）', () => {
     const section = await openStorageSection()
 
     expect(within(section).getByText('2/8')).toBeVisible()
-    const firstRow = within(section).getByText('/mnt/user/1').closest('.storage-dir-row')
-    expect(firstRow).not.toBeNull()
-    fireEvent.click(within(firstRow as HTMLElement).getByRole('button', { name: /移除/ }))
+    fireEvent.click(within(section).getByRole('button', { name: '移除共享目录 DSH-1' }))
 
     // 定位用**宿主路径**而不是序号：序号会随增删变化，用序号可能删掉另一条。
     await waitFor(() => expect(bridge.removeStorageDirectory).toHaveBeenCalledWith(first.path))
@@ -284,15 +279,14 @@ describe('共享目录（目录白名单）', () => {
     await waitFor(() => expect(bridge.getStorageDirs).toHaveBeenCalledTimes(1))
     const section = await openStorageSection()
 
-    expect(within(section).getAllByText('不可用')).toHaveLength(2)
+    expect(within(section).getAllByText(/^不可用 · /)).toHaveLength(2)
     expect(within(section).getByText(/目录名里有运行时不支持的字符/)).toBeVisible()
     expect(within(section).getByText(/原生侧没有返回原因码/)).toBeVisible()
     // 不可用条目仍然占序号：挂载点会跳号（1、2 都在，但都不可用）。
     expect(within(section).getByText('/mnt/user/1')).toBeVisible()
     expect(within(section).getByText('/mnt/user/2')).toBeVisible()
 
-    const firstRow = within(section).getByText('/mnt/user/1').closest('.storage-dir-row') as HTMLElement
-    const removeButton = within(firstRow).getByRole('button', { name: /移除/ })
+    const removeButton = within(section).getByRole('button', { name: '移除共享目录 DSH-1' })
     expect(removeButton).toBeEnabled()
     fireEvent.click(removeButton)
     await waitFor(() => expect(bridge.removeStorageDirectory).toHaveBeenCalledWith(unbindable.path))
@@ -339,10 +333,10 @@ describe('共享目录（目录白名单）', () => {
     })
     bridge.getStorageDirs.mockResolvedValue(dirsState([]))
 
-    fireEvent.click(screen.getByRole('button', { name: /重新检查/ }))
+    fireEvent.click(screen.getByRole('button', { name: '重新读取' }))
     await waitFor(() => expect(bridge.getStorageDirs).toHaveBeenCalledTimes(2))
-    const section = await screen.findByRole('region', { name: '挂载目录' })
-    expect(within(section).getByText('0/8')).toBeVisible()
-    expect(within(section).getByText('T2 · 所有文件访问（可读可写）')).toBeVisible()
+    const section = await screen.findByRole('region', { name: '共享目录' })
+    expect(await within(section).findByText('0/8')).toBeVisible()
+    expect(within(section).getByRole('button', { name: '添加目录' })).toBeEnabled()
   })
 })

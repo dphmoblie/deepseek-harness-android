@@ -293,6 +293,22 @@ class RuntimeMailboxArchiveTest {
         assertTrue(isEmptyDirectory(destination))
     }
 
+    /**
+     * 2026-11-25 的产品口径：**用户导入多大都行**。
+     *
+     * 这条用例钉住「默认限额不限制大小」——把 `MailboxLimits` 的三个 size 字段改回有限值
+     * （原来的 512 MiB / 512 MiB / 256 MiB）会在这里失败。上面那条注入小限额的用例仍然成立：
+     * 那些分支只是测试探针，不是产品闸门。
+     */
+    @Test
+    fun `default limits do not cap archive size`() {
+        val limits = MailboxLimits()
+        assertEquals(Long.MAX_VALUE, limits.maxTarBytes)
+        assertEquals(Long.MAX_VALUE, limits.maxTotalBytes)
+        assertEquals(Long.MAX_VALUE, limits.maxFileBytes)
+        assertEquals(RuntimeMailboxLimits.MAX_ENTRIES, limits.maxEntries)
+    }
+
     @Test
     fun `rejects loose files and non tar content with an explicit code`() {
         val destination = temporaryFolder.newFolder("notatar").toPath()
@@ -591,6 +607,13 @@ class RuntimeMailboxArchiveTest {
         )
 
         writeText(inbox.resolve(RuntimeMailboxLayout.EXPORT_TAR_NAME), "export")
+        val explicitAlternative = MailboxInputSelection.select(
+            inbox.toFile(),
+            inbox.toFile().listFiles()!!.first {
+                it.name.endsWith(".tar") && it.name != RuntimeMailboxLayout.EXPORT_TAR_NAME
+            }.name,
+        )
+        assertTrue(explicitAlternative.tar.name != RuntimeMailboxLayout.EXPORT_TAR_NAME)
         val selected = MailboxInputSelection.select(inbox.toFile())
         assertEquals(RuntimeMailboxLayout.EXPORT_TAR_NAME, selected.tar.name)
         // 散文件与另外两个 tar 都不参与导入，只计入被忽略的数量。

@@ -1,11 +1,25 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ComponentProps } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import { useHarnessVersionActivity, type HarnessVersionActivity } from '../harnessVersionActivity'
 import type { HarnessProgress, HarnessVersionsState } from '../platform/harnessVersions'
 import type { RuntimeBridge, RuntimeState } from '../platform/types'
-import { HarnessVersionsSection } from './HarnessVersionsSection'
+import { HarnessVersionsSection as HarnessVersionsView } from './HarnessVersionsSection'
 
 const runtime: RuntimeState = { phase: 'error', installedVersion: '0.2.0-rc.2', architecture: 'arm64-v8a', updateAvailable: false, downloadedBytes: 0, totalBytes: 0, runnerAvailable: true }
 const local: HarnessVersionsState = { active: 'bundled', bundledVersion: '0.2.0-rc.2', installed: [] }
+const externalActivity: HarnessVersionActivity = { operation: 'select', startedAt: Date.now(), progress: null }
+
+function HarnessVersionsSection({ externalBusy, onBusyChange, ...props }: Omit<ComponentProps<typeof HarnessVersionsView>, 'activity' | 'onActivityChange'> & {
+  externalBusy?: boolean
+  onBusyChange?: (busy: boolean) => void
+}) {
+  const { activity, onActivityChange } = useHarnessVersionActivity(props.bridge)
+  return <HarnessVersionsView {...props} activity={externalBusy ? externalActivity : activity} onActivityChange={operation => {
+    onActivityChange(operation)
+    onBusyChange?.(operation !== null)
+  }} />
+}
 
 /**
  * 安装是原生侧的一次阻塞调用，界面只能靠 `harnessProgress` 事件知道走到哪一步。
@@ -117,17 +131,17 @@ describe('Harness 版本安装进度', () => {
     setup(() => Promise.resolve(local), { externalBusy: true })
 
     expect(await screen.findByRole('button', { name: /安装 Harness/u })).toBeDisabled()
-    expect(screen.getByText(/Harness 版本操作仍在进行/u)).toBeTruthy()
+    expect(screen.getByText(/正在切换 Harness/u)).toBeTruthy()
   })
 
   it('从其它页面返回后会在外层操作结束时自动重读本地版本', async () => {
-    const bridge = setupBridge({ list: () => Promise.reject(new Error('busy')) })
+    const bridge = setupBridge({ list: () => Promise.resolve(local) })
     const view = render(<HarnessVersionsSection bridge={bridge} runtime={runtime} refreshRuntime={() => Promise.resolve()} externalBusy />)
-    await screen.findByText('无法读取本地 Harness 版本。')
-    vi.mocked(bridge.manageHarnessVersions).mockResolvedValue(local)
+    expect(screen.getByText(/正在切换 Harness/u)).toBeVisible()
+    expect(bridge.manageHarnessVersions).not.toHaveBeenCalled()
     view.rerender(<HarnessVersionsSection bridge={bridge} runtime={runtime} refreshRuntime={() => Promise.resolve()} externalBusy={false} />)
-    await waitFor(() => expect(bridge.manageHarnessVersions).toHaveBeenCalledTimes(2))
     expect(await screen.findByText('本地 Harness 版本')).toBeVisible()
+    expect(vi.mocked(bridge.manageHarnessVersions).mock.calls).toEqual([['list']])
   })
 
   it('运行中提供就地停止入口，停止不受版本列表刷新失败影响', async () => {

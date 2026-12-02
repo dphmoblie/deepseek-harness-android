@@ -18,6 +18,8 @@ import android.view.Display
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import androidx.activity.result.ActivityResult
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -88,6 +90,8 @@ import io.deepseekharness.mobile.runtime.RuntimeHttp
 import io.deepseekharness.mobile.runtime.RuntimeIntent
 import io.deepseekharness.mobile.runtime.RuntimeKeepAliveSnapshot
 import io.deepseekharness.mobile.runtime.RuntimeMailbox
+import io.deepseekharness.mobile.runtime.ManagedFiles
+import io.deepseekharness.mobile.runtime.RuntimeDirectoryBrowser
 import io.deepseekharness.mobile.runtime.RuntimeMailboxLayout
 import io.deepseekharness.mobile.runtime.RuntimeMailboxPolicy
 import io.deepseekharness.mobile.runtime.RuntimePhase
@@ -140,6 +144,7 @@ import io.deepseekharness.mobile.virtualscreen.putVirtualScreenStart
 import org.json.JSONArray
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -370,6 +375,13 @@ class MobileRuntimePlugin : Plugin() {
     private val harnessStartGeneration = AtomicLong(0)
     private val harnessOpenRequests = HarnessOpenRequests(SystemClock::elapsedRealtime)
     private val auditedOperationLock = ReentrantLock()
+
+    private data class ManagedFileReplacement(val path: String, val identity: LongArray)
+    private data class ManagedFilePick(val call: PluginCall, val replacement: ManagedFileReplacement?)
+    // 单独登记系统回调。插件重建后使用新键，旧界面发起的选择结果不能交给新的请求。
+    private val managedFilePickerKey = "dsh-managed-file-${UUID.randomUUID()}"
+    private val managedFilePick = HarnessFileChooserRequest<ManagedFilePick>()
+    private var managedFilePicker: ActivityResultLauncher<Array<String>>? = null
 
     private val shizukuAutoConnect = ShizukuAutoConnect(
         executor = executor,
@@ -850,6 +862,9 @@ class MobileRuntimePlugin : Plugin() {
      */
     override fun handleOnDestroy() {
         if (!destroying.compareAndSet(false, true)) return
+        managedFilePicker?.unregister()
+        managedFilePicker = null
+        managedFilePick.finish()?.let { rejectRuntimeClosed(it.call) }
         runtimeLoaded.countDown()
         harnessOpenRequests.invalidate()
         harnessStartGeneration.incrementAndGet()
@@ -1923,6 +1938,15 @@ class MobileRuntimePlugin : Plugin() {
         // SessionCatalog 会准备访客脚本并启动 PRoot 探测；必须与运行时启停/重置共用同一把锁，
         // 否则启动同时读列表会读到正在替换的 currentRoot 配置。
         execute(call) { controller.withLifecycleLock { sessionCatalog.list() } }
+    }
+
+    /** 仅查询用户选定的会话，回传投递目录内相对路径。访客探测与运行时安装、切换互斥。 */
+    @PluginMethod
+    fun listMailboxSessionFiles(call: PluginCall) {
+        execute(call) {
+            val sessionId = call.data.opt("sessionId") as? String
+            controller.withFilesOperation { sessionCatalog.listMailboxFiles(sessionId) }
+        }
     }
 
     /**
@@ -4188,6 +4212,10 @@ class MobileRuntimePlugin : Plugin() {
             val guestPath = optionalStorageGuestPath(call.data)
             val root = optionalMailboxRoot(call.data)
             val sourceDirectory = optionalMailboxDirectory(call.data, "sourceDirectory")
+            val archiveName = optionalMailboxDirectory(call.data, "archiveName")
+            if (archiveName != null && ('/' in archiveName || !archiveName.endsWith(".tar", ignoreCase = true))) {
+                throw RuntimeFailure("MAILBOX_INPUT_INVALID", "请选择当前目录中的 tar 文件")
+            }
             // 先拿到结果对象再转成 JS 载荷：搬运工作区（大工作区要几十秒）属于用户主动发起、
             // 且很可能在他切走之后才完成的操作，因此要发一条完成通知（登记册 §5.5 第二类）。
             val outcome = audited(AuditEvent.MAILBOX_IMPORT) {
@@ -4195,11 +4223,12 @@ class MobileRuntimePlugin : Plugin() {
                     val mailbox = RuntimeMailbox(controller.store)
                     if (guestPath != null) {
                         val resolved = storageDirs().resolveDirectory(guestPath, sourceDirectory)
-                        mailbox.importFromDirectory(resolved)
+                        mailbox.importFromDirectory(resolved, archiveName)
                     } else {
                         mailbox.importInbox(
                             sourceDirectory = sourceDirectory,
                             rootName = root ?: RuntimeMailboxLayout.INBOX_DIRECTORY,
+                            archiveName = archiveName,
                         )
                     }
                 }
@@ -4401,41 +4430,267 @@ class MobileRuntimePlugin : Plugin() {
      * 宿主路径永远不从 JS 传入：mailbox 只接受固定 root，storage 只接受白名单 guestPath；
      * 相对文件路径由同一套 NoFollow 目录浏览策略解析后复制到 cache，再通过 FileProvider 暴露。
      */
+    private fun managedFiles(data: JSONObject): ManagedFiles {
+        val place = data.opt("place") as? String
+        if (place == "inbox" || place == "outbox") {
+            val root = RuntimeMailbox(controller.store).managedRoot(place)
+            return ManagedFiles(root, "", RuntimeDirectoryBrowser.MAILBOX)
+        }
+        if (place == "shared") {
+            val root = storageDirs().resolveDirectory(requiredStorageGuestPath(data), null)
+            return ManagedFiles(root, "", RuntimeDirectoryBrowser.SHARED_STORAGE)
+        }
+        if (place == "sdcard") {
+            storageDirs().requireReady()
+            @Suppress("DEPRECATION")
+            val root = android.os.Environment.getExternalStorageDirectory().canonicalFile
+            return ManagedFiles(root, "", RuntimeDirectoryBrowser.SHARED_STORAGE)
+        }
+        val location = when (place) {
+            "workspace" -> "root"
+            "dsh" -> "opt/dsh"
+            "usr" -> "usr"
+            "etc" -> "etc"
+            else -> throw RuntimeFailure("FILES_TARGET_INVALID", "未知文件位置")
+        }
+        val store = controller.store
+        return ManagedFiles(
+            store.runtimeParent, "${store.currentRoot.name}/$location", RuntimeDirectoryBrowser.SHARED_STORAGE,
+            includeLinks = place == "workspace",
+        )
+    }
+
+    private fun managedRuntimeLocation(data: JSONObject): Boolean =
+        data.opt("place") in setOf("workspace", "dsh", "usr", "etc")
+
+    private fun <T> withManagedFiles(data: JSONObject, action: (ManagedFiles) -> T): T {
+        return if (managedRuntimeLocation(data)) controller.withFilesOperation { action(managedFiles(data)) }
+        else action(managedFiles(data))
+    }
+
+    /** 权限：应用内桥接。只接受逻辑位置和经过原生校验的相对目录。 */
     @PluginMethod
-    fun externalFileAction(call: PluginCall) {
+    fun listManagedFiles(call: PluginCall) {
         execute(call) {
-            val source = call.data.opt("source") as? String
+            val path = optionalManagedString(call.data, "path")
+            val cursor = optionalManagedString(call.data, "cursor")
+            val result = withManagedFiles(call.data) { it.list(path, cursor) }
+            val entries = org.json.JSONArray()
+            result.entries.forEach { entry ->
+                entries.put(JSObject().put("name", entry.name).put("kind", entry.kind).put("bytes", entry.bytes))
+            }
+            JSObject().put("path", result.path).put("entries", entries).put("truncated", result.truncated)
+                .put("nextCursor", result.nextCursor)
+        }
+    }
+
+    private fun optionalManagedString(data: JSONObject, key: String): String? {
+        val value = data.opt(key)
+        if (value == null || value == JSONObject.NULL) return null
+        return value as? String ?: throw RuntimeFailure("FILES_TARGET_INVALID", "文件操作参数无效")
+    }
+
+    private fun requireManagedPath(data: JSONObject): String = ManagedFiles.requirePath(
+        optionalManagedString(data, "path") ?: throw RuntimeFailure("FILES_TARGET_INVALID", "文件路径缺失"),
+    )
+
+    /** 供应用内编辑器读取普通 UTF-8 文件，同时取得保存时使用的版本。 */
+    @PluginMethod
+    fun readManagedTextFile(call: PluginCall) {
+        execute(call) {
+            val path = requireManagedPath(call.data)
+            val snapshot = withManagedFiles(call.data) { it.readText(path) }
+            JSObject().put("text", snapshot.text).put("revision", snapshot.revision)
+        }
+    }
+
+    /** 保存前比对文件版本。成功后发布完整内容，失败时保留原文件。 */
+    @PluginMethod
+    fun writeManagedTextFile(call: PluginCall) {
+        execute(call) {
+            val path = requireManagedPath(call.data)
+            val text = optionalManagedString(call.data, "text")
+                ?: throw RuntimeFailure("FILES_TARGET_INVALID", "文件内容缺失")
+            val revision = optionalManagedString(call.data, "revision")
+                ?: throw RuntimeFailure("FILES_TARGET_INVALID", "文件版本无效")
+            withManagedFiles(call.data) { it.writeText(path, text, revision, context.cacheDir) }
+            null
+        }
+    }
+
+    /** 权限：应用内桥接。共享存储仍由系统授权，运行时写入和安装互斥。 */
+    @PluginMethod
+    fun mutateManagedFiles(call: PluginCall) {
+        execute(call) {
+            val action = call.data.opt("action") as? String
+            val path = call.data.opt("path") as? String
+                ?: throw RuntimeFailure("FILES_TARGET_INVALID", "文件路径缺失")
+            val target = call.data.opt("target") as? String
+            val allowed = when (action) {
+                "move", "copy" -> target != null
+                "file", "folder", "delete" -> target == null
+                else -> false
+            }
+            if (!allowed || action == null) throw RuntimeFailure("FILES_TARGET_INVALID", "文件操作参数无效")
+            withManagedFiles(call.data) { it.write(action, path, target) }
+            null
+        }
+    }
+
+    /** 权限：应用内桥接。系统选择器只为用户所选文档授予读取能力。 */
+    @PluginMethod
+    fun uploadManagedFile(call: PluginCall) = pickManagedFile(call)
+
+    @PluginMethod
+    fun replaceManagedFile(call: PluginCall) {
+        // 选择文件前先记录目标身份，用户选完之后再核对。选择期间不持有运行时锁。
+        execute(call, resolveOnReturn = false) {
+            val path = requireManagedPath(call.data)
+            val identity = withManagedFiles(call.data) { it.identity(path) }
+            pickManagedFile(call, ManagedFileReplacement(path, identity))
+            null
+        }
+    }
+
+    private fun pickManagedFile(call: PluginCall, replacement: ManagedFileReplacement? = null) {
+        val currentActivity = activity
+        if (currentActivity == null) {
+            call.reject("无法打开系统文件选择器", "FILES_UPLOAD_FAILED")
+            return
+        }
+        currentActivity.runOnUiThread {
+            if (destroying.get() || currentActivity.isFinishing || currentActivity.isDestroyed) {
+                rejectRuntimeClosed(call)
+                return@runOnUiThread
+            }
+            // 选择器只有一个待返回结果。原调用和替换前读取的身份保存在同一个原生对象。
+            if (!managedFilePick.start(ManagedFilePick(call, replacement))) {
+                call.reject("已有文件选择正在进行，请先完成或取消", "FILES_UPLOAD_FAILED")
+                return@runOnUiThread
+            }
+            try {
+                val launcher = managedFilePicker ?: currentActivity.activityResultRegistry.register(
+                    managedFilePickerKey,
+                    ActivityResultContracts.OpenDocument(),
+                ) { uri ->
+                    managedFilePick.finish()?.let { request -> finishManagedFilePick(request, uri) }
+                }.also { managedFilePicker = it }
+                launcher.launch(arrayOf("*/*"))
+            } catch (_: Exception) {
+                managedFilePick.finish()?.let { request ->
+                    request.call.reject("无法打开系统文件选择器", "FILES_UPLOAD_FAILED")
+                }
+            }
+        }
+    }
+
+    private fun finishManagedFilePick(request: ManagedFilePick, uri: Uri?) {
+        val call = request.call
+        if (uri == null) {
+            call.reject("已取消选择", "FILES_CANCELLED")
+            return
+        }
+        execute(call) {
+            if (uri.scheme != "content") throw RuntimeFailure("FILES_UPLOAD_FAILED", "文件选择结果无效")
+            val resolver = context.contentResolver
+            val replacement = request.replacement
+            val path = replacement?.path ?: run {
+                val subdirectory = optionalManagedString(call.data, "path")?.takeIf(String::isNotEmpty)
+                val name = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { rows -> if (rows.moveToFirst()) rows.getString(0) else null }
+                    ?: throw RuntimeFailure("FILES_UPLOAD_FAILED", "无法读取所选文件名")
+                if (!ManagedFiles.isName(name)) throw RuntimeFailure("FILES_TARGET_INVALID", "所选文件名无效")
+                ManagedFiles.requirePath(listOfNotNull(subdirectory, name).joinToString("/"))
+            }
+            // 暂存发生在事务外。运行时只在发布文件时拿短操作锁。
+            val stagingParent = if (managedRuntimeLocation(call.data)) {
+                controller.withFilesOperation { controller.store.runtimeParent.also { it.mkdirs() } }
+            } else context.cacheDir
+            val staged = ManagedFiles.stage(stagingParent) { resolver.openInputStream(uri) }
+            try {
+                withManagedFiles(call.data) { files ->
+                    if (replacement != null) files.replace(path, staged, replacement.identity)
+                    else files.write("upload", path, upload = staged)
+                }
+            } finally {
+                staged.delete()
+            }
+            null
+        }
+    }
+
+    @PluginMethod
+    fun managedFileAction(call: PluginCall) = performFileAction(call, "managed")
+
+    @PluginMethod
+    fun externalFileAction(call: PluginCall) = performFileAction(call, null)
+
+    private fun performFileAction(call: PluginCall, managedSource: String?) {
+        execute(call) {
+            val source = managedSource ?: call.data.opt("source") as? String
                 ?: throw RuntimeFailure("EXTERNAL_FILE_INVALID", "外部文件来源缺失")
             val action = call.data.opt("action") as? String
                 ?: throw RuntimeFailure("EXTERNAL_FILE_INVALID", "外部文件动作缺失")
-            if (source != "mailbox" && source != "storage") {
+            if (source != "mailbox" && source != "storage" && source != "managed") {
                 throw RuntimeFailure("EXTERNAL_FILE_INVALID", "外部文件来源无效")
             }
             if (action != "share" && action != "open") {
                 throw RuntimeFailure("EXTERNAL_FILE_INVALID", "外部文件动作无效")
             }
             val relative = call.data.opt("path") as? String
-                ?: throw RuntimeFailure("EXTERNAL_FILE_INVALID", "外部文件路径缺失")
-            val target = if (source == "mailbox") {
-                val root = call.data.opt("root") as? String
-                    ?: throw RuntimeFailure("MAILBOX_ROOT_INVALID", "投递区根目录缺失")
-                RuntimeMailbox(controller.store).copyFileForSharing(root, relative, context.cacheDir)
-            } else {
-                val guestPath = call.data.opt("guestPath") as? String
-                    ?: throw RuntimeFailure(StorageDirCodes.PATH_INVALID, "共享目录访客路径缺失")
-                storageDirs().copyFileForSharing(guestPath, relative, context.cacheDir)
-            }
+            val paths = call.data.optJSONArray("paths")
+            val session = if (source == "managed") ManagedFiles.shareSession(context.cacheDir) else null
+            val targets = mutableListOf<File>()
             try {
-                val mime = MimeTypeMap.getSingleton()
-                    .getMimeTypeFromExtension(relative.substringAfterLast('.', "").lowercase())
-                    ?: "application/octet-stream"
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.diagnostics", target)
-                val intent = Intent(if (action == "open") Intent.ACTION_VIEW else Intent.ACTION_SEND).apply {
-                    if (action == "open") setDataAndType(uri, mime) else {
-                        type = mime
-                        putExtra(Intent.EXTRA_STREAM, uri)
+                if (session != null) {
+                    val selected = if (paths == null) listOfNotNull(relative) else {
+                        if (relative != null || paths.length() !in 1..256 || action != "share") {
+                            throw RuntimeFailure("FILES_TARGET_INVALID", "文件选择无效")
+                        }
+                        List(paths.length()) { index ->
+                            paths.opt(index) as? String ?: throw RuntimeFailure("FILES_TARGET_INVALID", "文件路径无效")
+                        }
                     }
-                    clipData = ClipData.newRawUri(target.name, uri)
+                    if (selected.isEmpty() || selected.distinct().size != selected.size) {
+                        throw RuntimeFailure("FILES_TARGET_INVALID", "文件选择无效")
+                    }
+                    withManagedFiles(call.data) { manager ->
+                        selected.forEach { path -> targets.add(manager.share(path, context.cacheDir, session)) }
+                    }
+                } else {
+                    val path = relative ?: throw RuntimeFailure("EXTERNAL_FILE_INVALID", "外部文件路径缺失")
+                    targets.add(if (source == "mailbox") {
+                        val root = call.data.opt("root") as? String
+                            ?: throw RuntimeFailure("MAILBOX_ROOT_INVALID", "投递区根目录缺失")
+                        RuntimeMailbox(controller.store).copyFileForSharing(root, path, context.cacheDir)
+                    } else {
+                        val guestPath = call.data.opt("guestPath") as? String
+                            ?: throw RuntimeFailure(StorageDirCodes.PATH_INVALID, "共享目录访客路径缺失")
+                        storageDirs().copyFileForSharing(guestPath, path, context.cacheDir)
+                    })
+                }
+                val uris = ArrayList(targets.map { target ->
+                    FileProvider.getUriForFile(context, "${context.packageName}.diagnostics", target)
+                })
+                val mime = MimeTypeMap.getSingleton()
+                    .getMimeTypeFromExtension(targets.first().name.substringAfterLast('.', "").lowercase())
+                    ?: "application/octet-stream"
+                val intent = Intent(when {
+                    action == "open" -> Intent.ACTION_VIEW
+                    uris.size == 1 -> Intent.ACTION_SEND
+                    else -> Intent.ACTION_SEND_MULTIPLE
+                }).apply {
+                    if (action == "open") setDataAndType(uris.first(), mime)
+                    else if (uris.size == 1) {
+                        type = mime
+                        putExtra(Intent.EXTRA_STREAM, uris.first())
+                    } else {
+                        type = "*/*"
+                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    }
+                    clipData = ClipData.newRawUri(targets.first().name, uris.first()).also { clip ->
+                        uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+                    }
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 if (intent.resolveActivity(context.packageManager) == null) {
@@ -4445,11 +4700,9 @@ class MobileRuntimePlugin : Plugin() {
                     Intent.createChooser(intent, if (action == "open") "打开 DSH 文件" else "分享 DSH 文件")
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
-            } catch (failure: RuntimeFailure) {
-                target.delete()
-                throw failure
-            } catch (error: Throwable) {
-                target.delete()
+            } catch (error: Exception) {
+                if (session != null) session.deleteRecursively() else targets.forEach { it.delete() }
+                if (error is RuntimeFailure) throw error
                 throw RuntimeFailure("EXTERNAL_FILE_ACTION_FAILED", "无法打开系统文件操作面板", error)
             }
             null
