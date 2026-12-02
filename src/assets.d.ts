@@ -5,3 +5,7 @@ declare module '*.png' {
   const source: string
   export default source
 }
+
+interface ImportMeta {
+  readonly env: { readonly PROD: boolean, readonly LEGACY_SHELL?: boolean }
+}

@@ -27,19 +27,67 @@ const loaders: Record<TranslatedLanguage, () => Promise<Dictionary>> = {
   ko: () => import('./locales/ko').then(module => module.korean),
 }
 const dictionaries: Partial<Record<TranslatedLanguage, Dictionary>> = {}
+const attempts: Partial<Record<TranslatedLanguage, number>> = {}
+const pending: Partial<Record<TranslatedLanguage, Promise<void>>> = {}
+const DICTIONARY_TIMEOUT_MS = 3_000
+let languageRevision = 0
 
-/** 英语兼作缺键回退。简体中文直接渲染源文案。 */
-async function prepareLanguage(language: TranslatedLanguage): Promise<void> {
-  const required: TranslatedLanguage[] = language === 'en' ? ['en'] : [language, 'en']
-  await Promise.all(required.map(async key => {
-    if (dictionaries[key]) return
-    try {
-      dictionaries[key] = await loaders[key]()
-    } catch {
-      // 单份资源损坏时仍能打开应用，当前会话使用其余可用的回退文案。
-      dictionaries[key] = {}
+function publishLanguage(): void {
+  languageRevision += 1
+  window.dispatchEvent(new Event(LANGUAGE_EVENT))
+}
+
+async function importDictionary(language: TranslatedLanguage, attempt: number): Promise<Dictionary> {
+  if (attempt === 1 || !import.meta.env.PROD || import.meta.env.LEGACY_SHELL) return loaders[language]()
+
+  // 旧 WebView 会缓存同一模块地址的加载失败。使用构建产物中的文件名发起新请求。
+  const root = new URL(/* @vite-ignore */ '../', import.meta.url)
+  const response = await fetch(new URL('manifest.json', root))
+  if (!response.ok) throw new Error('词典清单不可用')
+  const manifest = await response.json() as Record<string, { file?: string }>
+  const file = manifest[`src/locales/${language}.ts`]?.file
+  if (!file || !/^assets\/[\w-]+\.js$/.test(file)) throw new Error('词典资源不可用')
+  const url = new URL(file, root)
+  url.searchParams.set('locale-retry', String(attempt - 1))
+  const module = await import(/* @vite-ignore */ url.href) as Record<string, Dictionary>
+  const exportName = { 'zh-TW': 'traditionalChinese', en: 'english', ja: 'japanese', ko: 'korean' }[language]
+  return module[exportName]
+}
+
+function loadDictionary(language: TranslatedLanguage, retry: boolean): Promise<void> | undefined {
+  if (dictionaries[language]) return
+  if (pending[language]) return pending[language]
+  const previousAttempt = attempts[language] ?? 0
+  if (previousAttempt > 0 && !retry) return
+
+  const attempt = previousAttempt + 1
+  attempts[language] = attempt
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, DICTIONARY_TIMEOUT_MS) })
+  const loaded = importDictionary(language, attempt).then(dictionary => {
+    if (attempts[language] === attempt && dictionary) {
+      dictionaries[language] = dictionary
+      publishLanguage()
     }
-  }))
+  }, () => { /* 继续使用可用文案，重新选择语言时重试。 */ })
+  const request = Promise.race([loaded, deadline]).finally(() => {
+    clearTimeout(timer)
+    delete pending[language]
+  })
+  pending[language] = request
+  return request
+}
+
+async function activateLanguage(language: Language | null, retry = false): Promise<void> {
+  if (language && language !== 'zh-CN') {
+    if (language !== 'en') void loadDictionary('en', retry)
+    const target = loadDictionary(language, retry)
+    if (target) await target
+  }
+  if (readLanguage() !== language || displayedLanguage === language) return
+  displayedLanguage = language
+  document.documentElement.lang = language ?? 'zh-CN'
+  publishLanguage()
 }
 
 /**
@@ -74,7 +122,7 @@ export function readLanguage(): Language | null {
 function readyLanguage(): Language | null {
   const selected = readLanguage()
   if (selected === null || selected === 'zh-CN') return selected
-  return dictionaries[selected] && dictionaries.en ? selected : displayedLanguage
+  return dictionaries[selected] ? selected : displayedLanguage
 }
 
 /**
@@ -94,46 +142,32 @@ export async function saveLanguage(value: string): Promise<boolean> {
     sessionOnly = true
   }
   const persisted = !sessionOnly
-  // 先记下选择；旧词典如果较晚加载完成，不能覆盖用户在本页或其它窗口的新选择。
-  if (value !== 'zh-CN') await prepareLanguage(value)
-  if (readLanguage() === value) {
-    displayedLanguage = value
-    document.documentElement.lang = value
-    window.dispatchEvent(new Event(LANGUAGE_EVENT))
-  }
+  await activateLanguage(value, true)
   return persisted
 }
 
 export function subscribeLanguage(listener: () => void): () => void {
-  let active = true
-  const refresh = () => {
-    const selected = readLanguage()
-    const publish = () => {
-      if (!active || readLanguage() !== selected) return
-      displayedLanguage = selected
-      listener()
-    }
-    if (selected && selected !== 'zh-CN' && (!dictionaries[selected] || !dictionaries.en)) {
-      void prepareLanguage(selected).then(publish)
-    } else publish()
-  }
   const onStorage = (event: StorageEvent) => {
     if (event.key !== null && event.key !== LANGUAGE_STORAGE_KEY) return
     sessionOnly = false
-    refresh()
+    void activateLanguage(readLanguage(), true)
   }
   window.addEventListener(LANGUAGE_EVENT, listener)
   window.addEventListener('storage', onStorage)
-  refresh()
+  void activateLanguage(readLanguage())
   return () => {
-    active = false
     window.removeEventListener(LANGUAGE_EVENT, listener)
     window.removeEventListener('storage', onStorage)
   }
 }
 
+function getLanguageRevision(): number {
+  return languageRevision
+}
+
 export function useLanguage(): Language | null {
-  return useSyncExternalStore(subscribeLanguage, readyLanguage, () => null)
+  useSyncExternalStore(subscribeLanguage, getLanguageRevision, () => 0)
+  return readyLanguage()
 }
 
 /**

@@ -66,6 +66,7 @@ export default defineConfig({
     target: 'chrome74',
     cssTarget: 'chrome100',
     sourcemap: false,
+    manifest: 'manifest.json',
     rollupOptions: {
       output: { manualChunks },
     },
