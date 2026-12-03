@@ -229,6 +229,27 @@ test('完整性校验失败时不补装适配层', t => {
   assert.equal(fs.existsSync(path.join(dist, 'dsh-android.css')), false)
   assert.doesNotMatch(fs.readFileSync(index, 'utf8'), /dsh-official-frontend/u)
 })
+test('独立版启动在完整校验后才接链，宿主能区分准备失败与包损坏', t => {
+  const { root, write, directory } = installedVersion(t)
+  const selected = '0.2.1-rc.2'
+  write('opt/dsh/package.json', { dependencies: { '@deepseek-ai/dsh': selected } })
+  const source = path.join(root, 'opt/dsh/node_modules/@deepseek-ai/dsh')
+  write('opt/dsh/node_modules/@deepseek-ai/dsh/package.json', { name: '@deepseek-ai/dsh' })
+  const link = path.join(root, 'root/.dsh/profiles/web/node_modules/@deepseek-ai/dsh')
+  const stages = []
+  const manager = createManager(root, undefined, stage => stages.push(stage))
+  assert.deepEqual(manager.verifyAndPrepare(selected), { ok: true })
+  assert.deepEqual(stages.splice(0), ['prepare'])
+  assert.equal(fs.realpathSync(link), fs.realpathSync(source))
+
+  fs.unlinkSync(link)
+  fs.mkdirSync(link)
+  assert.throws(() => manager.verifyAndPrepare(selected), /HARNESS_PROFILE_CONFLICT/u)
+  assert.deepEqual(stages.splice(0), ['prepare'])
+  fs.appendFileSync(path.join(directory, 'node_modules/@deepseek-ai/dsh/package.json'), ' ')
+  assert.throws(() => manager.verifyAndPrepare(selected), /HARNESS_INTEGRITY_INVALID/u)
+  assert.deepEqual(stages, [])
+})
 test('内置运行时缺少适配层时上游版本保持原样且仍可校验', t => {
   const { manager, dist } = installedVersion(t, { sources: false })
   const before = fs.readFileSync(path.join(dist, 'index.html'), 'utf8')

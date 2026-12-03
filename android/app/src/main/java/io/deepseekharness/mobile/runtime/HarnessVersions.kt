@@ -10,6 +10,29 @@ import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.util.concurrent.TimeUnit
+
+private const val VERIFY_TIMEOUT_SECONDS = 300L
+private const val PREPARE_TIMEOUT_SECONDS = 180L
+
+/** 读输出的线程只在校验窗口内接受一次 prepare 标记；超时收尾时读到的迟到标记不能改变回退判定。 */
+internal class StartupPackageStages {
+    private var verificationDeadlineNanos = 0L
+    @Volatile var preparationDeadlineNanos: Long? = null
+        private set
+
+    fun beginVerification(now: Long = System.nanoTime()) {
+        verificationDeadlineNanos = now + TimeUnit.SECONDS.toNanos(VERIFY_TIMEOUT_SECONDS)
+    }
+
+    fun beginPreparation(now: Long = System.nanoTime()) {
+        if (preparationDeadlineNanos == null && verificationDeadlineNanos - now > 0) {
+            preparationDeadlineNanos = now + TimeUnit.SECONDS.toNanos(PREPARE_TIMEOUT_SECONDS)
+        }
+    }
+
+    fun deadlineNanos(): Long = preparationDeadlineNanos ?: verificationDeadlineNanos
+}
 
 /**
  * 独立 Harness 版本库在 rootfs 外保存，更新 Ubuntu 不会删除它。
@@ -77,9 +100,30 @@ internal class HarnessVersions(private val context: Context, private val store: 
     }
 
     fun verify(version: String) {
-        HarnessPackageCatalog.requireVersion(version)
-        val metadata = ready(File(versions, version)) ?: throw RuntimeFailure("HARNESS_PACKAGE_INVALID", "Harness 包缺失或未安装完成")
+        requireInstalledVersion(version)
         run("verify", version)
+    }
+
+    private fun requireInstalledVersion(version: String) {
+        HarnessPackageCatalog.requireVersion(version)
+        if (ready(File(versions, version)) == null) throw RuntimeFailure("HARNESS_PACKAGE_INVALID", "Harness 包缺失或未安装完成")
+    }
+
+    /** 返回 false 时由控制器回到内置版本。校验通过后，接链错误仍交给用户处理。 */
+    fun verifyAndPrepareForStart(version: String): Boolean {
+        val stages = StartupPackageStages()
+        return try {
+            requireInstalledVersion(version)
+            run("verifyAndPrepare", version, selected = true, stages = stages)
+            true
+        } catch (error: RuntimeFailure) {
+            if (error.code == RuntimeSupervisor.START_CANCELLED_CODE) throw error
+            if (stages.preparationDeadlineNanos != null) throw error
+            false
+        } catch (error: Exception) {
+            if (stages.preparationDeadlineNanos != null) throw error
+            false
+        }
     }
 
     /** 先记旧默认值再切换；进程意外退出时下一次启动先恢复旧值。 */
@@ -127,6 +171,7 @@ internal class HarnessVersions(private val context: Context, private val store: 
         version: String? = null,
         integrity: String? = null,
         selected: Boolean = false,
+        stages: StartupPackageStages? = null,
         onProgress: (String, Int) -> Unit = { _, _ -> },
     ): JSONObject {
         if (store.installedManifest() == null) throw RuntimeFailure("RUNTIME_NOT_INSTALLED", "请先安装 Ubuntu 运行时")
@@ -151,20 +196,28 @@ internal class HarnessVersions(private val context: Context, private val store: 
             } finally { pending.delete() }
         }
         val argv = listOf("/opt/node/bin/node", "/root/.dsh-mobile/harness-packages.cjs", operation) + listOfNotNull(version, integrity)
-        val launcher = if (selected) RuntimeLaunchResolver(context, store, includeCredentials = false) else resolver
+        val launcher = if (selected) RuntimeLaunchResolver(context, store, includeCredentials = false, harnessVersion = version) else resolver
+        val spec = launcher.launch(argv)
+        stages?.beginVerification()
         val result = ProcessProbe.run(
-            spec = launcher.launch(argv),
+            spec = spec,
             workingDirectory = store.currentRoot,
             // verify 在首次补装 Android 适配层时要把整棵安装树再算一遍指纹（约两倍于普通校验），
             // 低端机上也别因为超时把可用版本判成不可用；安装本身的超时另有更长的上限。
             timeoutSeconds = when (operation) {
                 "install" -> 1200
-                "verify" -> 300
+                "verify", "verifyAndPrepare" -> VERIFY_TIMEOUT_SECONDS
                 "environment" -> 30
-                else -> 180
+                else -> PREPARE_TIMEOUT_SECONDS
             },
             outputLimit = 16384,
-        ) { line -> progressEvent(line)?.let { event -> onProgress(event.first, event.second) } }
+            phaseDeadlineNanos = stages?.let { it::deadlineNanos },
+        ) { line ->
+            progressEvent(line)?.let { (stage, percent) ->
+                if (stage == "prepare") stages?.beginPreparation()
+                onProgress(stage, percent)
+            }
+        }
         val payload = runCatching { JSONObject(result.output.trimEnd().lineSequence().lastOrNull().orEmpty()) }.getOrNull()
         if (!result.succeeded || payload == null || payload.has("error")) {
             val code = payload?.optString("error").takeIf { it in ERRORS } ?: "HARNESS_PACKAGE_FAILED"
@@ -276,11 +329,11 @@ internal class HarnessVersions(private val context: Context, private val store: 
             }
         }
 
-        fun mounts(store: RuntimeStore, selected: Boolean): List<ProotBindMount> {
+        fun mounts(store: RuntimeStore, selected: Boolean, harnessVersion: String? = null): List<ProotBindMount> {
             val home = File(store.runtimeParent, "harness-versions")
             val result = mutableListOf(ProotBindMount(home.absolutePath, GUEST_HOME), ProotBindMount(File(store.currentRoot, "opt/dsh").absolutePath, "/opt/dsh-bundled"))
             if (selected) {
-                val version = selectedOrBundled(store)
+                val version = harnessVersion?.let(HarnessPackageCatalog::requireVersion) ?: selectedOrBundled(store)
                 if (version != BUNDLED) {
                     val directory = File(home, "versions/$version")
                     requirePlainPath(home, directory)

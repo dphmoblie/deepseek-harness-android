@@ -428,12 +428,10 @@ class MobileRuntimeController(
             recoverPendingHarnessSwitch("start")
             val selectedHarness = HarnessVersions.selectedOrBundled(store)
             val usable = selectedHarness == HarnessVersions.BUNDLED ||
-                (harnessVersions.supportsIndependentFrontend() && runCatching { harnessVersions.verify(selectedHarness) }.isSuccess)
+                (harnessVersions.supportsIndependentFrontend() && harnessVersions.verifyAndPrepareForStart(selectedHarness))
             if (!usable) {
                 HarnessVersions.fallBackToBundled(store)
                 recoverPendingHarnessSwitch("start")
-            } else if (selectedHarness != HarnessVersions.BUNDLED) {
-                harnessVersions.prepareProfile()
             }
             if (!terminals.hasRuntimeSessions()) {
                 RuntimeSharedInbox.withLock {

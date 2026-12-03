@@ -8,6 +8,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFileAttributes
 import java.nio.file.attribute.PosixFilePermission
 import java.util.ArrayDeque
 
@@ -208,6 +209,7 @@ class RuntimeExecutableRepair(
         var repaired = 0
         var failed = 0
         var completed = true
+        val supportsPosix = "posix" in root.toPath().fileSystem.supportedFileAttributeViews()
         val pendingDirectories = ArrayDeque<File>()
         pendingDirectories.addLast(root)
         val expired = { System.currentTimeMillis() - startedAt > deadlineMillis }
@@ -230,7 +232,7 @@ class RuntimeExecutableRepair(
                 }
                 val path = child.toPath()
                 val attributes = try {
-                    Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                    scanAttributes(path, supportsPosix)
                 } catch (_: Throwable) {
                     continue
                 }
@@ -244,7 +246,7 @@ class RuntimeExecutableRepair(
                     completed = false
                     break@scan
                 }
-                when (repairIfNeeded(path)) {
+                when (repairIfNeeded(path, attributes)) {
                     RepairResult.REPAIRED -> repaired += 1
                     RepairResult.FAILED -> failed += 1
                     RepairResult.UNCHANGED -> Unit
@@ -270,8 +272,24 @@ class RuntimeExecutableRepair(
         )
     }
 
-    private fun repairIfNeeded(path: Path): RepairResult {
-        val mode = RuntimeGuestExecutables.readMode(path)
+    private fun scanAttributes(path: Path, supportsPosix: Boolean): BasicFileAttributes {
+        if (supportsPosix) {
+            try {
+                // Android 上同一次 lstat 即可取得类型和权限。
+                return Files.readAttributes(path, PosixFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            } catch (_: Exception) {
+                // 个别挂载点可能只能读基本属性，沿用原来的单独读权限路径。
+            }
+        }
+        return Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    }
+
+    private fun repairIfNeeded(path: Path, attributes: BasicFileAttributes): RepairResult {
+        val mode = if (attributes is PosixFileAttributes) {
+            RuntimeGuestExecutables.toMode(attributes.permissions())
+        } else {
+            RuntimeGuestExecutables.readMode(path)
+        }
         val target = RuntimeGuestExecutables.repairedMode(mode) ?: return RepairResult.UNCHANGED
         if (!RuntimeGuestExecutables.looksExecutable(path)) return RepairResult.UNCHANGED
         return try {

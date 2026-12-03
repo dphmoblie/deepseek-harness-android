@@ -1,7 +1,10 @@
 package io.deepseekharness.mobile.runtime
 
 import java.io.File
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -36,11 +39,40 @@ class HarnessSwitchRecoveryContractTest {
     fun coldHarnessAndUbuntuTerminalRecoverBeforeMountingTheSelectedPackage() {
         val start = body("fun startHarness(")
         assertTrue(start.indexOf("recoverPendingHarnessSwitch(\"start\")") in
-            0 until start.indexOf("harnessVersions.verify(selectedHarness)"))
+            0 until start.indexOf("harnessVersions.verifyAndPrepareForStart(selectedHarness)"))
+        assertFalse(start.contains("harnessVersions.prepareProfile()"))
         assertFalse(start.contains("runCatching { harnessVersions.rollbackSwitch"))
         val terminal = body("fun createTerminal(")
         assertTrue(terminal.indexOf("recoverPendingHarnessSwitch(\"terminal\")") in
             0 until terminal.indexOf("terminals.create("))
+    }
+
+    @Test
+    fun verifiedPackageGetsItsOwnPreparationBudget() {
+        val stages = StartupPackageStages()
+        val seconds = TimeUnit.SECONDS
+        stages.beginVerification(0)
+        assertEquals(seconds.toNanos(300), stages.deadlineNanos())
+        stages.beginPreparation(seconds.toNanos(299))
+        stages.beginPreparation(seconds.toNanos(300))
+        assertEquals(seconds.toNanos(479), stages.deadlineNanos())
+    }
+
+    @Test
+    fun progressDrainedAfterVerificationTimeoutCannotSuppressFallback() {
+        val stages = StartupPackageStages()
+        stages.beginVerification(0)
+        stages.beginPreparation(TimeUnit.SECONDS.toNanos(301))
+        assertNull(stages.preparationDeadlineNanos)
+    }
+
+    @Test
+    fun cancellingIndependentPackageVerificationIsNotTurnedIntoBundledFallback() {
+        val source = harnessBody("fun verifyAndPrepareForStart(")
+        val cancellation = source.indexOf("error.code == RuntimeSupervisor.START_CANCELLED_CODE")
+        val fallback = source.indexOf("if (stages.preparationDeadlineNanos != null) throw error")
+        assertTrue(cancellation >= 0)
+        assertTrue(cancellation < fallback)
     }
 
     @Test
@@ -56,6 +88,15 @@ class HarnessSwitchRecoveryContractTest {
 
     private fun body(signature: String): String {
         val relative = "src/main/java/io/deepseekharness/mobile/runtime/MobileRuntimeController.kt"
+        val source = listOf(File(relative), File("app/$relative"), File("android/app/$relative"))
+            .first { it.isFile }.readText()
+        val start = source.indexOf(signature)
+        assertTrue("找不到 $signature", start >= 0)
+        return source.substring(start, source.indexOf("\n    }", start))
+    }
+
+    private fun harnessBody(signature: String): String {
+        val relative = "src/main/java/io/deepseekharness/mobile/runtime/HarnessVersions.kt"
         val source = listOf(File(relative), File("app/$relative"), File("android/app/$relative"))
             .first { it.isFile }.readText()
         val start = source.indexOf(signature)

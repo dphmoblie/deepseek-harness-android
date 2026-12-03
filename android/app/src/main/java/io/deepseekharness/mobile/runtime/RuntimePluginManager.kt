@@ -410,6 +410,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
      */
     fun recordModuleGraph() {
         try {
+            if (!store.diagnostics.enabled()) return
             val summary = scanModuleGraph()
             val distinct = summary.optInt("distinctRealpaths", 0)
             val duplicated = distinct > 1

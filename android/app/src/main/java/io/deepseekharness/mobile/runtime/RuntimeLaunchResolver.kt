@@ -117,6 +117,7 @@ class RuntimeLaunchResolver(
     private val store: RuntimeStore,
     private val includeCredentials: Boolean = true,
     private val selectHarness: Boolean = true,
+    private val harnessVersion: String? = null,
 ) {
     private data class CachedProfile(val key: String, val profile: ProotLaunchProfile)
 
@@ -541,7 +542,7 @@ class RuntimeLaunchResolver(
             argv = RuntimeCommand.prootArgv(
                 store = store,
                 entrypoint = entrypoint,
-                bindMounts = profile.bindMounts + HarnessVersions.mounts(store, selectHarness),
+                bindMounts = profile.bindMounts + HarnessVersions.mounts(store, selectHarness, harnessVersion),
                 secrets = secrets,
                 harnessSession = includeCredentials && harnessAuthToken != null,
                 deviceBridgePort = deviceBridgeAccess?.takeIf { includeCredentials }?.port,
@@ -675,6 +676,7 @@ internal object ProcessProbe {
         externalCancellation: () -> Boolean = { false },
         processStarter: (RuntimeLaunchSpec, File) -> Process = ::startProcess,
         outputLimit: Int = 16 * 1024,
+        phaseDeadlineNanos: (() -> Long?)? = null,
         onLine: ((String) -> Unit)? = null,
     ): ProcessProbeResult {
         throwIfStartCancelled(externalCancellation)
@@ -685,7 +687,7 @@ internal object ProcessProbe {
         }
         val output = ProcessOutputTail.drain(process, "dsh-runtime-probe", outputLimit = outputLimit, onLine = onLine)
         val completed = try {
-            waitForExit(process, timeoutSeconds, externalCancellation)
+            waitForExit(process, timeoutSeconds, externalCancellation, phaseDeadlineNanos)
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
             terminate(process)
@@ -724,11 +726,13 @@ internal object ProcessProbe {
         process: Process,
         timeoutSeconds: Long,
         externalCancellation: () -> Boolean,
+        phaseDeadlineNanos: (() -> Long?)? = null,
     ): Boolean {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
         while (true) {
             throwIfStartCancelled(externalCancellation)
-            val remainingNanos = deadline - System.nanoTime()
+            val now = System.nanoTime()
+            val remainingNanos = (phaseDeadlineNanos?.invoke() ?: deadline) - now
             if (remainingNanos <= 0) return false
             val waitMillis = minOf(
                 PROBE_CANCEL_POLL_MS,

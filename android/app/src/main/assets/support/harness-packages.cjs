@@ -441,13 +441,18 @@ function createManager(root, execute = spawnSync, report = () => {}) {
     }
     return { ok: true }
   }
+  function verifyAndPrepare(selected) {
+    verify(selected)
+    report('prepare', 0)
+    return prepare()
+  }
   function remove(selected) {
     const target = path.join(versions, version(selected))
     if (!fs.lstatSync(target).isDirectory() || fs.lstatSync(target).isSymbolicLink()) fail('HARNESS_PATH_INVALID')
     fs.rmSync(target, { recursive: true })
     return { ok: true }
   }
-  return { install, verify, prepare, remove, environment }
+  return { install, verify, prepare, verifyAndPrepare, remove, environment }
 }
 module.exports = { version, verifyLock, fingerprint, createManager }
 if (require.main === module) {
@@ -455,7 +460,7 @@ if (require.main === module) {
   try {
     const [operation, selected, integrity] = process.argv.slice(2)
     const manager = createManager('/', spawnSync, report)
-    if (!['install', 'verify', 'prepare', 'remove', 'environment'].includes(operation)) fail('HARNESS_VERSION_INVALID')
+    if (!['install', 'verify', 'prepare', 'verifyAndPrepare', 'remove', 'environment'].includes(operation)) fail('HARNESS_VERSION_INVALID')
     const result = manager[operation](selected, integrity)
     process.stdout.write(JSON.stringify(result) + '\n')
   } catch (error) {
