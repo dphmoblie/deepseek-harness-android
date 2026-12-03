@@ -102,6 +102,9 @@ class RuntimeStore(context: Context) {
     val resolverFile = File(appContext.filesDir, "runtime-resolv.conf")
     /** Host name map is generated alongside resolver configuration and bind-mounted into guest. */
     val hostsFile = File(appContext.filesDir, "runtime-hosts")
+    /** Dynamic NSS maps make the PRoot-preserved Android uid/gids readable in the guest. */
+    val passwdFile = File(appContext.filesDir, "runtime-passwd")
+    val groupFile = File(appContext.filesDir, "runtime-group")
     val harnessPidFile = File(appContext.noBackupFilesDir, "dsh-harness.pid")
 
     /**

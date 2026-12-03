@@ -337,6 +337,7 @@ class RuntimeLaunchResolver(
         profilePreferences.edit().remove(LEGACY_KEY_PROFILE_INCLUDE_SDCARD).apply()
         RuntimeDns.refresh(appContext, store.resolverFile)
         RuntimeDns.refreshHosts(store.hostsFile)
+        RuntimeGuestIdentity.refresh(store.passwdFile, store.groupFile, store.currentRoot)
         preparationReuse.markPrepared(fingerprint)
         return manifest
     }
@@ -359,6 +360,8 @@ class RuntimeLaunchResolver(
         val required = listOf(
             ProotBindMount(store.resolverFile.absolutePath, "/etc/resolv.conf"),
             ProotBindMount(store.hostsFile.absolutePath, "/etc/hosts"),
+            ProotBindMount(store.passwdFile.absolutePath, "/etc/passwd"),
+            ProotBindMount(store.groupFile.absolutePath, "/etc/group"),
             *SYSTEM_BIND_MOUNTS.toTypedArray(),
         )
         for (mount in required) {
