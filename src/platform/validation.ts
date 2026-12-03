@@ -3284,7 +3284,7 @@ const HIGH_RISK_CATEGORY_SET = new Set<string>(HIGH_RISK_PERMISSION_CATEGORIES)
  * 校验启动器「AI 高危操作控制」状态。所有细分项均须提供布尔值。
  */
 export function validateHighRiskPermissions(value: unknown): HighRiskPermissions {
-  const source = asRecord(value, '高危文件与命令权限状态')
+  const source = asRecord(value, '高危操作控制状态')
   const enabled = requiredBoolean(source.enabled, '高危权限总开关')
   const rawCategories = asRecord(source.categories, '高危权限细分项')
   const categories = {} as Record<HighRiskPermissionCategory, boolean>

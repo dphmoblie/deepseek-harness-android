@@ -785,7 +785,7 @@ object VirtualScreenPolicy {
         ) {
             throw io.deepseekharness.mobile.runtime.RuntimeFailure(
                 TARGET_FORBIDDEN_CODE,
-                "目标应用属于受保护系统组件或特权管理器；如需在副屏操作，请先在「AI 高危文件与命令权限」中开启对应开关",
+                "目标应用属于受保护系统组件或特权管理器；如需在副屏操作，请先在「AI 高危操作控制」中开启对应开关",
             )
         }
     }

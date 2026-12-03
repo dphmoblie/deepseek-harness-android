@@ -59,6 +59,10 @@ internal object AccessibilityAutomationPolicy {
             "高リスクファイル・コマンド権限|고위험\\s*파일\\s*및\\s*명령\\s*권한|" +
             "允许ai申请高危文件与命令权限|允許ai申請高危檔案與命令權限|" +
             "allow\\s*ai\\s*to\\s*request\\s*high-risk|" +
+            "高危操作控制|高危操作設定|high-risk\\s*operation\\s*controls?|" +
+            "高リスク操作制御|고위험\\s*작업\\s*제어|" +
+            "允许放行高危操作|允許放行高危操作|allow\\s*high-risk\\s*operations?|" +
+            "高リスク操作の許可|고위험\\s*작업\\s*허용|" +
             "根通道高危命令|极危\\s*root\\s*命令|高风险\\s*root\\s*命令|critical\\s*root\\s*command",
         RegexOption.IGNORE_CASE,
     )

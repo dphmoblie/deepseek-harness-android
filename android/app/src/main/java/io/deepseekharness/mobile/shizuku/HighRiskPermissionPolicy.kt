@@ -193,7 +193,7 @@ data class HighRiskPermissions(
 }
 
 /**
- * 「AI 高危文件与命令权限」的持久化存储与入参解析。
+ * 「AI 高危操作控制」的持久化存储与入参解析。
  */
 object HighRiskPermissionStore {
     private const val PREFERENCES = "high_risk_permissions"
@@ -225,7 +225,7 @@ object HighRiskPermissionStore {
         }
         val committed = editor.commit()
         if (!committed) {
-            throw RuntimeFailure("HIGH_RISK_PERMISSION_SAVE_FAILED", "无法保存高危文件与命令权限设置")
+            throw RuntimeFailure("HIGH_RISK_PERMISSION_SAVE_FAILED", "无法保存高危操作控制设置")
         }
         return status(context)
     }

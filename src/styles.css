@@ -4494,7 +4494,7 @@ html[lang="en"] .screen-heading h1, html[lang="ko"] .screen-heading h1, html[lan
 .credential-save-status.success { color: var(--green); }
 .credential-save-status.error { color: var(--red); }
 
-/* AI 高危文件与命令权限分组与风险等级徽标 */
+/* AI 高危操作控制分组与风险等级徽标 */
 .high-risk-group {
   margin-top: 14px;
   padding-top: 12px;
