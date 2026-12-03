@@ -56,7 +56,7 @@ describe('HighRiskPermissionsCard', () => {
     resetLanguageSession()
   })
 
-  it('默认总开关关闭、25 项细分开关全部关闭且不可点击', async () => {
+  it('总开关默认关闭且 23 项细分开关不可点击', async () => {
     const { bridge } = makeBridge()
     render(<HighRiskPermissionsCard bridge={bridge} />)
 
@@ -65,12 +65,11 @@ describe('HighRiskPermissionsCard', () => {
     expect(masterSwitch).not.toBeChecked()
     expect(masterSwitch).toBeEnabled()
 
-    // 总共 1 个总开关 + 25 个细分开关 = 26 个 switch
     const allSwitches = screen.getAllByRole('switch')
-    expect(allSwitches).toHaveLength(26)
+    expect(allSwitches).toHaveLength(24)
 
     const subSwitches = allSwitches.filter(el => el !== masterSwitch)
-    expect(subSwitches).toHaveLength(25)
+    expect(subSwitches).toHaveLength(23)
     for (const sw of subSwitches) {
       expect(sw).not.toBeChecked()
       expect(sw).toBeDisabled()
@@ -78,6 +77,7 @@ describe('HighRiskPermissionsCard', () => {
 
     expect(screen.getByRole('button', { name: '全部开启' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '全部关闭' })).toBeDisabled()
+    expect(screen.queryByRole('switch', { name: /^Root/ })).not.toBeInTheDocument()
   })
 
   it('开启总开关后可单独开关细分权限（含第四组宿主能力放开项），并支持全部开启/全部关闭', async () => {
@@ -91,7 +91,7 @@ describe('HighRiskPermissionsCard', () => {
 
     await waitFor(() => {
       expect(setHighRiskPermissions).toHaveBeenCalledWith({ enabled: true })
-      expect(screen.getByText('已放行 0 / 25 项')).toBeVisible()
+      expect(screen.getByText('已放行 0 / 23 项')).toBeVisible()
     })
 
     const powerSwitch = screen.getByRole('switch', { name: '设备重启、关机与电源触发' })
@@ -102,34 +102,34 @@ describe('HighRiskPermissionsCard', () => {
       expect(setHighRiskPermissions).toHaveBeenLastCalledWith({
         categories: { device_power_control: true },
       })
-      expect(screen.getByText('已放行 1 / 25 项')).toBeVisible()
+      expect(screen.getByText('已放行 1 / 23 项')).toBeVisible()
       expect(screen.getByText('已开 1 / 4')).toBeVisible()
       expect(powerSwitch).toBeChecked()
     })
 
-    const unconfinedSwitch = screen.getByRole('switch', { name: 'Root 解除命名空间与能力沙箱包装' })
-    expect(unconfinedSwitch).toBeEnabled()
-    fireEvent.click(unconfinedSwitch)
+    const deviceFileSwitch = screen.getByRole('switch', { name: '设备文件通道解除投递区目录与大小限制' })
+    expect(deviceFileSwitch).toBeEnabled()
+    fireEvent.click(deviceFileSwitch)
 
     await waitFor(() => {
       expect(setHighRiskPermissions).toHaveBeenLastCalledWith({
-        categories: { root_unconfined_sandbox: true },
+        categories: { device_file_unrestricted: true },
       })
-      expect(screen.getByText('已放行 2 / 25 项')).toBeVisible()
-      expect(screen.getByText('已开 1 / 8')).toBeVisible()
-      expect(unconfinedSwitch).toBeChecked()
+      expect(screen.getByText('已放行 2 / 23 项')).toBeVisible()
+      expect(screen.getByText('已开 1 / 6')).toBeVisible()
+      expect(deviceFileSwitch).toBeChecked()
     })
 
     fireEvent.click(screen.getByRole('button', { name: '全部开启' }))
     await waitFor(() => {
-      expect(screen.getByText('已放行 25 / 25 项')).toBeVisible()
+      expect(screen.getByText('已放行 23 / 23 项')).toBeVisible()
     })
     expect(screen.getByRole('button', { name: '全部开启' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '全部关闭' })).toBeEnabled()
 
     fireEvent.click(screen.getByRole('button', { name: '全部关闭' }))
     await waitFor(() => {
-      expect(screen.getByText('已放行 0 / 25 项')).toBeVisible()
+      expect(screen.getByText('已放行 0 / 23 项')).toBeVisible()
     })
   })
 
@@ -158,13 +158,14 @@ describe('HighRiskPermissionsCard', () => {
     unmount()
   })
 
-  it('英文界面完整翻译标题、总开关与 25 项细分项', async () => {
+  it('英文界面显示 Shizuku 与设备能力权限', async () => {
     await saveLanguage('en')
     const { bridge } = makeBridge(makePermissions(true, { core_partition_write: true, storage_full_sdcard_mount: true }))
     render(<HighRiskPermissionsCard bridge={bridge} />)
 
     expect(await screen.findByRole('heading', { name: 'AI High-Risk Operation Controls' })).toBeVisible()
-    expect(screen.getByText('2 / 25 allowed')).toBeVisible()
+    expect(screen.getByText('2 / 23 allowed')).toBeVisible()
+    expect(screen.getByText('Manage high-risk commands in Shizuku and virtual display Shell, as well as other device capabilities. Root commands follow the selected guardrail profile.')).toBeVisible()
     expect(screen.getByRole('switch', { name: 'Core system partition write & rw remount' })).toBeChecked()
     expect(screen.getByRole('switch', { name: 'Physical block devices, partitioning, flashing & raw memory access' })).not.toBeChecked()
     expect(screen.getByRole('switch', { name: 'Auto-mount full shared storage (/mnt/sdcard) & Android directories' })).toBeChecked()
@@ -193,7 +194,7 @@ describe('HighRiskPermissionsCard', () => {
     // 趁回读仍挂起，发起第二次成功开启
     fireEvent.click(masterSwitch)
     await waitFor(() => {
-      expect(screen.getByText('已放行 0 / 25 项')).toBeVisible()
+      expect(screen.getByText('已放行 0 / 23 项')).toBeVisible()
     })
     expect(masterSwitch).toBeChecked()
 
@@ -201,7 +202,7 @@ describe('HighRiskPermissionsCard', () => {
     resolveDelayedRead(makePermissions(false))
     await waitFor(() => {
       expect(masterSwitch).toBeChecked()
-      expect(screen.getByText('已放行 0 / 25 项')).toBeVisible()
+      expect(screen.getByText('已放行 0 / 23 项')).toBeVisible()
     })
   })
 })

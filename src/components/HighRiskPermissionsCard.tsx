@@ -146,20 +146,8 @@ const HIGH_RISK_CATEGORY_GROUPS: readonly HighRiskCategoryGroup[] = [
   },
   {
     id: 'host_capability_unlock',
-    title: '四、解除高级限制（沙箱、确认页与设备能力，8 项）',
+    title: '四、设备能力（6 项）',
     items: [
-      {
-        id: 'root_unconfined_sandbox',
-        tier: 'critical',
-        title: 'Root 解除命名空间与能力沙箱包装',
-        description: '跳过 unshare 命名空间隔离、/system 只读重挂载、/dev/block 屏蔽与 setpriv 能力裁剪，直接以完整宿主 UID 0 环境执行 Root 命令（关闭即恢复沙箱包装）',
-      },
-      {
-        id: 'root_skip_app_confirm',
-        tier: 'critical',
-        title: 'Root 高危与极危跳过应用警告页直通',
-        description: '当命令命中的细分分类均已开启时，跳过 dsh 审批与 Android 应用高危/极危警告确认页实现自动执行（未开启对应分类时仍拦截）',
-      },
       {
         id: 'accessibility_system_apps',
         tier: 'high',
@@ -216,14 +204,6 @@ function samePermissions(a: HighRiskPermissions, b: HighRiskPermissions): boolea
   return HIGH_RISK_PERMISSION_CATEGORIES.every(cat => a.categories[cat] === b.categories[cat])
 }
 
-/**
- * 启动器「AI 高危文件与命令权限」设置面板（1 个总开关 + 25 个细分开关）。
- *
- * 核心原则：
- *  - 所有规则均在宿主硬编码主动拦截，绝不交由 AI 自行决定；
- *  - 默认总开关关闭、25 项细分开关全部关闭，补回放开权限带来的风险提升；
- *  - 前 17 项开启后默认仍保留沙箱隔离与 Root 应用警告确认页，第四组 8 项按需单独放开宿主级限制，关闭即刻恢复硬编码拦截。
- */
 export function HighRiskPermissionsCard({ bridge = runtimeBridge }: { bridge?: RuntimeBridge }) {
   const [load, setLoad] = useState<PermissionsLoad>({ status: 'loading' })
   const [busy, setBusy] = useState(false)
@@ -298,7 +278,7 @@ export function HighRiskPermissionsCard({ bridge = runtimeBridge }: { bridge?: R
         <span className="section-icon"><ShieldAlert size={19} /></span>
         <div>
           <h2 id="high-risk-permissions">{t('AI 高危操作控制')}</h2>
-          <p>{t('默认由本机安全规则拦截高危操作，仅放行你手动开启的类别')}</p>
+          <p>{t('管理 Shizuku 与副屏 Shell 的高危命令及其他设备能力。Root 命令按所选护栏档位处理。')}</p>
         </div>
         <span className={`status-chip ${value?.enabled && enabledCount > 0 ? 'warning' : 'success'}`}>
           {statusChipLabel}
@@ -315,7 +295,7 @@ export function HighRiskPermissionsCard({ bridge = runtimeBridge }: { bridge?: R
             <span>
               <strong>{t('允许放行高危操作（总开关）')}</strong>
               <small>
-                {t('关闭时，下方全部 25 项高危操作均由本机安全规则直接拦截；开启后，仅放行下方勾选的类别。')}
+                {t('开启后，仅放行勾选的项目。')}
               </small>
             </span>
             <input
@@ -329,10 +309,6 @@ export function HighRiskPermissionsCard({ bridge = runtimeBridge }: { bridge?: R
               }}
             />
           </label>
-
-          <p className="settings-note">
-            {t('安全说明：规则覆盖 Root、Shizuku、无障碍、文件通道、副屏与存储挂载。前 17 项放行后仍默认保留沙箱隔离与 Root 警告确认页；仅在开启第四组对应开关后才会解除这些限制，关闭后立即恢复拦截。')}
-          </p>
 
           <div className="settings-inline-actions">
             <button

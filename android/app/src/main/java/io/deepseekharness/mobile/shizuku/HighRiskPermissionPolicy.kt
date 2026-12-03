@@ -5,10 +5,9 @@ import io.deepseekharness.mobile.runtime.RuntimeFailure
 import org.json.JSONObject
 
 /**
- * AI 执行或修改高危文件、高危命令及放开宿主能力限制的细分权限分类（25 项）。
+ * Shizuku 高危操作与宿主能力的细分权限分类。
  *
- * 前 17 项对应 [RootCommandGuard] 中的硬编码命令/文件拦截规则；
- * 后 8 项对应 Root 沙箱/确认页、无障碍、设备文件、副屏与访客存储挂载的宿主级硬编码限制。
+ * 前 17 项对应 Shizuku Shell 使用的静态分类，后 6 项对应宿主能力限制。
  * 默认全部关闭（false），并受总开关 [HighRiskPermissions.enabled]（默认 false）统管。
  */
 enum class HighRiskCategory(
@@ -107,17 +106,7 @@ enum class HighRiskCategory(
         RootCommandGuard.RiskTier.CRITICAL,
     ),
 
-    // ---- 四、完全放开 AI 宿主、沙箱与设备能力（8 项） ----
-    ROOT_UNCONFINED_SANDBOX(
-        "root_unconfined_sandbox",
-        "Root 解除命名空间与能力沙箱包装",
-        RootCommandGuard.RiskTier.CRITICAL,
-    ),
-    ROOT_SKIP_APP_CONFIRM(
-        "root_skip_app_confirm",
-        "Root 高危与极危跳过应用警告页直通",
-        RootCommandGuard.RiskTier.CRITICAL,
-    ),
+    // ---- 四、宿主设备能力（6 项） ----
     ACCESSIBILITY_SYSTEM_APPS(
         "accessibility_system_apps",
         "无障碍操作受保护系统组件与权限弹窗",
@@ -151,10 +140,8 @@ enum class HighRiskCategory(
     ;
 
     companion object {
-        /** 前 17 项静态命令/文件分类；后 8 项是宿主级能力放开开关。 */
+        /** 静态命令分类以外的宿主能力开关。 */
         val HOST_UNLOCK_CATEGORIES: Set<HighRiskCategory> = setOf(
-            ROOT_UNCONFINED_SANDBOX,
-            ROOT_SKIP_APP_CONFIRM,
             ACCESSIBILITY_SYSTEM_APPS,
             ACCESSIBILITY_SENSITIVE_WINDOWS,
             ACCESSIBILITY_LOCKSCREEN_BURST,
@@ -172,11 +159,7 @@ enum class HighRiskCategory(
 }
 
 /**
- * 启动器「AI 高危文件与命令权限」快照（1 个总开关 + 17 个细分开关）。
- *
- * 规则：
- *  - [enabled] 为 false 时，所有 17 类高危文件修改或高危命令一律由宿主硬编码规则直接拦截；
- *  - [enabled] 为 true 时，仅放行 [categories] 中显式为 true 的细分项，其余仍由硬编码规则直接拦截。
+ * 启动器权限快照。总开关与对应细分项均开启时，才授权 Shizuku 高危操作或宿主能力。
  */
 data class HighRiskPermissions(
     val enabled: Boolean = false,
@@ -205,17 +188,6 @@ data class HighRiskPermissions(
         val ALL_DISABLED = HighRiskPermissions(
             enabled = false,
             categories = DEFAULT_CATEGORIES,
-        )
-
-        val ALL_ENABLED = HighRiskPermissions(
-            enabled = true,
-            categories = HighRiskCategory.entries.associateWith { true },
-        )
-
-        /** 仅开启 17 项命令/文件分类、保持 8 项宿主能力放开开关关闭（用于验证常规审批/警告链路）。 */
-        val COMMAND_CATEGORIES_ONLY = HighRiskPermissions(
-            enabled = true,
-            categories = HighRiskCategory.entries.associateWith { it !in HighRiskCategory.HOST_UNLOCK_CATEGORIES },
         )
     }
 }

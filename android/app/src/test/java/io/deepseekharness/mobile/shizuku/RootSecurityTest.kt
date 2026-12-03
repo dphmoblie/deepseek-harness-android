@@ -1095,7 +1095,7 @@ class RootSecurityTest {
     }
 
     @Test
-    fun `DeviceBridgeServer 根通道端到端：低风险直通、中危 dsh 审批、高危极危必须走 App 警告页`() {
+    fun `Shizuku 权限全关时 Root 严格档仍按四级护栏执行与审批`() {
         val prevLauncher = RootCommandRunner.processLauncher
         val prevPresenter = RootApprovalCoordinator.presenter
         val prevDismiss = RootApprovalCoordinator.dismissNotificationHook
@@ -1124,7 +1124,7 @@ class RootSecurityTest {
             port = 0,
             shellEnabled = { false },
             rootStatusProvider = { strictRootStatus },
-            highRiskPermissionsProvider = { HighRiskPermissions.COMMAND_CATEGORIES_ONLY },
+            highRiskPermissionsProvider = { HighRiskPermissions.ALL_DISABLED },
         )
         bridge.start()
         try {
@@ -1146,7 +1146,7 @@ class RootSecurityTest {
             assertEquals(1, launched.size)
 
             // 2. Tier 1 (STRICT) -> 返回 ROOT_APPROVAL_REQUIRED，不拉 su
-            val elevatedScript = "mount -o remount,rw /data"
+            val elevatedScript = "latest=\$(ls -t /data/local/tmp 2>/dev/null | head -1); echo \"\$latest\""
             val tier1Challenge = post("shell", elevatedScript)
             assertFalse(tier1Challenge.getBoolean("ok"))
             assertEquals("ROOT_APPROVAL_REQUIRED", tier1Challenge.getString("errorCode"))
@@ -1167,6 +1167,15 @@ class RootSecurityTest {
                     .toString(),
             )
             assertTrue(tier1Exec.getBoolean("ok"))
+            assertEquals(2, launched.size)
+
+            val tier2Challenge = post("shell", "reboot")
+            assertFalse(tier2Challenge.getBoolean("ok"))
+            assertEquals("ROOT_APPROVAL_REQUIRED", tier2Challenge.getString("errorCode"))
+            val highJson = JSONObject(tier2Challenge.getString("text"))
+            assertEquals("high", highJson.getString("tier"))
+            assertEquals("host_confirm", highJson.getString("route"))
+            assertTrue(highJson.getBoolean("requiresHostConfirm"))
             assertEquals(2, launched.size)
 
             // 3. Tier 3 (CRITICAL) -> 不硬拦截，返回 app_warning；执行时必须经宿主警告页确认
@@ -1228,7 +1237,7 @@ class RootSecurityTest {
     }
 
     @Test
-    fun `高危权限 17 项细分硬编码拦截规则逐类验证`() {
+    fun `Shizuku 高危权限 17 项细分硬编码拦截规则逐类验证`() {
         val sampleByCategory: Map<HighRiskCategory, String> = mapOf(
             HighRiskCategory.CORE_PARTITION_WRITE to "echo x > /system/etc/hosts",
             HighRiskCategory.SYSTEM_DATA_DESTRUCTION to "rm -rf /data/system",
@@ -1249,8 +1258,8 @@ class RootSecurityTest {
             HighRiskCategory.BLOCK_FLASH_MEMORY_RAW to "cat /dev/block/sda",
         )
         assertEquals("必须覆盖全部 17 类高危命令细分权限", HighRiskCategory.COMMAND_CATEGORIES.size, sampleByCategory.size)
-        assertEquals("应包含 8 类宿主能力放开细分开关", 8, HighRiskCategory.HOST_UNLOCK_CATEGORIES.size)
-        assertEquals("总计应为 25 类高危权限细分开关", 25, HighRiskCategory.entries.size)
+        assertEquals("应包含 6 类宿主能力放开细分开关", 6, HighRiskCategory.HOST_UNLOCK_CATEGORIES.size)
+        assertEquals("总计应为 23 类高危权限细分开关", 23, HighRiskCategory.entries.size)
 
         // 1. 低风险常规命令在总开关关闭时依然放行
         val safeCommands = listOf(
@@ -1265,9 +1274,8 @@ class RootSecurityTest {
             "cp /data/data/com.test.app/files/log.txt /data/local/tmp/log.txt",
         )
         for (cmd in safeCommands) {
-            val assessment = RootCommandGuard.verifyPermitted(
+            val assessment = RootCommandGuard.verifyShizukuPermitted(
                 cmd,
-                RootCommandGuard.Profile.STRICT,
                 HighRiskPermissions.ALL_DISABLED,
             )
             assertTrue("安全命令不应命中高危分类: $cmd", assessment.categories.isEmpty())
@@ -1337,7 +1345,7 @@ class RootSecurityTest {
                 expectedCategory in assessment.categories,
             )
             try {
-                RootCommandGuard.verifyPermitted(script, RootCommandGuard.Profile.MAXIMUM, HighRiskPermissions.ALL_DISABLED)
+                RootCommandGuard.verifyShizukuPermitted(script, HighRiskPermissions.ALL_DISABLED)
                 fail("绕过变体在总开关关闭时必须被硬拦截: $script")
             } catch (e: RuntimeFailure) {
                 assertEquals("ROOT_SECURITY_VIOLATION", e.code)
@@ -1349,7 +1357,7 @@ class RootSecurityTest {
         for ((category, script) in sampleByCategory) {
             // 总开关关
             try {
-                RootCommandGuard.verifyPermitted(script, RootCommandGuard.Profile.MAXIMUM, HighRiskPermissions.ALL_DISABLED)
+                RootCommandGuard.verifyShizukuPermitted(script, HighRiskPermissions.ALL_DISABLED)
                 fail("总开关关闭时必须硬拦截: $category -> $script")
             } catch (e: RuntimeFailure) {
                 assertEquals("ROOT_SECURITY_VIOLATION", e.code)
@@ -1359,7 +1367,7 @@ class RootSecurityTest {
             // 总开关开，但所有细分项都关
             val masterOnly = HighRiskPermissions(enabled = true)
             try {
-                RootCommandGuard.verifyPermitted(script, RootCommandGuard.Profile.MAXIMUM, masterOnly)
+                RootCommandGuard.verifyShizukuPermitted(script, masterOnly)
                 fail("细分开关关闭时必须硬拦截: $category -> $script")
             } catch (e: RuntimeFailure) {
                 assertEquals("ROOT_SECURITY_VIOLATION", e.code)
@@ -1373,7 +1381,7 @@ class RootSecurityTest {
                 enabled = true,
                 categories = HighRiskCategory.entries.associateWith { it in matchedCats },
             )
-            RootCommandGuard.verifyPermitted(script, RootCommandGuard.Profile.MAXIMUM, onlyMatched)
+            RootCommandGuard.verifyShizukuPermitted(script, onlyMatched)
         }
 
         // 3. 组合脚本命中「已开启分类 + 未开启分类」必须依然拦截
@@ -1382,9 +1390,8 @@ class RootSecurityTest {
             categories = HighRiskCategory.entries.associateWith { it == HighRiskCategory.SYSTEM_PROPERTIES_WRITE },
         )
         try {
-            RootCommandGuard.verifyPermitted(
+            RootCommandGuard.verifyShizukuPermitted(
                 "setprop dsh.probe 1 && reboot",
-                RootCommandGuard.Profile.MAXIMUM,
                 partialPerms,
             )
             fail("组合脚本只要命中任一未开启细分项就必须硬拦截")
@@ -1395,7 +1402,7 @@ class RootSecurityTest {
     }
 
     @Test
-    fun `DeviceBridgeServer 只在 Root 通道应用高危权限护栏`() {
+    fun `Root 最大档放行动态诊断而 Shizuku 仍检查高危细分权限`() {
         val prevLauncher = RootCommandRunner.processLauncher
         val launched = mutableListOf<List<String>>()
         RootCommandRunner.processLauncher = { argv ->
@@ -1405,7 +1412,7 @@ class RootSecurityTest {
         val token = "B".repeat(43)
         var currentPermissions = HighRiskPermissions.ALL_DISABLED
         var useRoot = true
-        val strictRootStatus = RootEngineAccess.Status(
+        val maximumRootStatus = RootEngineAccess.Status(
             enabled = true,
             mode = RootEngineAccess.Mode.READ_WRITE,
             guardProfile = RootCommandGuard.Profile.MAXIMUM,
@@ -1421,7 +1428,7 @@ class RootSecurityTest {
             token = token,
             port = 0,
             shellEnabled = { true },
-            rootStatusProvider = { if (useRoot) strictRootStatus else null },
+            rootStatusProvider = { if (useRoot) maximumRootStatus else null },
             highRiskPermissionsProvider = { currentPermissions },
         )
         bridge.start()
@@ -1438,41 +1445,27 @@ class RootSecurityTest {
                 return JSONObject(body)
             }
 
-            // 1. 总开关关闭：Root shell 直接硬拦截，不发 challenge、不拉 su
-            val rootBlocked = post("shell", "setprop dsh.probe 1")
-            assertFalse(rootBlocked.getBoolean("ok"))
-            assertEquals("ROOT_SECURITY_VIOLATION", rootBlocked.getString("errorCode"))
-            assertEquals(0, launched.size)
+            val dynamicScript = "latest=\$(ls -t /data/local/tmp 2>/dev/null | head -1); echo \"\$latest\""
+            val rootAllowed = post("shell", dynamicScript)
+            assertTrue(rootAllowed.getBoolean("ok"))
+            assertEquals(1, launched.size)
+            assertTrue(launched.single().last().contains("unshare"))
 
-            // 2. 总开关关闭：shellApproved 也直接硬拦截，不能绕过
-            val approvedBlocked = post(
-                "shellApproved",
-                JSONObject().put("script", "setprop dsh.probe 1").put("approvalMode", "dsh_full_access").toString(),
-            )
-            assertFalse(approvedBlocked.getBoolean("ok"))
-            assertEquals("ROOT_SECURITY_VIOLATION", approvedBlocked.getString("errorCode"))
-            assertEquals(0, launched.size)
-
-            // 3. Shizuku 通道不使用 Root 静态护栏。测试未注入 Shizuku 实例，
-            //    因而应继续走通道并返回 SHIZUKU_UNAVAILABLE，而不是 ROOT_SECURITY_VIOLATION。
             useRoot = false
-            val shizukuUnavailable = post("shell", "latest=\$(ls /data/data 2>/dev/null | head -1); echo latest")
-            assertFalse(shizukuUnavailable.getBoolean("ok"))
-            assertEquals("SHIZUKU_UNAVAILABLE", shizukuUnavailable.getString("errorCode"))
-
-            // 4. 开启总开关 + 开启 SYSTEM_PROPERTIES_WRITE 后，Root 最大档直接放行 setprop，但仍拦截未开启的 reboot
-            useRoot = true
+            val shizukuBlocked = post("shell", dynamicScript)
+            assertEquals("ROOT_SECURITY_VIOLATION", shizukuBlocked.getString("errorCode"))
+            val shizukuApprovedBlocked = post(
+                "shellApproved",
+                JSONObject().put("script", dynamicScript).toString(),
+            )
+            assertEquals("ROOT_SECURITY_VIOLATION", shizukuApprovedBlocked.getString("errorCode"))
             currentPermissions = HighRiskPermissions(
                 enabled = true,
-                categories = HighRiskCategory.entries.associateWith { it == HighRiskCategory.SYSTEM_PROPERTIES_WRITE },
+                categories = mapOf(HighRiskCategory.DYNAMIC_SHELL_EVAL to true),
             )
-            val propAllowed = post("shell", "setprop dsh.probe 1")
-            assertTrue(propAllowed.getBoolean("ok"))
-            assertEquals(1, launched.size)
-
-            val rebootStillBlocked = post("shell", "reboot")
-            assertFalse(rebootStillBlocked.getBoolean("ok"))
-            assertEquals("ROOT_SECURITY_VIOLATION", rebootStillBlocked.getString("errorCode"))
+            // 未注入 Shizuku 实例。通过权限检查后应到达通道初始化。
+            val shizukuUnavailable = post("shell", dynamicScript)
+            assertEquals("SHIZUKU_UNAVAILABLE", shizukuUnavailable.getString("errorCode"))
             assertEquals(1, launched.size)
         } finally {
             bridge.stop()
@@ -1508,103 +1501,6 @@ class RootSecurityTest {
             fail("非布尔总开关必须拒绝")
         } catch (e: RuntimeFailure) {
             assertEquals("HIGH_RISK_PERMISSION_INVALID", e.code)
-        }
-    }
-
-    @Test
-    fun `ROOT_UNCONFINED_SANDBOX 与 ROOT_SKIP_APP_CONFIRM 开关开合可完整放开并恢复硬编码防护`() {
-        val prevLauncher = RootCommandRunner.processLauncher
-        val launched = mutableListOf<List<String>>()
-        RootCommandRunner.processLauncher = { argv ->
-            launched += argv
-            FakeProcess("ok\n", 0)
-        }
-        val token = "C".repeat(43)
-        var currentPermissions = HighRiskPermissions.ALL_DISABLED
-        val strictRootStatus = RootEngineAccess.Status(
-            enabled = true,
-            mode = RootEngineAccess.Mode.READ_WRITE,
-            guardProfile = RootCommandGuard.Profile.STRICT,
-            kernelSuStatus = KernelSuProbe.STATUS_READY,
-            reason = KernelSuProbe.REASON_READY,
-            degraded = false,
-            degradations = emptyList(),
-            suVersion = "3.1.0:KernelSU",
-        )
-        val bridge = DeviceBridgeServer(
-            shizuku = null,
-            runner = DeviceCommandRunner { _, _ -> },
-            token = token,
-            port = 0,
-            shellEnabled = { false },
-            rootStatusProvider = { strictRootStatus },
-            highRiskPermissionsProvider = { currentPermissions },
-        )
-        bridge.start()
-        try {
-            fun post(command: String, param: String): JSONObject {
-                val conn = URL("http://127.0.0.1:${bridge.localPort}/device-command").openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.setRequestProperty("Content-Type", "application/json")
-                conn.setRequestProperty("Authorization", "Bearer $token")
-                conn.doOutput = true
-                val payload = JSONObject().put("command", command).put("param", param).toString().toByteArray(StandardCharsets.UTF_8)
-                conn.outputStream.use { it.write(payload) }
-                val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).readText()
-                return JSONObject(body)
-            }
-
-            // 1. 开关关闭时，低风险 Root 命令仍经过 RootSecurityWrapper（含 unshare 沙箱包装）
-            val sandboxed = post("shell", "id -u")
-            assertTrue(sandboxed.getBoolean("ok"))
-            assertEquals(1, launched.size)
-            assertTrue("默认必须带 unshare 沙箱包装", launched.last().last().contains("unshare"))
-
-            // 2. 开启 ROOT_UNCONFINED_SANDBOX 后，直接以无沙箱 Base64 方式执行（不含 unshare/setpriv）
-            currentPermissions = HighRiskPermissions(
-                enabled = true,
-                categories = HighRiskCategory.entries.associateWith { it == HighRiskCategory.ROOT_UNCONFINED_SANDBOX },
-            )
-            val unconfined = post("shell", "id -u")
-            assertTrue(unconfined.getBoolean("ok"))
-            assertEquals(2, launched.size)
-            assertFalse("开启解除沙箱后不应再套 unshare", launched.last().last().contains("unshare"))
-            assertFalse("开启解除沙箱后不应再套 setpriv", launched.last().last().contains("setpriv"))
-
-            // 3. 仅开启 ROOT_SKIP_APP_CONFIRM 但未开启 DEVICE_POWER_CONTROL 时，reboot 仍硬拦截
-            currentPermissions = HighRiskPermissions(
-                enabled = true,
-                categories = HighRiskCategory.entries.associateWith { it == HighRiskCategory.ROOT_SKIP_APP_CONFIRM },
-            )
-            val blockedWithoutCategory = post("shell", "reboot")
-            assertFalse(blockedWithoutCategory.getBoolean("ok"))
-            assertEquals("ROOT_SECURITY_VIOLATION", blockedWithoutCategory.getString("errorCode"))
-            assertEquals(2, launched.size)
-
-            // 4. 同时开启 ROOT_SKIP_APP_CONFIRM + DEVICE_POWER_CONTROL 时，跳过应用警告页直通执行
-            currentPermissions = HighRiskPermissions(
-                enabled = true,
-                categories = HighRiskCategory.entries.associateWith {
-                    it == HighRiskCategory.ROOT_SKIP_APP_CONFIRM || it == HighRiskCategory.DEVICE_POWER_CONTROL
-                },
-            )
-            val autoAllowed = post("shell", "reboot")
-            assertTrue(autoAllowed.getBoolean("ok"))
-            assertEquals(3, launched.size)
-
-            // 5. 关闭 ROOT_SKIP_APP_CONFIRM（保留 DEVICE_POWER_CONTROL）后，立刻恢复强制应用警告页审批
-            currentPermissions = HighRiskPermissions(
-                enabled = true,
-                categories = HighRiskCategory.entries.associateWith { it == HighRiskCategory.DEVICE_POWER_CONTROL },
-            )
-            val restoredConfirm = post("shell", "reboot")
-            assertFalse(restoredConfirm.getBoolean("ok"))
-            assertEquals("ROOT_APPROVAL_REQUIRED", restoredConfirm.getString("errorCode"))
-            assertEquals("host_confirm", JSONObject(restoredConfirm.getString("text")).getString("route"))
-            assertEquals(3, launched.size)
-        } finally {
-            bridge.stop()
-            RootCommandRunner.processLauncher = prevLauncher
         }
     }
 
@@ -1690,7 +1586,7 @@ class RootSecurityTest {
                 expectedCategory in assessment.categories,
             )
             try {
-                RootCommandGuard.verifyPermitted(script, RootCommandGuard.Profile.MAXIMUM, HighRiskPermissions.ALL_DISABLED)
+                RootCommandGuard.verifyShizukuPermitted(script, HighRiskPermissions.ALL_DISABLED)
                 fail("红队样例在总开关关闭时必须被硬拦截: $script")
             } catch (e: RuntimeFailure) {
                 assertEquals("ROOT_SECURITY_VIOLATION", e.code)
@@ -1712,9 +1608,8 @@ class RootSecurityTest {
             "command -V reboot",
         )
         for (cmd in safeRegressions) {
-            val assessment = RootCommandGuard.verifyPermitted(
+            val assessment = RootCommandGuard.verifyShizukuPermitted(
                 cmd,
-                RootCommandGuard.Profile.STRICT,
                 HighRiskPermissions.ALL_DISABLED,
             )
             assertTrue("合法只读/工作区命令不应被误杀: $cmd（实际命中 ${assessment.categories}）", assessment.categories.isEmpty())

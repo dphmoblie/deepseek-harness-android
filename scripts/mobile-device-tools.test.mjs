@@ -519,6 +519,17 @@ test('原生受控失败的中文说明随码一起回给模型', async t => {
   })
 })
 
+test('设备命令护栏优先使用原生返回的拒绝原因', async t => {
+  const explanation = 'Shizuku 命令被安全护栏拦截：动态 Shell 展开'
+  const f = fixture(t, () => ({
+    ok: false, exitCode: 1, text: explanation, truncated: false,
+    errorCode: 'ROOT_SECURITY_VIOLATION',
+  }))
+  await assert.rejects(f.tools.get('mobile_device_shell').execute({ script: 'pwd' }, {}), {
+    message: `ROOT_SECURITY_VIOLATION: ${explanation}`,
+  })
+})
+
 test('脚本按 UTF-8 字节计限并拒绝空白和协议控制字符', async t => {
   const f = fixture(t, () => ok(''))
   for (const script of [' ', '中'.repeat(5500), 'a\u0000b', 'a\rb']) {

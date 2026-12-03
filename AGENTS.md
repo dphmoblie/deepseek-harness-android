@@ -154,6 +154,7 @@ Git 提交/发布规范见 [`.agents/rules/git-workflow.md`](.agents/rules/git-w
 - **Tier 2（`HIGH`）**：电源（`reboot`/`poweroff`/`svc power`）、关 SELinux、停关键系统服务、核心分区写入、嵌套 `su -c`/`adb shell`。不再硬拦截：dsh 处于 `ask` 时先走官方审批，最终执行**强制经 Android 宿主 `RootApprovalCoordinator` 打开 `RootCommandApprovalActivity`（应用警告确认页）**。
 - **Tier 3（`CRITICAL`）**：bootloader/recovery/fastboot、`/dev/block` 读写、`rm -rf /data` 等数据销毁、`/dev/mem`、`/proc/kcore`。**不再硬拦截**，但**必须打开应用极危警告页**展示完整脚本、命中规则、强制勾选确认框与系统身份确认（生物识别/锁屏凭据；无锁屏设备降级二次弹窗）。
 - **不可被访客绕过**：PRoot 单 UID 访客不可自报批准绕过 Tier 2/3；`RootApprovalRegistry.consumeDshApproval` 仅允许兑换 Tier 1，且 `RootExecutionGrant` 构造器为 `internal`，只有 `RootApprovalCoordinator` 在原生确认页结单后才能为 Tier 2/3 签发凭证。
+- Root 命令按护栏分级执行，Shizuku 与副屏 Shell 按「AI 高危操作控制」校验命中的细分权限。Root 沙箱解除与跳过应用确认的设置已移除。
 - 危险命令仍按**命令位置 + 参数路径**匹配（`echo "run mount now"`、`echo reboot`、`2>/dev/null` 放行，`normalize()` 把换行变 `;` 防止多行漏判）。
 - 设置页仍保留快捷手动电源按钮（`MobileRuntimePlugin.requestDevicePowerAction` 经系统身份确认执行编译期常量 `reboot` / `reboot -p`）；AI 发起的电源脚本一律走 `shell` → `HOST_CONFIRM` → `RootCommandApprovalActivity`。
 - 实测设备上沙箱降级（`PROPAGATION_FAILED` + `BLOCK_MASK_SKIPPED` + `HARDENING_UNAVAILABLE`）必须如实显示，不能把 `maximum` 说成「已隔离」。

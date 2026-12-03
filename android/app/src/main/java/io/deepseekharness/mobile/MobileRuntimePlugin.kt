@@ -2246,14 +2246,14 @@ class MobileRuntimePlugin : Plugin() {
             val rootGuardProfile = io.deepseekharness.mobile.shizuku.RootEngineAccess.guardProfile(context)
             val param = call.getString("param") ?: ""
             var rootExecutionGrant: io.deepseekharness.mobile.shizuku.RootExecutionGrant? = null
-            if (command == DeviceCommand.SHELL && rootEngine) {
-                val assessment = io.deepseekharness.mobile.shizuku.RootCommandGuard.verifyPermitted(
-                    script = param,
-                    profile = rootGuardProfile,
-                    permissions = highRiskPermissions,
-                )
-                if (assessment.route == io.deepseekharness.mobile.shizuku.RootCommandGuard.ApprovalRoute.ALLOW) {
-                    rootExecutionGrant = io.deepseekharness.mobile.shizuku.RootApprovalRegistry.grantDirect(param, assessment)
+            if (command == DeviceCommand.SHELL) {
+                if (rootEngine) {
+                    val assessment = io.deepseekharness.mobile.shizuku.RootCommandGuard.classify(param, rootGuardProfile)
+                    if (assessment.route == io.deepseekharness.mobile.shizuku.RootCommandGuard.ApprovalRoute.ALLOW) {
+                        rootExecutionGrant = io.deepseekharness.mobile.shizuku.RootApprovalRegistry.grantDirect(param, assessment)
+                    }
+                } else {
+                    io.deepseekharness.mobile.shizuku.RootCommandGuard.verifyShizukuPermitted(param, permissions = highRiskPermissions)
                 }
             }
             val result = RuntimeHost.deviceCommands()
@@ -2344,7 +2344,7 @@ class MobileRuntimePlugin : Plugin() {
     }
 
     /**
-     * 读取「AI 高危文件与命令权限」设置（1 个总开关 + 17 个细分开关）。
+     * 读取 Shizuku 高危操作与宿主设备能力设置。
      */
     @PluginMethod
     fun getHighRiskPermissions(call: PluginCall) {
@@ -2354,10 +2354,7 @@ class MobileRuntimePlugin : Plugin() {
     }
 
     /**
-     * 更新「AI 高危文件与命令权限」设置（支持只改总开关、只改部分细分开关或同时修改）。
-     *
-     * 所有高危操作均由宿主硬编码规则在 [io.deepseekharness.mobile.shizuku.RootCommandGuard.verifyPermitted]
-     * 中主动拦截，绝不交由 AI 自行决定。
+     * 增量更新 Shizuku 高危操作与宿主设备能力设置。
      */
     @PluginMethod
     fun setHighRiskPermissions(call: PluginCall) {
@@ -2381,17 +2378,11 @@ class MobileRuntimePlugin : Plugin() {
                 categoriesObj = categoriesRaw,
             )
             audited(AuditEvent.ROOT_ENGINE_SETTING) {
-                val updated = io.deepseekharness.mobile.shizuku.HighRiskPermissionStore.update(
+                io.deepseekharness.mobile.shizuku.HighRiskPermissionStore.update(
                     context = context,
                     enabled = enabled,
                     categoryUpdates = categoryUpdates,
-                )
-                // 收紧总开关或关闭任意细分权限时，立即吊销所有在途审批挑战并关闭等待确认的警告窗。
-                if (enabled == false || categoryUpdates.values.any { !it }) {
-                    io.deepseekharness.mobile.shizuku.RootApprovalCoordinator.cancelAll()
-                    io.deepseekharness.mobile.shizuku.RootApprovalRegistry.clear()
-                }
-                updated.toJs()
+                ).toJs()
             }
         }
     }
@@ -2589,6 +2580,10 @@ class MobileRuntimePlugin : Plugin() {
                 allowMainDisplay = highRiskPermissions.isAllowed(
                     io.deepseekharness.mobile.shizuku.HighRiskCategory.VIRTUAL_SCREEN_UNRESTRICTED,
                 ),
+            )
+            io.deepseekharness.mobile.shizuku.RootCommandGuard.verifyShizukuPermitted(
+                requireNotNull(script),
+                permissions = highRiskPermissions,
             )
             val sessionId = controller.createTerminal("device", VIRTUAL_SCREEN_COLUMNS, VIRTUAL_SCREEN_ROWS)
             val result = try {

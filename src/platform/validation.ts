@@ -3281,9 +3281,7 @@ const MAX_PRESERVE_PATH_CHARS = 300
 const HIGH_RISK_CATEGORY_SET = new Set<string>(HIGH_RISK_PERMISSION_CATEGORIES)
 
 /**
- * 校验启动器「AI 高危文件与命令权限」状态（1 个总开关 + 17 个细分开关）。
- *
- * 17 个细分键必须全部是显式布尔值，不允许静默把缺键当 true。
+ * 校验启动器「AI 高危操作控制」状态。所有细分项均须提供布尔值。
  */
 export function validateHighRiskPermissions(value: unknown): HighRiskPermissions {
   const source = asRecord(value, '高危文件与命令权限状态')
@@ -3297,7 +3295,7 @@ export function validateHighRiskPermissions(value: unknown): HighRiskPermissions
 }
 
 /**
- * 校验「AI 高危文件与命令权限」更新入参：拒绝未知细分键或非布尔值。
+ * 校验「AI 高危操作控制」更新入参，拒绝未知细分键或非布尔值。
  */
 export function validateHighRiskPermissionsUpdate(value: unknown): HighRiskPermissionsUpdate {
   const source = asRecord(value, '高危权限更新参数')

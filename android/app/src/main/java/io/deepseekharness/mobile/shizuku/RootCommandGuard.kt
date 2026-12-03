@@ -80,14 +80,14 @@ object RootCommandGuard {
         val needsUnconfinedCaps: Boolean,
         /** 是否需要跳过外层沙箱包装（仅当用户明确在 App 警告页确认了 HIGH / CRITICAL 时生效）。 */
         val bypassSandboxWrapper: Boolean,
-        /** 命中的细分高危权限类别（去重且按严重度排序），供启动器高危权限硬编码开关直接拦截。 */
+        /** 命中的高危类别（去重且按严重度排序），供 Shizuku 权限检查使用。 */
         val categories: List<HighRiskCategory> = emptyList(),
     ) {
         val requiresHostConfirm: Boolean
             get() = route == ApprovalRoute.HOST_CONFIRM || route == ApprovalRoute.APP_WARNING
     }
 
-    /** 一条规则：`action` 给人看的动作名，`category` 对应启动器细分权限开关，`pattern` 作用于归一化文本。 */
+    /** 一条规则：`action` 为显示用动作名，`category` 对应 Shizuku 权限，`pattern` 作用于归一化文本。 */
     private data class Rule(
         val action: String,
         val category: HighRiskCategory,
@@ -142,8 +142,7 @@ object RootCommandGuard {
     private val ANSI_C_QUOTE = Regex("""\$'[^'\r\n]{1,64}'""")
 
     /**
-     * Tier 3 · 不可逆变砖 / 数据销毁红线：未开启对应细分权限时由硬编码规则直接拦截；
-     * 开启后必须打开 App 极危警告页并由用户强确认。
+     * Tier 3 · 不可逆变砖 / 数据销毁红线。Root 执行须由用户在 App 极危警告页强确认。
      *
      * 少数极高危词（fastboot、mkfs、块设备等）保留全位置匹配：正常脚本几乎不会作为普通文本出现。
      */
@@ -323,7 +322,7 @@ object RootCommandGuard {
 
     /**
      * Tier 2 · 整机级高危：电源、SELinux、系统核心分区写入、关键服务控制、嵌套特权外壳。
-     * 未开启对应细分权限时由硬编码规则直接拦截；开启后需经 dsh 官方询问 + Android 宿主 App 页确认后方可执行。
+     * Root 执行须经 Android 宿主确认，并在 dsh 要求审批时先询问用户。
      */
     private val HIGH_RULES: List<Rule> = listOf(
         Rule(
@@ -468,8 +467,7 @@ object RootCommandGuard {
 
     /**
      * Tier 1 · 中高危可逆运维 & 动态 Shell 展开：
-     * - 未开启对应细分权限时由硬编码规则直接拦截；
-     * - 开启后：`Profile.MAXIMUM` 下直接放行；`Profile.STRICT` 下交由 dsh 官方审批（若 dsh 为 `danger-full-access` 则尊重 dsh 放行）。
+     * Root 最大档直接放行，严格档交由 dsh 官方审批（完全权限时尊重 dsh 放行）。
      *
      * `/dev/null`、`2>/dev/null`、`/dev/zero`、`/dev/std*` 等标准空设备/流重定向不视为危险写设备。
      */
@@ -620,28 +618,17 @@ object RootCommandGuard {
     }
 
     /**
-     * 宿主硬编码高危权限开关拦截器：
-     * - 低风险常规命令（未命中任何高危分类）直接通过；
-     * - 一旦命中任何高危分类（[Assessment.categories] 非空）：
-     *   1. 若启动器「AI 高危文件与命令权限总开关」关闭（`!permissions.enabled`），**当场硬拦截**；
-     *   2. 若命中分类中存在任一未开启的细分开关，**当场硬拦截**；
-     *   3. 仅当总开关开启且所有命中的细分开关均开启时，才允许进入后续执行/审批链路。
-     *
-     * 此检查完全由宿主硬编码正则规则执行，绝不交由 AI 自行判断。
+     * 校验 Shizuku Shell 的高危类别授权。Root 通道由 [classify] 决定审批路径。
      */
-    fun verifyPermitted(
-        script: String,
-        profile: Profile = Profile.STRICT,
-        permissions: HighRiskPermissions,
-    ): Assessment {
-        val assessment = classify(script, profile)
+    fun verifyShizukuPermitted(script: String, permissions: HighRiskPermissions): Assessment {
+        val assessment = classify(script)
         if (assessment.categories.isNotEmpty()) {
             val action = assessment.actions.firstOrNull() ?: "高危文件或命令操作"
             if (!permissions.enabled) {
                 val cats = assessment.categories.joinToString("、") { it.title }
                 throw RuntimeFailure(
                     "ROOT_SECURITY_VIOLATION",
-                    "根命令被安全护栏拦截：$action（AI 高危文件与命令权限总开关已关闭，涉及细分项：$cats；命中片段: ${assessment.snippet}）",
+                    "Shizuku 命令被安全护栏拦截：$action（AI 高危操作控制总开关已关闭，涉及细分项：$cats；命中片段: ${assessment.snippet}）",
                 )
             }
             val blockedCategories = assessment.categories.filterNot { permissions.isCategoryEnabled(it) }
@@ -649,21 +636,11 @@ object RootCommandGuard {
                 val cats = blockedCategories.joinToString("、") { it.title }
                 throw RuntimeFailure(
                     "ROOT_SECURITY_VIOLATION",
-                    "根命令被安全护栏拦截：$action（未开启高危权限细分开关：$cats；命中片段: ${assessment.snippet}）",
+                    "Shizuku 命令被安全护栏拦截：$action（未开启高危权限细分开关：$cats；命中片段: ${assessment.snippet}）",
                 )
             }
         }
-        val unconfinedSandbox = permissions.isAllowed(HighRiskCategory.ROOT_UNCONFINED_SANDBOX)
-        val skipAppConfirm = permissions.isAllowed(HighRiskCategory.ROOT_SKIP_APP_CONFIRM)
-        return if (!unconfinedSandbox && !skipAppConfirm) {
-            assessment
-        } else {
-            assessment.copy(
-                route = if (skipAppConfirm) ApprovalRoute.ALLOW else assessment.route,
-                needsUnconfinedCaps = assessment.needsUnconfinedCaps || unconfinedSandbox,
-                bypassSandboxWrapper = assessment.bypassSandboxWrapper || unconfinedSandbox,
-            )
-        }
+        return assessment
     }
 
     /**

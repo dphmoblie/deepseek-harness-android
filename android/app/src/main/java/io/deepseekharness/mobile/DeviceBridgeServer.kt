@@ -367,6 +367,7 @@ class DeviceBridgeServer(
                             sessionDisplayId = state?.optInt("displayId", 0) ?: 0,
                             allowMainDisplay = highRiskPermissions.isAllowed(HighRiskCategory.VIRTUAL_SCREEN_UNRESTRICTED),
                         )
+                        RootCommandGuard.verifyShizukuPermitted(requireNotNull(script), permissions = highRiskPermissions)
                         respondResult(output, runOneShot(DeviceCommand.SHELL, plan.command), plan.displayId)
                         return
                     }
@@ -440,11 +441,7 @@ class DeviceBridgeServer(
                     if (rootEngine) {
                         val rootGuardProfile = rootStatus?.guardProfile ?: RootCommandGuard.Profile.STRICT
                         validateShellScript(param)
-                        val assessment = RootCommandGuard.verifyPermitted(
-                            param,
-                            rootGuardProfile,
-                            currentHighRiskPermissions(),
-                        )
+                        val assessment = RootCommandGuard.classify(param, rootGuardProfile)
                         if (assessment.route == RootCommandGuard.ApprovalRoute.ALLOW) {
                             val grant = RootApprovalRegistry.grantDirect(param, assessment)
                             respondResult(output, runOneShot(command, param, true, rootGuardProfile, grant))
@@ -471,9 +468,8 @@ class DeviceBridgeServer(
                         return
                     }
                     if (command == DeviceCommand.SHELL) {
-                        // RootCommandGuard 只属于上面的 Root 执行路径。Shizuku 运行在 UID 2000，
-                        // 继续做脚本格式校验即可，不能把 Root 的高危权限开关带进来。
                         validateShellScript(param)
+                        RootCommandGuard.verifyShizukuPermitted(param, permissions = highRiskPermissions)
                     }
                     respondResult(output, runOneShot(command, param, allowUnrestrictedFiles = allowUnrestrictedFiles))
                 } catch (error: Throwable) {
@@ -530,14 +526,11 @@ class DeviceBridgeServer(
             shellEnabled(),
         )
         if (!rootEngine) {
+            RootCommandGuard.verifyShizukuPermitted(script, permissions = currentHighRiskPermissions())
             return runOneShot(DeviceCommand.SHELL, script)
         }
         val guardProfile = rootStatus?.guardProfile ?: RootCommandGuard.Profile.STRICT
-        val assessment = RootCommandGuard.verifyPermitted(
-            script,
-            guardProfile,
-            currentHighRiskPermissions(),
-        )
+        val assessment = RootCommandGuard.classify(script, guardProfile)
         val grant = try {
             when (assessment.route) {
                 RootCommandGuard.ApprovalRoute.ALLOW ->

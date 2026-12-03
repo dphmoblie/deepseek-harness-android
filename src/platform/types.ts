@@ -753,10 +753,9 @@ export interface DevicePowerActionResult {
 }
 
 /**
- * AI 高危文件、命令与宿主能力放开权限细分项白名单（25 项，与原生 `HighRiskCategory` 一一对应）。
+ * AI 高危操作控制细分项（23 项，与原生 `HighRiskCategory` 一一对应）。
  *
- * 前 17 项对应原生 `RootCommandGuard` 中的硬编码静态拦截规则；
- * 后 8 项对应 Root 沙箱/确认页、无障碍、设备文件、副屏与访客整卡挂载的宿主级硬编码限制。
+ * 前 17 项适用于 Shizuku 与副屏 Shell，后 6 项适用于无障碍、设备文件、副屏与访客存储挂载。
  * 默认全部为 `false`，且受总开关 `HighRiskPermissions.enabled`（默认 `false`）统管。
  */
 export const HIGH_RISK_PERMISSION_CATEGORIES = [
@@ -777,8 +776,6 @@ export const HIGH_RISK_PERMISSION_CATEGORIES = [
   'selinux_security_policy',
   'device_power_control',
   'block_flash_memory_raw',
-  'root_unconfined_sandbox',
-  'root_skip_app_confirm',
   'accessibility_system_apps',
   'accessibility_sensitive_windows',
   'accessibility_lockscreen_and_burst',
@@ -789,13 +786,13 @@ export const HIGH_RISK_PERMISSION_CATEGORIES = [
 
 export type HighRiskPermissionCategory = (typeof HIGH_RISK_PERMISSION_CATEGORIES)[number]
 
-/** 启动器「AI 高危文件与命令权限」状态（1 个总开关 + 25 个细分开关）。 */
+/** 启动器「AI 高危操作控制」状态。 */
 export interface HighRiskPermissions {
   enabled: boolean
   categories: Record<HighRiskPermissionCategory, boolean>
 }
 
-/** 更新「AI 高危文件与命令权限」的增量入参。 */
+/** 更新「AI 高危操作控制」的增量入参。 */
 export interface HighRiskPermissionsUpdate {
   enabled?: boolean
   categories?: Partial<Record<HighRiskPermissionCategory, boolean>>
@@ -1979,13 +1976,11 @@ export interface RuntimeBridge {
    */
   requestDevicePowerAction: (action: 'reboot' | 'powerOff') => Promise<DevicePowerActionResult>
   /**
-   * 读取启动器「AI 高危文件与命令权限」（1 个总开关 + 17 个细分开关）。
+   * 读取启动器「AI 高危操作控制」。
    */
   getHighRiskPermissions: () => Promise<HighRiskPermissions>
   /**
-   * 更新启动器「AI 高危文件与命令权限」并返回最新状态。
-   *
-   * 拦截由宿主硬编码规则在 `RootCommandGuard.verifyPermitted` 中主动执行，不依赖 AI 自律。
+   * 更新启动器「AI 高危操作控制」并返回最新状态。
    */
   setHighRiskPermissions: (update: HighRiskPermissionsUpdate) => Promise<HighRiskPermissions>
   requestShizukuPermission: () => Promise<ShizukuState>

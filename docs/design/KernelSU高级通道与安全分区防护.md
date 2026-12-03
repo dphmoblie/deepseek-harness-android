@@ -116,7 +116,7 @@ flowchart TD
 在命令进入底层前，原生侧解析其调用指令，快速阻断高危工具（协作防误触）：
 - 致命命令阻断列表：`reboot (bootloader|recovery|edl|fastboot)`, `fastboot`, `flash_erase`, `blockdev`, `mkfs.*`, `wipe`, `setenforce 0`, `setprop/resetprop`, `umount /dev/block`, `mount ... remount,rw /system` 等。`getprop` 仍可用于只读诊断。命令替换和 `${IFS}` 这类动态展开也拒绝，避免把危险命令藏在静态审查之后。
 
-> **与既有原则的关系（有意收窄，需明说）**：本项目 Shizuku 通道在 `DeviceCommandRunner.kt` 中刻意**不使用关键字黑名单**（「命令的实际能力由用户授予的身份决定」）。Root 通道引入黑名单是对该原则的有意收窄——UID 0 的破坏半径与 uid 2000 完全不同。但黑名单永远不完整（可编码混淆、可间接调用），它只是纵深防御的第一层，硬性保证只能来自防线 2~4 与 KernelSU App Profile。该审查**只作用于 Root 通道**，Shizuku 通道行为保持不变。
+> 静态审查用于兜住常见高危操作。Root 通道按风险分级及审批结果执行，Shizuku 与副屏 Shell 使用相同的分类匹配「AI 高危操作控制」权限。Root 的实际隔离能力仍由命名空间和 KernelSU App Profile 决定。
 
 #### 防线 2：内核命名空间隔离（`unshare -m -p -f`）
 执行前强制新建挂载与 PID 命名空间，挂载传播属性设置为 `private`：
@@ -195,7 +195,7 @@ android/app/src/main/java/io/deepseekharness/mobile/
 │   └── DeviceCapability.kt              # [修改] DeviceCapabilityPolicy 增加 KERNELSU_ROOT 能力项
 └── root/                                # [新增包] Root 与 Shizuku 的信任边界分开存放
     ├── KernelSuProbe.kt                 # [新增] KernelSU 状态检测（本应用 UID、带超时、不崩溃）
-    ├── RootCommandGuard.kt              # [新增] 仅作用于 Root 通道的静态预审
+    ├── RootCommandGuard.kt              # Root 风险分级与 Shizuku 高危类别校验
     ├── RootSecurityWrapper.kt           # [新增] Namespace 隔离与防变砖安全脚本封装器
     ├── RootSessionShell.kt              # [新增] 本应用 UID 持有的 Root 会话（ProcessBuilder，空闲超时回收）
     └── RootCommandRunner.kt             # [新增] Root 通道执行器与结果协议
@@ -500,3 +500,4 @@ Root 会话创建/修改的文件默认属主为 root。若写入本应用私有
 2. **Tier 1（`ELEVATED`）走 dsh 官方审批并尊重 dsh 权限**：`maximum` 档直接放行；`strict` 档由设备桥返回 `ROOT_APPROVAL_REQUIRED`（含一次性 `sha256(script)` 绑定 `challengeId`），插件调用 `@deepseek-ai/dsh-user-approval`（`ctx.approval.request()`，`displayReason` 展示命令预览并剔除 BiDi 欺骗字符，`reason` 仅记脱敏分级不落脚本原文）；当 dsh 处于 `danger-full-access`（`effectivePolicy === 'never'`）时尊重 dsh 直接以 `dsh_full_access` 兑换放行，避免被 `never` 策略静默拒绝。
 3. **Tier 2（`HIGH`）与 Tier 3（`CRITICAL`）不硬拦截，但必须打开 App 警告确认页**：由宿主 `RootApprovalCoordinator`（单槽互斥、防线程池耗尽）拉起未导出的 `RootCommandApprovalActivity`（前台直开；后台发高优先级通知并在 `MainActivity`/`HarnessActivity` 回到前台时自动拉起），展示红色极危/琥珀高危横幅、完整脚本、命中规则、降级状态、强制勾选风险确认框及系统生物识别/锁屏凭据（无锁屏设备降级二次弹窗）。访客进程无法自行兑换 Tier 2/3 凭证。
 4. **执行适配与审计**：宿主确认后的 `HIGH`/`CRITICAL` 走 `RootCommandRunner.runApproved` 的 Base64 安全直连（不因 `-sys_boot` 或 `/dev/block` 遮蔽导致用户明确批准的操作静默失败）；所有审批与拒绝结果记入 `AuditEvent.ROOT_COMMAND_APPROVAL`（只记分级/结果码，绝不落脚本正文）。
+5. **设置边界**：Root 设置保留启停与护栏档位。Root 沙箱解除与跳过应用警告页的开关已移除。「AI 高危操作控制」管理 Shizuku 高危操作和宿主设备能力。
