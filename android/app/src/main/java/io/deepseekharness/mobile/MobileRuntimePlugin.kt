@@ -2246,13 +2246,13 @@ class MobileRuntimePlugin : Plugin() {
             val rootGuardProfile = io.deepseekharness.mobile.shizuku.RootEngineAccess.guardProfile(context)
             val param = call.getString("param") ?: ""
             var rootExecutionGrant: io.deepseekharness.mobile.shizuku.RootExecutionGrant? = null
-            if (command == DeviceCommand.SHELL) {
+            if (command == DeviceCommand.SHELL && rootEngine) {
                 val assessment = io.deepseekharness.mobile.shizuku.RootCommandGuard.verifyPermitted(
                     script = param,
-                    profile = if (rootEngine) rootGuardProfile else io.deepseekharness.mobile.shizuku.RootCommandGuard.Profile.STRICT,
+                    profile = rootGuardProfile,
                     permissions = highRiskPermissions,
                 )
-                if (rootEngine && assessment.route == io.deepseekharness.mobile.shizuku.RootCommandGuard.ApprovalRoute.ALLOW) {
+                if (assessment.route == io.deepseekharness.mobile.shizuku.RootCommandGuard.ApprovalRoute.ALLOW) {
                     rootExecutionGrant = io.deepseekharness.mobile.shizuku.RootApprovalRegistry.grantDirect(param, assessment)
                 }
             }
@@ -2589,11 +2589,6 @@ class MobileRuntimePlugin : Plugin() {
                 allowMainDisplay = highRiskPermissions.isAllowed(
                     io.deepseekharness.mobile.shizuku.HighRiskCategory.VIRTUAL_SCREEN_UNRESTRICTED,
                 ),
-            )
-            io.deepseekharness.mobile.shizuku.RootCommandGuard.verifyPermitted(
-                script = requireNotNull(script),
-                profile = io.deepseekharness.mobile.shizuku.RootCommandGuard.Profile.STRICT,
-                permissions = highRiskPermissions,
             )
             val sessionId = controller.createTerminal("device", VIRTUAL_SCREEN_COLUMNS, VIRTUAL_SCREEN_ROWS)
             val result = try {

@@ -1395,7 +1395,7 @@ class RootSecurityTest {
     }
 
     @Test
-    fun `DeviceBridgeServer 在高危权限关闭时直接硬拦截 Root、shellApproved 与 Shizuku 通道`() {
+    fun `DeviceBridgeServer 只在 Root 通道应用高危权限护栏`() {
         val prevLauncher = RootCommandRunner.processLauncher
         val launched = mutableListOf<List<String>>()
         RootCommandRunner.processLauncher = { argv ->
@@ -1453,11 +1453,12 @@ class RootSecurityTest {
             assertEquals("ROOT_SECURITY_VIOLATION", approvedBlocked.getString("errorCode"))
             assertEquals(0, launched.size)
 
-            // 3. 总开关关闭：Shizuku shell 通道同样直接硬拦截（连 Shizuku 会话都不会建）
+            // 3. Shizuku 通道不使用 Root 静态护栏。测试未注入 Shizuku 实例，
+            //    因而应继续走通道并返回 SHIZUKU_UNAVAILABLE，而不是 ROOT_SECURITY_VIOLATION。
             useRoot = false
-            val shizukuBlocked = post("shell", "pm uninstall com.example.app")
-            assertFalse(shizukuBlocked.getBoolean("ok"))
-            assertEquals("ROOT_SECURITY_VIOLATION", shizukuBlocked.getString("errorCode"))
+            val shizukuUnavailable = post("shell", "latest=\$(ls /data/data 2>/dev/null | head -1); echo latest")
+            assertFalse(shizukuUnavailable.getBoolean("ok"))
+            assertEquals("SHIZUKU_UNAVAILABLE", shizukuUnavailable.getString("errorCode"))
 
             // 4. 开启总开关 + 开启 SYSTEM_PROPERTIES_WRITE 后，Root 最大档直接放行 setprop，但仍拦截未开启的 reboot
             useRoot = true
