@@ -48,6 +48,26 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.security.MessageDigest
 
+internal fun verifyShizukuExecution(
+    command: DeviceCommand,
+    script: String,
+    shellEnabled: Boolean,
+    permissions: HighRiskPermissions,
+    virtualScreenDisplayId: Int? = null,
+) {
+    DeviceCommand.requireShellRoute(command, rootUsable = false, shellEnabled = shellEnabled)
+    if (command == DeviceCommand.SHELL) {
+        RootCommandGuard.verifyShizukuPermitted(script, permissions)
+    }
+    if (virtualScreenDisplayId != null) {
+        VirtualScreenShellPolicy.resolveDisplayId(
+            virtualScreenDisplayId,
+            virtualScreenDisplayId,
+            allowMainDisplay = permissions.isAllowed(HighRiskCategory.VIRTUAL_SCREEN_UNRESTRICTED),
+        )
+    }
+}
+
 /**
  * 设备命令桥：把容器内 dsh 的工具调用转成宿主 Shizuku 执行。
  *
@@ -368,7 +388,16 @@ class DeviceBridgeServer(
                             allowMainDisplay = highRiskPermissions.isAllowed(HighRiskCategory.VIRTUAL_SCREEN_UNRESTRICTED),
                         )
                         RootCommandGuard.verifyShizukuPermitted(requireNotNull(script), permissions = highRiskPermissions)
-                        respondResult(output, runOneShot(DeviceCommand.SHELL, plan.command), plan.displayId)
+                        respondResult(
+                            output,
+                            runOneShot(
+                                DeviceCommand.SHELL,
+                                plan.command,
+                                shizukuScript = requireNotNull(script),
+                                virtualScreenDisplayId = plan.displayId,
+                            ),
+                            plan.displayId,
+                        )
                         return
                     }
                     // 访客侧任务状态的收单点（登记册 §5.5）。
@@ -613,6 +642,8 @@ class DeviceBridgeServer(
         rootGuardProfile: RootCommandGuard.Profile = RootCommandGuard.Profile.STRICT,
         rootExecutionGrant: RootExecutionGrant? = null,
         allowUnrestrictedFiles: Boolean = false,
+        shizukuScript: String = param,
+        virtualScreenDisplayId: Int? = null,
     ): io.deepseekharness.mobile.shizuku.DeviceCommandResult {
         // 根通道不建 Shizuku 会话：会话 ID 对这个分支没有意义（`execute` 会先于任何会话操作返回）。
         if (rootEngine) {
@@ -627,6 +658,37 @@ class DeviceBridgeServer(
                 allowUnrestrictedFiles = allowUnrestrictedFiles,
             )
         }
+        return runShizukuOneShot(
+            command = command,
+            param = param,
+            script = shizukuScript,
+            virtualScreenDisplayId = virtualScreenDisplayId,
+            allowUnrestrictedFiles = allowUnrestrictedFiles,
+            createSession = {
+                val shizukuRuntime = shizuku
+                    ?: throw RuntimeFailure("SHIZUKU_UNAVAILABLE", "Shizuku 设备通道尚未初始化")
+                shizukuRuntime.create(
+                    DEFAULT_COLUMNS,
+                    DEFAULT_ROWS,
+                    suppressPublicOutput = true,
+                    permitted = running::get,
+                    onSessionExit = { id -> runner.onSessionExit(id) },
+                    binderTimeoutSeconds = BRIDGE_BINDER_TIMEOUT_SECONDS,
+                )
+            },
+            closeSession = { shizuku?.close(it) },
+        )
+    }
+
+    internal fun runShizukuOneShot(
+        command: DeviceCommand,
+        param: String,
+        script: String = param,
+        virtualScreenDisplayId: Int? = null,
+        allowUnrestrictedFiles: Boolean = false,
+        createSession: () -> String,
+        closeSession: (String) -> Unit,
+    ): io.deepseekharness.mobile.shizuku.DeviceCommandResult {
         val acquired = try {
             shizukuSlots.tryAcquire(SHIZUKU_SLOT_WAIT_MS, TimeUnit.MILLISECONDS)
         } catch (error: InterruptedException) {
@@ -637,17 +699,16 @@ class DeviceBridgeServer(
             throw RuntimeFailure("DEVICE_COMMAND_BUSY", "Shizuku 设备通道正忙，请稍后重试或改用根通道")
         }
         try {
-            val shizukuRuntime = shizuku
-                ?: throw RuntimeFailure("SHIZUKU_UNAVAILABLE", "Shizuku 设备通道尚未初始化")
-            val sessionId = shizukuRuntime.create(
-                DEFAULT_COLUMNS,
-                DEFAULT_ROWS,
-                suppressPublicOutput = true,
-                permitted = running::get,
-                onSessionExit = { id -> runner.onSessionExit(id) },
-                binderTimeoutSeconds = BRIDGE_BINDER_TIMEOUT_SECONDS,
-            )
+            val sessionId = createSession()
             try {
+                // 等待槽位和 Binder 期间用户可能收紧授权，只在真正下发前读取最新值。
+                verifyShizukuExecution(
+                    command,
+                    script,
+                    shellEnabled(),
+                    currentHighRiskPermissions(),
+                    virtualScreenDisplayId,
+                )
                 return runner.execute(
                     sessionId,
                     command,
@@ -657,7 +718,7 @@ class DeviceBridgeServer(
                 )
             } finally {
                 try {
-                    shizukuRuntime.close(sessionId)
+                    closeSession(sessionId)
                 } catch (_: Throwable) {
                 }
             }

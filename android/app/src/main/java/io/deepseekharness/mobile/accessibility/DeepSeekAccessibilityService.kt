@@ -166,14 +166,7 @@ class DeepSeekAccessibilityService : AccessibilityService() {
             if (!AccessibilityAutomationStore.packageAllowed(this, packageName)) {
                 return failure("ACCESSIBILITY_PACKAGE_DENIED", "当前应用不在无障碍自动化白名单中")
             }
-            // 防 AI 自我提权（硬底线，不受 `accessibility_sensitive_windows` 开关放宽）：
-            // 禁止无障碍在 Root 警告确认页激活期间、或本应用高危权限开关页面上执行任何读取与操作。
-            if (io.deepseekharness.mobile.RootCommandApprovalActivity.activeApprovalWindowOpen) {
-                return failure("ACCESSIBILITY_SENSITIVE_WINDOW", "Root 高危命令警告确认页正在显示，禁止自动化操作")
-            }
-            if (packageName == AccessibilityAutomationPolicy.SELF_PACKAGE && containsSelfPrivilegeGuardWindow(root)) {
-                return failure("ACCESSIBILITY_SENSITIVE_WINDOW", "检测到本应用高危权限或根通道确认界面，禁止 AI 自行操作")
-            }
+            selfPrivilegeGuardReason(root)?.let { return failure("ACCESSIBILITY_SENSITIVE_WINDOW", it) }
             if (!allowSensitiveWindows() && containsSensitiveWindow(root)) return failure("ACCESSIBILITY_SENSITIVE_WINDOW", "检测到密码、验证码、支付或权限窗口，已拒绝自动化")
             when (command) {
                 "accessibilityTree" -> if (param.isBlank()) tree(root, packageName)
@@ -437,24 +430,29 @@ class DeepSeekAccessibilityService : AccessibilityService() {
 
     private fun performConfirmedAction(request: AccessibilityAutomationPolicy.ActionRequest): DeviceCommandResult {
         val now = SystemClock.elapsedRealtime()
-        if (isLockedOrScreenOff()) return failure("ACCESSIBILITY_DEVICE_LOCKED", "设备已锁定或屏幕未交互")
-        if (now - lastActionAt < ACTION_INTERVAL_MS) return failure("ACCESSIBILITY_RATE_LIMITED", "无障碍动作过于频繁，请稍后再试")
+        val burstUnlocked = allowLockscreenAndBurst()
+        if (!burstUnlocked && isLockedOrScreenOff()) return failure("ACCESSIBILITY_DEVICE_LOCKED", "设备已锁定或屏幕未交互")
+        if (!burstUnlocked && now - lastActionAt < ACTION_INTERVAL_MS) return failure("ACCESSIBILITY_RATE_LIMITED", "无障碍动作过于频繁，请稍后再试")
         val root = rootInActiveWindow ?: return failure("ACCESSIBILITY_WINDOW_UNAVAILABLE", "当前没有可读取的应用窗口")
         return try {
             val packageName = root.packageName?.toString().orEmpty()
             if (packageName != request.packageName || !AccessibilityAutomationStore.packageAllowed(this, packageName)) {
                 return failure("ACCESSIBILITY_PACKAGE_DENIED", "确认后前台应用已变化")
             }
-            if (containsSensitiveWindow(root)) return failure("ACCESSIBILITY_SENSITIVE_WINDOW", "确认后检测到敏感窗口")
+            selfPrivilegeGuardReason(root)?.let { return failure("ACCESSIBILITY_SENSITIVE_WINDOW", it) }
+            val sensitiveUnlocked = allowSensitiveWindows()
+            if (!sensitiveUnlocked && containsSensitiveWindow(root)) return failure("ACCESSIBILITY_SENSITIVE_WINDOW", "确认后检测到敏感窗口")
             val node = findByViewId(root, request.viewId)
                 ?: return failure("ACCESSIBILITY_NODE_NOT_FOUND", "确认后未找到唯一的目标节点")
             try {
-                if (node.packageName?.toString() != packageName || node.isPassword ||
-                AccessibilityAutomationPolicy.containsSensitiveText(node.viewIdResourceName)
+                if (node.packageName?.toString() != packageName || (!sensitiveUnlocked && (node.isPassword ||
+                    AccessibilityAutomationPolicy.containsSensitiveText(node.viewIdResourceName)))
                 ) return failure("ACCESSIBILITY_ACTION_REJECTED", "确认后目标节点不允许此操作")
                 val success = when (request.action) {
                     "click" -> node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    "setText" -> if (!node.isEditable || request.text == null || AccessibilityAutomationPolicy.containsSensitiveText(request.text)) false
+                    "setText" -> if (!node.isEditable || request.text == null ||
+                        (!sensitiveUnlocked && AccessibilityAutomationPolicy.containsSensitiveText(request.text))
+                    ) false
                     else node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, request.text)
                     })
@@ -534,6 +532,21 @@ class DeepSeekAccessibilityService : AccessibilityService() {
         return found
     }
 
+    /** 自我提权保护不受用户放开的普通敏感窗口权限影响，每条读写入口与最终执行都要重查。 */
+    private fun selfPrivilegeGuardReason(root: AccessibilityNodeInfo): String? {
+        if (io.deepseekharness.mobile.RootCommandApprovalActivity.activeApprovalWindowOpen) {
+            return "Root 高危命令警告确认页正在显示，禁止自动化操作"
+        }
+        val packageName = root.packageName?.toString().orEmpty()
+        if (packageName == AccessibilityAutomationPolicy.SELF_PACKAGE &&
+            ((io.deepseekharness.mobile.AppForeground.currentActivity() as? io.deepseekharness.mobile.MainActivity)?.highRiskSettingsVisible == true ||
+                containsSelfPrivilegeGuardWindow(root))
+        ) {
+            return "检测到本应用高危权限或根通道确认界面，禁止 AI 自行操作"
+        }
+        return null
+    }
+
     /** 扫描本应用窗口是否处于高危权限设置或 Root 确认页（有界遍历，不可被开关放开）。 */
     private fun containsSelfPrivilegeGuardWindow(root: AccessibilityNodeInfo): Boolean {
         var found = false
@@ -596,12 +609,9 @@ class DeepSeekAccessibilityService : AccessibilityService() {
         }
         val root = displayWindowRoot(displayId)
             ?: return denied("ACCESSIBILITY_WINDOW_UNAVAILABLE", "显示编号 $displayId 上没有可读取的窗口（窗口可能正在切换或刚重建，可稍后重试或先用截图）")
-        val displayPkg = root.packageName?.toString().orEmpty()
-        if (io.deepseekharness.mobile.RootCommandApprovalActivity.activeApprovalWindowOpen ||
-            (displayPkg == AccessibilityAutomationPolicy.SELF_PACKAGE && containsSelfPrivilegeGuardWindow(root))
-        ) {
+        selfPrivilegeGuardReason(root)?.let { reason ->
             root.recycle()
-            return denied("ACCESSIBILITY_SENSITIVE_WINDOW", "检测到本应用高危权限或根通道确认界面，禁止 AI 自行操作")
+            return denied("ACCESSIBILITY_SENSITIVE_WINDOW", reason)
         }
         if (!allowSensitiveWindows() && containsSensitiveWindow(root)) {
             root.recycle()
@@ -682,6 +692,16 @@ class DeepSeekAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         if (displayId <= 0) return null
         if (!allowLockscreenAndBurst() && isLockedOrScreenOff()) return null
+        val applicationRoot = displayWindowRoot(displayId) ?: return null
+        val guardReason = try {
+            selfPrivilegeGuardReason(applicationRoot)
+        } finally {
+            applicationRoot.recycle()
+        }
+        if (guardReason != null) {
+            denied("ACCESSIBILITY_SENSITIVE_WINDOW", guardReason)
+            return null
+        }
         val windows = windowsForDisplay(displayId) ?: return null
         var best: AccessibilityNodeInfo? = null
         var bestRank = Int.MAX_VALUE
@@ -916,6 +936,10 @@ class DeepSeekAccessibilityService : AccessibilityService() {
         var matched: AccessibilityNodeInfo? = null
         val ancestors = ArrayList<AccessibilityNodeInfo>()
         try {
+            selfPrivilegeGuardReason(root)?.let { reason ->
+                rejectWrite("ACCESSIBILITY_SENSITIVE_WINDOW")
+                return DisplayNodeActionResult(false, false, "none", errorCode = "ACCESSIBILITY_SENSITIVE_WINDOW", reason = reason)
+            }
             if (!allowSensitiveWindows() && containsSensitiveWindow(root)) {
                 rejectWrite("ACCESSIBILITY_SENSITIVE_WINDOW")
                 return DisplayNodeActionResult(false, false, "none", errorCode = "ACCESSIBILITY_SENSITIVE_WINDOW", reason = "检测到密码、验证码、支付或权限窗口，已拒绝操作")
@@ -1107,6 +1131,10 @@ class DeepSeekAccessibilityService : AccessibilityService() {
         var candidate: AccessibilityNodeInfo? = null
         var transferred = false
         try {
+            if (selfPrivilegeGuardReason(root) != null) {
+                rejectWrite("ACCESSIBILITY_SENSITIVE_WINDOW")
+                return null
+            }
             val sensitiveUnlocked = allowSensitiveWindows()
             if (!sensitiveUnlocked && containsSensitiveWindow(root)) {
                 rejectWrite("ACCESSIBILITY_SENSITIVE_WINDOW")

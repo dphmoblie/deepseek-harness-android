@@ -208,13 +208,44 @@ class AccessibilityAutomationPolicyTest {
         assertTrue(AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText("AI High-Risk File & Command Permissions"))
         assertTrue(AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText("AI 高リスクファイル・コマンド権限"))
         assertTrue(AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText("AI 고위험 파일 및 명령 권한"))
-        assertTrue(AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText("AI 高危操作控制"))
-        assertTrue(AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText("AI High-Risk Operation Controls"))
-        assertTrue(AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText("AI 高リスク操作制御"))
-        assertTrue(AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText("AI 고위험 작업 제어"))
-        assertTrue(AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText("允 许 放 行 高 危 操 作（总开关）"))
         assertTrue(AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText("【极危 Root 命令】"))
         assertFalse(AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText("开始新对话"))
         assertFalse(AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText("模型与外观设置"))
+    }
+
+    @Test
+    fun highRiskSettingsAddressIdentifiesOnlyTheActiveLocalPage() {
+        val localUrl = "https://localhost"
+        assertTrue(AccessibilityAutomationPolicy.isHighRiskSettingsAddress("$localUrl/#settings-security-high-risk", localUrl))
+        assertFalse(AccessibilityAutomationPolicy.isHighRiskSettingsAddress("$localUrl/#settings", localUrl))
+        assertFalse(AccessibilityAutomationPolicy.isHighRiskSettingsAddress("$localUrl/#settings-security", localUrl))
+        assertFalse(AccessibilityAutomationPolicy.isHighRiskSettingsAddress("https://example.com/#settings-security-high-risk", localUrl))
+        assertFalse(AccessibilityAutomationPolicy.isHighRiskSettingsAddress(null, localUrl))
+    }
+
+    @Test
+    fun highRiskSettingsTextFallbackRecognizesControlsWithoutBlockingMenuEntries() {
+        val labels = listOf(
+            "允许放行高危操作（总开关）",
+            "允許放行高危操作（總開關）",
+            "Allow high-risk operations (master switch)",
+            "高リスク操作の許可（マスタースイッチ）",
+            "고위험 작업 허용(마스터 스위치)",
+            "允 许 放 行 高 危 操 作（总开关）",
+        )
+        for (label in labels) {
+            assertTrue(label, AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText(label))
+        }
+        val menuEntries = listOf(
+            "AI 高危操作控制",
+            "系统权限引导与 AI 高危操作控制",
+            "系統權限引導與 AI 高危操作控制",
+            "System permission guide and AI high-risk operation controls",
+            "システム権限ガイドと AI 高リスク操作制御",
+            "시스템 권한 안내 및 AI 고위험 작업 제어",
+        )
+        for (entry in menuEntries) {
+            assertFalse(entry, AccessibilityAutomationPolicy.containsSelfPrivilegeGuardText(entry))
+        }
     }
 }

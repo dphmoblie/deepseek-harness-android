@@ -13,13 +13,16 @@ import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
-import android.widget.Toast
+import android.webkit.WebView
 import android.webkit.WebViewDatabase
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.getcapacitor.BridgeActivity
+import com.getcapacitor.BridgeWebViewClient
+import io.deepseekharness.mobile.accessibility.AccessibilityAutomationPolicy
 import io.deepseekharness.mobile.runtime.RuntimeSharedInbox
 import io.deepseekharness.mobile.runtime.RuntimeStore
 import io.deepseekharness.mobile.runtime.SharedFileImportBatch
@@ -49,6 +52,10 @@ import java.util.concurrent.Executors
  */
 class MainActivity : BridgeActivity() {
     private var bridgeCreated = false
+    @Volatile
+    internal var highRiskSettingsVisible = false
+        private set
+
     private val sharedImports by lazy { ViewModelProvider(this)[SharedImports::class.java] }
     private val fallbackFilePicker = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -62,6 +69,17 @@ class MainActivity : BridgeActivity() {
         registerPlugin(MobileRuntimePlugin::class.java)
         super.onCreate(savedInstanceState)
         bridgeCreated = true
+        bridge?.let { shellBridge ->
+            val localUrl = shellBridge.localUrl
+            // 外壳的 pushState 和前进/后退共用地址片段，滚动时也能识别当前页。
+            shellBridge.setWebViewClient(object : BridgeWebViewClient(shellBridge) {
+                override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    highRiskSettingsVisible = AccessibilityAutomationPolicy.isHighRiskSettingsAddress(url, localUrl)
+                }
+            })
+            highRiskSettingsVisible = AccessibilityAutomationPolicy.isHighRiskSettingsAddress(shellBridge.webView.url, localUrl)
+        }
         AppOrientationPreference.apply(this)
         AppWindowInsets.apply(this)
         if (savedInstanceState == null) handleExternalFileIntent(intent)

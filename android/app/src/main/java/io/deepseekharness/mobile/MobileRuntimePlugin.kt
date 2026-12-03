@@ -2246,29 +2246,33 @@ class MobileRuntimePlugin : Plugin() {
             val rootGuardProfile = io.deepseekharness.mobile.shizuku.RootEngineAccess.guardProfile(context)
             val param = call.getString("param") ?: ""
             var rootExecutionGrant: io.deepseekharness.mobile.shizuku.RootExecutionGrant? = null
-            if (command == DeviceCommand.SHELL) {
-                if (rootEngine) {
-                    val assessment = io.deepseekharness.mobile.shizuku.RootCommandGuard.classify(param, rootGuardProfile)
-                    if (assessment.route == io.deepseekharness.mobile.shizuku.RootCommandGuard.ApprovalRoute.ALLOW) {
-                        rootExecutionGrant = io.deepseekharness.mobile.shizuku.RootApprovalRegistry.grantDirect(param, assessment)
-                    }
-                } else {
-                    io.deepseekharness.mobile.shizuku.RootCommandGuard.verifyShizukuPermitted(param, permissions = highRiskPermissions)
+            if (command == DeviceCommand.SHELL && rootEngine) {
+                val assessment = io.deepseekharness.mobile.shizuku.RootCommandGuard.classify(param, rootGuardProfile)
+                if (assessment.route == io.deepseekharness.mobile.shizuku.RootCommandGuard.ApprovalRoute.ALLOW) {
+                    rootExecutionGrant = io.deepseekharness.mobile.shizuku.RootApprovalRegistry.grantDirect(param, assessment)
                 }
             }
-            val result = RuntimeHost.deviceCommands()
-                .execute(
-                    sessionId,
+            val deviceCommands = RuntimeHost.deviceCommands()
+            if (!rootEngine) {
+                verifyShizukuExecution(
                     command,
                     param,
-                    DEVICE_COMMAND_TIMEOUT_MS,
-                    useRootEngine = rootEngine,
-                    rootGuardProfile = rootGuardProfile,
-                    rootExecutionGrant = rootExecutionGrant,
-                    allowUnrestrictedFiles = highRiskPermissions.isAllowed(
-                        io.deepseekharness.mobile.shizuku.HighRiskCategory.DEVICE_FILE_UNRESTRICTED,
-                    ),
+                    io.deepseekharness.mobile.shizuku.DeviceShellAccess.enabled(context),
+                    io.deepseekharness.mobile.shizuku.HighRiskPermissionStore.status(context),
                 )
+            }
+            val result = deviceCommands.execute(
+                sessionId,
+                command,
+                param,
+                DEVICE_COMMAND_TIMEOUT_MS,
+                useRootEngine = rootEngine,
+                rootGuardProfile = rootGuardProfile,
+                rootExecutionGrant = rootExecutionGrant,
+                allowUnrestrictedFiles = highRiskPermissions.isAllowed(
+                    io.deepseekharness.mobile.shizuku.HighRiskCategory.DEVICE_FILE_UNRESTRICTED,
+                ),
+            )
             JSObject()
                 .put("ok", result.ok)
                 .put("exitCode", result.exitCode)
@@ -2587,8 +2591,15 @@ class MobileRuntimePlugin : Plugin() {
             )
             val sessionId = controller.createTerminal("device", VIRTUAL_SCREEN_COLUMNS, VIRTUAL_SCREEN_ROWS)
             val result = try {
-                RuntimeHost.deviceCommands()
-                    .execute(sessionId, DeviceCommand.SHELL, plan.command, DEVICE_COMMAND_TIMEOUT_MS)
+                val deviceCommands = RuntimeHost.deviceCommands()
+                verifyShizukuExecution(
+                    DeviceCommand.SHELL,
+                    requireNotNull(script),
+                    io.deepseekharness.mobile.shizuku.DeviceShellAccess.enabled(context),
+                    io.deepseekharness.mobile.shizuku.HighRiskPermissionStore.status(context),
+                    plan.displayId,
+                )
+                deviceCommands.execute(sessionId, DeviceCommand.SHELL, plan.command, DEVICE_COMMAND_TIMEOUT_MS)
             } finally {
                 // 清理失败不覆盖已经拿到的执行结果（与桥里关闭一次性会话的处理一致）。
                 try {
