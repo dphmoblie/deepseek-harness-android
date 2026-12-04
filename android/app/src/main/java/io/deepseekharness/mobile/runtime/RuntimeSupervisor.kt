@@ -361,6 +361,8 @@ class RuntimeSupervisor(
             }
             harnessPort?.let { waitForPortRelease(it) }
             clearHarnessState()
+            // 正常停止已经完成残留进程和端口回收，下一次冷启动不必再次扫描 /proc。
+            staleHarnessReapedWhileIdle = true
             return@synchronized status.refreshIdle()
         } catch (failure: RuntimeFailure) {
             harnessAccess = null
@@ -422,6 +424,7 @@ class RuntimeSupervisor(
     /** 修改插件前回收旧进程，并确认监听端口已释放。 */
     fun preparePluginManagement() = synchronized(lock) {
         if (harnessProcess?.isAlive == true || isStarting()) throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness")
+        if (staleHarnessReapedWhileIdle) return@synchronized
         val port = store.installedManifest()?.harnessPort
         reapStaleHarness(port)
         port?.let { waitForPortRelease(it) }

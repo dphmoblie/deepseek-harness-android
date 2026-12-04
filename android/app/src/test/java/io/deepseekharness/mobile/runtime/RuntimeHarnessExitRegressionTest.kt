@@ -16,6 +16,19 @@ class RuntimeHarnessExitRegressionTest {
     }
 
     @Test
+    fun cleanStopMarksIdleProcessReapingCompleteForTheNextStart() {
+        val source = source("RuntimeSupervisor.kt")
+        val stop = source.indexOf("fun stop(): RuntimeStateSnapshot")
+        val prepare = source.indexOf("fun preparePluginManagement()", stop)
+        assertTrue(stop >= 0 && prepare > stop)
+        val stopBody = source.substring(stop, prepare)
+        val prepareBody = source.substring(prepare, source.indexOf("fun access()", prepare))
+        assertTrue(stopBody.contains("waitForPortRelease"))
+        assertTrue(stopBody.contains("staleHarnessReapedWhileIdle = true"))
+        assertTrue(prepareBody.contains("if (staleHarnessReapedWhileIdle) return@synchronized"))
+    }
+
+    @Test
     fun oldExitCallbacksCannotClearOrPublishAfterANewStart() {
         val source = source("RuntimeSupervisor.kt")
         val start = source.indexOf("private fun onHarnessExited(process: Process, manifest: RuntimeManifest) = synchronized(lock) {")

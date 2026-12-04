@@ -1,6 +1,7 @@
 package io.deepseekharness.mobile.runtime
 
 import java.io.File
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -57,6 +58,17 @@ class RuntimeGuestVerificationWiringTest {
             verify.contains("lookup.fromCache && guestVerification.allowsSkip(lookup.profile.key)"),
         )
         assertTrue("探测失败必须让缓存失效", verify.contains("guestVerification.invalidate()"))
+    }
+
+    @Test
+    fun `normal stop preserves the verified cache for the next launch`() {
+        val source = source("RuntimeSupervisor.kt")
+        val stop = source.indexOf("fun stop(): RuntimeStateSnapshot")
+        val end = source.indexOf("fun isRunning()", stop)
+        assertTrue(stop >= 0 && end > stop)
+        val body = source.substring(stop, end)
+        assertTrue(body.contains("status.refreshIdle()"))
+        assertFalse(body.contains("invalidateGuestVerification()"))
     }
 
     @Test
