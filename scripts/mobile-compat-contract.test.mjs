@@ -917,6 +917,14 @@ test('background keep-alive delegates the shared runtime and never claims to def
   assert.doesNotMatch(runtimeStore, /KEY_RUNTIME_[A-Z_]+ = "[^"]*(credential|password|token|api_key)/)
 })
 
+test('declares Android 17 loopback access for external OAuth callbacks', async () => {
+  const manifest = await readFile(
+    resolve(appRoot, 'android/app/src/main/AndroidManifest.xml'),
+    'utf8',
+  )
+  assert.match(manifest, /android:name="android\.permission\.USE_LOOPBACK_INTERFACE"/)
+})
+
 test('keep-alive keeps the device bridge process-scoped and the notification entry non-destructive', async () => {
   const manifest = await readFile(
     resolve(appRoot, 'android/app/src/main/AndroidManifest.xml'),

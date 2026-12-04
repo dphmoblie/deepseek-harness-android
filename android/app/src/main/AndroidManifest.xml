@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 17 跨应用 OAuth 回调需要显式允许使用回环接口。 -->
+    <uses-permission android:name="android.permission.USE_LOOPBACK_INTERFACE" />
     <!-- 用于用户按应用名称选择自动化白名单，不上传或记录完整应用清单。 -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
     <!-- 国产 ROM（HyperOS / MagicOS / ColorOS / OriginOS 等，T/TAF 108-2022）在
