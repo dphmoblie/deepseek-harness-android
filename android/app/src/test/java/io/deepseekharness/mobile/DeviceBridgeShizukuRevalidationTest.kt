@@ -80,6 +80,88 @@ class DeviceBridgeShizukuRevalidationTest {
     }
 
     @Test
+    fun `到达延迟写入器后撤销命令权限仍不产生写入`() {
+        for (revoked in listOf(HighRiskPermissions.ALL_DISABLED, HighRiskPermissions(enabled = true))) {
+            val permissions = AtomicReference(allowed)
+            val writes = AtomicInteger()
+            var writerReached = false
+            var closed = false
+            val bridge = bridge(permissions::get, writes, beforePrepare = {
+                writerReached = true
+                permissions.set(revoked)
+            })
+            try {
+                assertEquals("ROOT_SECURITY_VIOLATION", failureCode {
+                    bridge.runShizukuOneShot(
+                        DeviceCommand.SHELL,
+                        script,
+                        createSession = { "fake-session" },
+                        closeSession = { closed = true },
+                    )
+                })
+                assertTrue(writerReached)
+                assertEquals(0, writes.get())
+                assertTrue(closed)
+            } finally {
+                bridge.stop()
+            }
+        }
+    }
+
+    @Test
+    fun `延迟写入前撤销文件权限会恢复投递区与大小限制`() {
+        val filesAllowed = HighRiskPermissions(
+            enabled = true,
+            categories = mapOf(HighRiskCategory.DEVICE_FILE_UNRESTRICTED to true),
+        )
+        val mediumContent = Base64.getEncoder().encodeToString(ByteArray(129 * 1024))
+        for (revoked in listOf(HighRiskPermissions.ALL_DISABLED, HighRiskPermissions(enabled = true))) {
+            val permissions = AtomicReference(filesAllowed)
+            val writes = AtomicInteger()
+            var writerReached = false
+            val closes = AtomicInteger()
+            val bridge = bridge(permissions::get, writes, beforePrepare = {
+                writerReached = true
+                permissions.set(revoked)
+            })
+            try {
+                for ((command, param) in listOf(
+                    DeviceCommand.FILE_LIST to """{"root":"device","path":""}""",
+                    DeviceCommand.FILE_UPLOAD to """{"root":"outbox","path":"medium.bin","contentBase64":"$mediumContent"}""",
+                )) {
+                    permissions.set(filesAllowed)
+                    writerReached = false
+                    assertEquals("DEVICE_FILE_INVALID", failureCode {
+                        bridge.runShizukuOneShot(
+                            command,
+                            param,
+                            createSession = { "fake-session" },
+                            closeSession = { closes.incrementAndGet() },
+                        )
+                    })
+                    assertTrue(writerReached)
+                }
+                assertEquals(0, writes.get())
+                assertEquals(2, closes.get())
+
+                // 撤权只收回额外范围，普通投递区小文件仍可交给假写入器。
+                assertEquals("TEST_RUNNER_REACHED", failureCode {
+                    bridge.runShizukuOneShot(
+                        DeviceCommand.FILE_UPLOAD,
+                        """{"root":"outbox","path":"small.txt","contentBase64":"b2s="}""",
+                        createSession = { "fake-session" },
+                        closeSession = { closes.incrementAndGet() },
+                    )
+                })
+                assertEquals(1, writes.get())
+                assertEquals(3, closes.get())
+            } finally {
+                bridge.stop()
+            }
+        }
+    }
+
+    @Test
     fun `会话创建后关闭 AI Shell 会拒绝 Shell 与后台任务`() {
         for (command in listOf(DeviceCommand.SHELL, DeviceCommand.BACKGROUND_TASKS)) {
             var shellEnabled = true
@@ -135,8 +217,8 @@ class DeviceBridgeShizukuRevalidationTest {
         val original = "echo ready"
         val synthesized = "display_id=\$(echo 38); $original"
         var written = ""
-        val runner = DeviceCommandRunner { _, data ->
-            written = String(Base64.getDecoder().decode(data), Charsets.US_ASCII)
+        val runner = DeviceCommandRunner { _, prepareData ->
+            written = String(prepareData(), Charsets.US_ASCII)
             throw RuntimeFailure("TEST_RUNNER_REACHED", "测试写入器只记录文本，不执行命令")
         }
         val bridge = DeviceBridgeServer(null, runner, "T".repeat(43), shellEnabled = { true })
@@ -161,9 +243,12 @@ class DeviceBridgeShizukuRevalidationTest {
         permissions: () -> HighRiskPermissions,
         writes: AtomicInteger,
         shellEnabled: () -> Boolean = { true },
+        beforePrepare: () -> Unit = {},
     ) = DeviceBridgeServer(
         shizuku = null,
-        runner = DeviceCommandRunner { _, _ ->
+        runner = DeviceCommandRunner { _, prepareData ->
+            beforePrepare()
+            prepareData()
             writes.incrementAndGet()
             throw RuntimeFailure("TEST_RUNNER_REACHED", "测试写入器不执行命令")
         },

@@ -115,7 +115,7 @@ data class DeviceCommandResult(
 )
 
 class DeviceCommandRunner(
-    private val writer: (sessionId: String, dataBase64: String) -> Unit,
+    private val writer: (sessionId: String, prepareData: () -> ByteArray) -> Unit,
 ) {
     private class Pending(val requestId: String, val command: DeviceCommand) {
         val buffer = StringBuilder()
@@ -142,6 +142,8 @@ class DeviceCommandRunner(
      * [useRootEngine] 为真且命令是 [DeviceCommand.SHELL] 时，**不走 Shizuku 会话**：
      * `su -c` 由应用进程自己起（见 [RootCommandRunner] 的类注释），因为「谁执行 su」决定了
      * 命名空间生命周期、`/dev/block` 遮蔽与 KernelSU App Profile 判定的归属。
+     *
+     * [authorizeShizukuWrite] 在写入器完成等待后校验授权，并返回本次的文件通道放行状态。
      */
     fun execute(
         sessionId: String,
@@ -151,7 +153,7 @@ class DeviceCommandRunner(
         useRootEngine: Boolean = false,
         rootGuardProfile: RootCommandGuard.Profile = RootCommandGuard.Profile.STRICT,
         rootExecutionGrant: RootExecutionGrant? = null,
-        allowUnrestrictedFiles: Boolean = false,
+        authorizeShizukuWrite: () -> Boolean = { false },
     ): DeviceCommandResult {
         if (useRootEngine && command == DeviceCommand.SHELL) {
             return executeOnRootEngine(param, timeoutMs, rootGuardProfile, rootExecutionGrant)
@@ -161,11 +163,13 @@ class DeviceCommandRunner(
             throw RuntimeFailure("DEVICE_COMMAND_BUSY", "设备 Shell 会话正忙")
         }
         try {
-            val input = buildInput(pending.requestId, command, param, allowUnrestrictedFiles)
             // 不再有 stty -echo / 固定 sleep / 清空缓冲的时序：那套做法既关不掉 mksh 行编辑器的
             // 自带回显，又引入竞态（sleep 结束前到达的输出会被误清）。现在解析只认 shell 内部
             // 展开的双哨兵，回显既不能伪造标记，也不会落进两个标记之间的 payload。
-            writer(sessionId, Base64.getEncoder().encodeToString(input.toByteArray(Charsets.US_ASCII)))
+            writer(sessionId) {
+                val allowUnrestrictedFiles = authorizeShizukuWrite()
+                buildInput(pending.requestId, command, param, allowUnrestrictedFiles).toByteArray(Charsets.US_ASCII)
+            }
             return try {
                 pending.done.get(timeoutMs, TimeUnit.MILLISECONDS)
             } catch (_: TimeoutException) {

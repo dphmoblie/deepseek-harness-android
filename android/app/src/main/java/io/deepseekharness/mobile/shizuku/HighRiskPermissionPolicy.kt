@@ -202,10 +202,10 @@ object HighRiskPermissionStore {
 
     fun status(context: Context?): HighRiskPermissions {
         if (context == null) return HighRiskPermissions.ALL_DISABLED
-        val prefs = preferences(context)
-        val enabled = prefs.getBoolean(KEY_MASTER_ENABLED, false)
+        val values = preferences(context).all
+        val enabled = values[KEY_MASTER_ENABLED] == true
         val categories = HighRiskCategory.entries.associateWith { category ->
-            prefs.getBoolean(KEY_CATEGORY_PREFIX + category.wireValue, false)
+            values[KEY_CATEGORY_PREFIX + category.wireValue] == true
         }
         return HighRiskPermissions(enabled = enabled, categories = categories)
     }

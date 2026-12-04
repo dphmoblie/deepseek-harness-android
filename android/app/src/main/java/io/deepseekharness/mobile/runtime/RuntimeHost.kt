@@ -239,10 +239,10 @@ object RuntimeHost {
      * 写入目标在调用时解析，因此运行时被释放并以新实例重建后依然指向当前运行时。
      */
     fun deviceCommands(): DeviceCommandRunner = lock.withLock {
-        deviceCommands ?: DeviceCommandRunner { sessionId, dataBase64 ->
+        deviceCommands ?: DeviceCommandRunner { sessionId, prepareData ->
             val current = controller
                 ?: throw RuntimeFailure("RUNTIME_CLOSED", "本机运行时正在关闭")
-            current.writeTerminal(sessionId, dataBase64)
+            current.writeDeviceCommand(sessionId, prepareData)
         }.also { deviceCommands = it }
     }
 

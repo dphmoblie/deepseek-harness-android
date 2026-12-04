@@ -11,6 +11,17 @@ const plugin = await read(base + 'MobileRuntimePlugin.kt')
 const controller = await read(base + 'runtime/MobileRuntimeController.kt')
 const accessibility = await read(base + 'accessibility/DeepSeekAccessibilityService.kt')
 
+test('Shizuku 命令跨过生命周期锁与服务连接等待后才复核并生成输入', async () => {
+  const [host, shizuku] = await Promise.all([
+    read(base + 'runtime/RuntimeHost.kt'),
+    read(base + 'shizuku/ShizukuRuntime.kt'),
+  ])
+  assert.match(host, /DeviceCommandRunner \{ sessionId, prepareData ->[\s\S]*?current\.writeDeviceCommand\(sessionId, prepareData\)/u)
+  assert.match(controller, /fun writeDeviceCommand\([^)]*\(\) -> ByteArray\) = lifecycleLock\.withLock \{\s*ensureOpen\(\)\s*terminals\.shizuku\.writeDeviceCommand\(sessionId, prepareData\)/u)
+  assert.match(shizuku, /fun writeDeviceCommand\([^)]*\(\) -> ByteArray\) \{\s*requireSession\(sessionId\)\s*sendInput\(sessionId\) \{ prepareData\(\)/u)
+  assert.match(shizuku, /private fun sendInput\([^)]*\(\) -> ByteArray\) \{\s*try \{\s*val service = requireService\(\)\s*(?:\/\/[^\n]*\s*)?service\.write\(sessionId, prepareData\(\)\)/u)
+})
+
 test('Harness open captures its deadline before queueing and stop/reset/destroy invalidate pending opens', async () => {
   const open = plugin.slice(plugin.indexOf('fun openHarness('), plugin.indexOf('fun testModelConnectivity('))
   assert.ok(open.indexOf('harnessOpenRequests.accept()') < open.indexOf('execute(call)'))

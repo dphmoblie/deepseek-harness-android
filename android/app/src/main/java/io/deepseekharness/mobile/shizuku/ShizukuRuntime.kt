@@ -555,11 +555,26 @@ class ShizukuRuntime(
 
     fun write(sessionId: String, data: ByteArray) {
         requireSession(sessionId)
+        validateTerminalInput(data)
+        sendInput(sessionId) { data }
+    }
+
+    internal fun writeDeviceCommand(sessionId: String, prepareData: () -> ByteArray) {
+        requireSession(sessionId)
+        sendInput(sessionId) { prepareData().also(::validateTerminalInput) }
+    }
+
+    private fun validateTerminalInput(data: ByteArray) {
         if (data.isEmpty() || data.size > RuntimeLimits.MAX_TERMINAL_INPUT_BYTES) {
             throw RuntimeFailure("TERMINAL_INPUT_INVALID", "终端输入长度无效")
         }
+    }
+
+    private fun sendInput(sessionId: String, prepareData: () -> ByteArray) {
         try {
-            requireService().write(sessionId, data)
+            val service = requireService()
+            // 重连等待可能跨过撤权。先取得服务，再生成已复核的命令。
+            service.write(sessionId, prepareData())
         } catch (error: RemoteException) {
             throw RuntimeFailure("TERMINAL_WRITE_FAILED", "无法写入设备 Shell", error)
         }

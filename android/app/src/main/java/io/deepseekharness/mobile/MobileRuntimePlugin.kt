@@ -2242,7 +2242,6 @@ class MobileRuntimePlugin : Plugin() {
             if (!rootEngine && !controller.hasDeviceSession(sessionId)) {
                 throw RuntimeFailure("SESSION_NOT_FOUND", "设备 Shell 会话不存在或已结束")
             }
-            val highRiskPermissions = io.deepseekharness.mobile.shizuku.HighRiskPermissionStore.status(context)
             val rootGuardProfile = io.deepseekharness.mobile.shizuku.RootEngineAccess.guardProfile(context)
             val param = call.getString("param") ?: ""
             var rootExecutionGrant: io.deepseekharness.mobile.shizuku.RootExecutionGrant? = null
@@ -2253,7 +2252,7 @@ class MobileRuntimePlugin : Plugin() {
                 }
             }
             val deviceCommands = RuntimeHost.deviceCommands()
-            if (!rootEngine) {
+            val authorizeShizukuWrite = {
                 verifyShizukuExecution(
                     command,
                     param,
@@ -2261,6 +2260,7 @@ class MobileRuntimePlugin : Plugin() {
                     io.deepseekharness.mobile.shizuku.HighRiskPermissionStore.status(context),
                 )
             }
+            if (!rootEngine) authorizeShizukuWrite()
             val result = deviceCommands.execute(
                 sessionId,
                 command,
@@ -2269,9 +2269,7 @@ class MobileRuntimePlugin : Plugin() {
                 useRootEngine = rootEngine,
                 rootGuardProfile = rootGuardProfile,
                 rootExecutionGrant = rootExecutionGrant,
-                allowUnrestrictedFiles = highRiskPermissions.isAllowed(
-                    io.deepseekharness.mobile.shizuku.HighRiskCategory.DEVICE_FILE_UNRESTRICTED,
-                ),
+                authorizeShizukuWrite = authorizeShizukuWrite,
             )
             JSObject()
                 .put("ok", result.ok)
@@ -2592,14 +2590,23 @@ class MobileRuntimePlugin : Plugin() {
             val sessionId = controller.createTerminal("device", VIRTUAL_SCREEN_COLUMNS, VIRTUAL_SCREEN_ROWS)
             val result = try {
                 val deviceCommands = RuntimeHost.deviceCommands()
-                verifyShizukuExecution(
+                val authorizeShizukuWrite = {
+                    verifyShizukuExecution(
+                        DeviceCommand.SHELL,
+                        requireNotNull(script),
+                        io.deepseekharness.mobile.shizuku.DeviceShellAccess.enabled(context),
+                        io.deepseekharness.mobile.shizuku.HighRiskPermissionStore.status(context),
+                        plan.displayId,
+                    )
+                }
+                authorizeShizukuWrite()
+                deviceCommands.execute(
+                    sessionId,
                     DeviceCommand.SHELL,
-                    requireNotNull(script),
-                    io.deepseekharness.mobile.shizuku.DeviceShellAccess.enabled(context),
-                    io.deepseekharness.mobile.shizuku.HighRiskPermissionStore.status(context),
-                    plan.displayId,
+                    plan.command,
+                    DEVICE_COMMAND_TIMEOUT_MS,
+                    authorizeShizukuWrite = authorizeShizukuWrite,
                 )
-                deviceCommands.execute(sessionId, DeviceCommand.SHELL, plan.command, DEVICE_COMMAND_TIMEOUT_MS)
             } finally {
                 // 清理失败不覆盖已经拿到的执行结果（与桥里关闭一次性会话的处理一致）。
                 try {

@@ -833,6 +833,11 @@ class MobileRuntimeController(
         terminals.write(sessionId, dataBase64)
     }
 
+    internal fun writeDeviceCommand(sessionId: String, prepareData: () -> ByteArray) = lifecycleLock.withLock {
+        ensureOpen()
+        terminals.shizuku.writeDeviceCommand(sessionId, prepareData)
+    }
+
     fun resizeTerminal(sessionId: String, columns: Int, rows: Int) = lifecycleLock.withLock {
         ensureOpen()
         terminals.resize(sessionId, columns, rows)

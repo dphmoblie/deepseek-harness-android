@@ -54,7 +54,7 @@ internal fun verifyShizukuExecution(
     shellEnabled: Boolean,
     permissions: HighRiskPermissions,
     virtualScreenDisplayId: Int? = null,
-) {
+): Boolean {
     DeviceCommand.requireShellRoute(command, rootUsable = false, shellEnabled = shellEnabled)
     if (command == DeviceCommand.SHELL) {
         RootCommandGuard.verifyShizukuPermitted(script, permissions)
@@ -66,6 +66,7 @@ internal fun verifyShizukuExecution(
             allowMainDisplay = permissions.isAllowed(HighRiskCategory.VIRTUAL_SCREEN_UNRESTRICTED),
         )
     }
+    return permissions.isAllowed(HighRiskCategory.DEVICE_FILE_UNRESTRICTED)
 }
 
 /**
@@ -453,7 +454,7 @@ class DeviceBridgeServer(
                         val localResult = LocalDeviceFileStore.tryExecute(
                             command,
                             param,
-                            allowUnrestricted = allowUnrestrictedFiles,
+                            allowUnrestricted = currentHighRiskPermissions().isAllowed(HighRiskCategory.DEVICE_FILE_UNRESTRICTED),
                         )
                         if (localResult != null) {
                             respondResult(output, localResult)
@@ -500,7 +501,7 @@ class DeviceBridgeServer(
                         validateShellScript(param)
                         RootCommandGuard.verifyShizukuPermitted(param, permissions = highRiskPermissions)
                     }
-                    respondResult(output, runOneShot(command, param, allowUnrestrictedFiles = allowUnrestrictedFiles))
+                    respondResult(output, runOneShot(command, param))
                 } catch (error: Throwable) {
                     val failure = error as? RuntimeFailure
                     val code = failure?.code ?: "BRIDGE_FAILED"
@@ -641,7 +642,6 @@ class DeviceBridgeServer(
         rootEngine: Boolean = false,
         rootGuardProfile: RootCommandGuard.Profile = RootCommandGuard.Profile.STRICT,
         rootExecutionGrant: RootExecutionGrant? = null,
-        allowUnrestrictedFiles: Boolean = false,
         shizukuScript: String = param,
         virtualScreenDisplayId: Int? = null,
     ): io.deepseekharness.mobile.shizuku.DeviceCommandResult {
@@ -655,7 +655,6 @@ class DeviceBridgeServer(
                 useRootEngine = true,
                 rootGuardProfile = rootGuardProfile,
                 rootExecutionGrant = rootExecutionGrant,
-                allowUnrestrictedFiles = allowUnrestrictedFiles,
             )
         }
         return runShizukuOneShot(
@@ -663,7 +662,6 @@ class DeviceBridgeServer(
             param = param,
             script = shizukuScript,
             virtualScreenDisplayId = virtualScreenDisplayId,
-            allowUnrestrictedFiles = allowUnrestrictedFiles,
             createSession = {
                 val shizukuRuntime = shizuku
                     ?: throw RuntimeFailure("SHIZUKU_UNAVAILABLE", "Shizuku 设备通道尚未初始化")
@@ -685,7 +683,6 @@ class DeviceBridgeServer(
         param: String,
         script: String = param,
         virtualScreenDisplayId: Int? = null,
-        allowUnrestrictedFiles: Boolean = false,
         createSession: () -> String,
         closeSession: (String) -> Unit,
     ): io.deepseekharness.mobile.shizuku.DeviceCommandResult {
@@ -701,20 +698,17 @@ class DeviceBridgeServer(
         try {
             val sessionId = createSession()
             try {
-                // 等待槽位和 Binder 期间用户可能收紧授权，只在真正下发前读取最新值。
-                verifyShizukuExecution(
-                    command,
-                    script,
-                    shellEnabled(),
-                    currentHighRiskPermissions(),
-                    virtualScreenDisplayId,
-                )
+                val authorizeShizukuWrite = {
+                    verifyShizukuExecution(command, script, shellEnabled(), currentHighRiskPermissions(), virtualScreenDisplayId)
+                }
+                // 保留建会话后的快速拒绝；运行器在最终准备载荷时还会重新读取授权。
+                authorizeShizukuWrite()
                 return runner.execute(
                     sessionId,
                     command,
                     param,
                     COMMAND_TIMEOUT_MS,
-                    allowUnrestrictedFiles = allowUnrestrictedFiles,
+                    authorizeShizukuWrite = authorizeShizukuWrite,
                 )
             } finally {
                 try {

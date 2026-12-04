@@ -203,8 +203,8 @@ class DeviceCommandRunnerTest {
     fun pollutedEchoStillYieldsACleanResult() {
         val sessionId = "session-clean"
         val injected = CompletableFuture<String>()
-        val polling = DeviceCommandRunner { _, data ->
-            injected.complete(String(Base64.getDecoder().decode(data), Charsets.UTF_8))
+        val polling = DeviceCommandRunner { _, prepareData ->
+            injected.complete(prepareData().toString(Charsets.UTF_8))
         }
         val result = CompletableFuture.supplyAsync {
             polling.execute(sessionId, DeviceCommand.DEVICE_INFO, "", TimeUnit.SECONDS.toMillis(5))
@@ -229,8 +229,8 @@ class DeviceCommandRunnerTest {
     fun sessionExitEndsAnIncompleteCommandWithAControlledError() {
         val sessionId = "session-lost"
         val injected = CompletableFuture<String>()
-        val polling = DeviceCommandRunner { _, data ->
-            injected.complete(String(Base64.getDecoder().decode(data), Charsets.UTF_8))
+        val polling = DeviceCommandRunner { _, prepareData ->
+            injected.complete(prepareData().toString(Charsets.UTF_8))
         }
         val result = CompletableFuture.supplyAsync {
             polling.execute(sessionId, DeviceCommand.UI_DUMP, "", TimeUnit.SECONDS.toMillis(30))
@@ -339,8 +339,8 @@ class DeviceCommandRunnerTest {
         for (withBegin in listOf(false, true)) {
             val sessionId = "session-guidance-$withBegin"
             val injected = CompletableFuture<String>()
-            val polling = DeviceCommandRunner { _, data ->
-                injected.complete(String(Base64.getDecoder().decode(data), Charsets.UTF_8))
+            val polling = DeviceCommandRunner { _, prepareData ->
+                injected.complete(prepareData().toString(Charsets.UTF_8))
             }
             val result = CompletableFuture.supplyAsync {
                 polling.execute(sessionId, DeviceCommand.UI_DUMP, "", TimeUnit.SECONDS.toMillis(30))
@@ -372,8 +372,8 @@ class DeviceCommandRunnerTest {
     fun teardownKeepsPluginDestroyedAndExplainsTheNextStep() {
         val sessionId = "session-teardown-guidance"
         val injected = CompletableFuture<String>()
-        val polling = DeviceCommandRunner { _, data ->
-            injected.complete(String(Base64.getDecoder().decode(data), Charsets.UTF_8))
+        val polling = DeviceCommandRunner { _, prepareData ->
+            injected.complete(prepareData().toString(Charsets.UTF_8))
         }
         val result = CompletableFuture.supplyAsync {
             polling.execute(sessionId, DeviceCommand.UI_DUMP, "", TimeUnit.SECONDS.toMillis(30))
@@ -395,8 +395,8 @@ class DeviceCommandRunnerTest {
     ): DeviceCommandResult {
         val sessionId = "session-exit-$command-$exitCode-${payload.length}"
         val injected = CompletableFuture<String>()
-        val polling = DeviceCommandRunner { _, data ->
-            injected.complete(String(Base64.getDecoder().decode(data), Charsets.UTF_8))
+        val polling = DeviceCommandRunner { _, prepareData ->
+            injected.complete(prepareData().toString(Charsets.UTF_8))
         }
         val result = CompletableFuture.supplyAsync {
             polling.execute(sessionId, command, "", TimeUnit.SECONDS.toMillis(5))
