@@ -29,6 +29,7 @@
 
 ## 目录
 
+- [界面预览](#界面预览)
 - [功能特性](#功能特性)
 - [工作原理](#工作原理)
 - [安装与首次配置](#安装与首次配置)
@@ -41,6 +42,12 @@
 - [项目数据](#项目数据)
 - [许可证](#许可证)
 - [相关文档](#相关文档)
+
+## 界面预览
+
+| 首页与会话工作区 | 插件管理 | 设置中心 | 外观与显示 |
+| :---: | :---: | :---: | :---: |
+| ![首页与会话工作区](docs/images/screenshots/home.png) | ![插件管理](docs/images/screenshots/plugins.png) | ![设置中心](docs/images/screenshots/settings.png) | ![外观与显示](docs/images/screenshots/appearance.png) |
 
 ## 功能特性
 
