@@ -29,6 +29,7 @@
 
 ## 目錄
 
+- [介面預覽](#介面預覽)
 - [功能特色](#功能特色)
 - [運作原理](#運作原理)
 - [安裝與首次設定](#安裝與首次設定)
@@ -41,6 +42,12 @@
 - [專案數據](#專案數據)
 - [授權條款](#授權條款)
 - [相關文件](#相關文件)
+
+## 介面預覽
+
+| 首頁與工作階段區 | 外掛管理 | 設定中心 | 外觀與顯示 |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/images/screenshots/home.png" width="200" alt="首頁與工作階段區"> | <img src="docs/images/screenshots/plugins.png" width="200" alt="外掛管理"> | <img src="docs/images/screenshots/settings.png" width="200" alt="設定中心"> | <img src="docs/images/screenshots/appearance.png" width="200" alt="外觀與顯示"> |
 
 ## 功能特色
 

@@ -29,6 +29,7 @@ No root access required. Ubuntu runs in userspace via [PRoot](https://github.com
 
 ## Contents
 
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [How It Works](#how-it-works)
 - [Installation and First-Time Setup](#installation-and-first-time-setup)
@@ -41,6 +42,12 @@ No root access required. Ubuntu runs in userspace via [PRoot](https://github.com
 - [Project Stats](#project-stats)
 - [License](#license)
 - [Related Documentation](#related-documentation)
+
+## Screenshots
+
+| Home & Sessions | Plugins | Settings | Appearance |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/images/screenshots/home.png" width="200" alt="Home & Sessions"> | <img src="docs/images/screenshots/plugins.png" width="200" alt="Plugins"> | <img src="docs/images/screenshots/settings.png" width="200" alt="Settings"> | <img src="docs/images/screenshots/appearance.png" width="200" alt="Appearance"> |
 
 ## Features
 

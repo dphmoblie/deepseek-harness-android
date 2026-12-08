@@ -47,7 +47,7 @@
 
 | 首页与会话工作区 | 插件管理 | 设置中心 | 外观与显示 |
 | :---: | :---: | :---: | :---: |
-| ![首页与会话工作区](docs/images/screenshots/home.png) | ![插件管理](docs/images/screenshots/plugins.png) | ![设置中心](docs/images/screenshots/settings.png) | ![外观与显示](docs/images/screenshots/appearance.png) |
+| <img src="docs/images/screenshots/home.png" width="200" alt="首页与会话工作区"> | <img src="docs/images/screenshots/plugins.png" width="200" alt="插件管理"> | <img src="docs/images/screenshots/settings.png" width="200" alt="设置中心"> | <img src="docs/images/screenshots/appearance.png" width="200" alt="外观与显示"> |
 
 ## 功能特性
 

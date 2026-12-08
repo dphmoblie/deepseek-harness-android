@@ -29,6 +29,7 @@ Root 権限は不要です。通常の Android 端末上で [PRoot](https://gith
 
 ## 目次
 
+- [スクリーンショット](#スクリーンショット)
 - [主な機能](#主な機能)
 - [動作の仕組み](#動作の仕組み)
 - [インストールと初期設定](#インストールと初期設定)
@@ -41,6 +42,12 @@ Root 権限は不要です。通常の Android 端末上で [PRoot](https://gith
 - [プロジェクト指標](#プロジェクト指標)
 - [ライセンス](#ライセンス)
 - [関連ドキュメント](#関連ドキュメント)
+
+## スクリーンショット
+
+| ホーム・セッション | プラグイン管理 | 設定 | 外観と表示 |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/images/screenshots/home.png" width="200" alt="ホーム・セッション"> | <img src="docs/images/screenshots/plugins.png" width="200" alt="プラグイン管理"> | <img src="docs/images/screenshots/settings.png" width="200" alt="設定"> | <img src="docs/images/screenshots/appearance.png" width="200" alt="外観と表示"> |
 
 ## 主な機能
 

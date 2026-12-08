@@ -29,6 +29,7 @@
 
 ## 목차
 
+- [화면 미리보기](#화면-미리보기)
 - [주요 기능](#주요-기능)
 - [동작 원리](#동작-원리)
 - [설치 및 초기 설정](#설치-및-초기-설정)
@@ -41,6 +42,12 @@
 - [프로젝트 지표](#프로젝트-지표)
 - [라이선스](#라이선스)
 - [관련 문서](#관련-문서)
+
+## 화면 미리보기
+
+| 홈 및 세션 | 플러그인 관리 | 설정 | 화면 및 테마 |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/images/screenshots/home.png" width="200" alt="홈 및 세션"> | <img src="docs/images/screenshots/plugins.png" width="200" alt="플러그인 관리"> | <img src="docs/images/screenshots/settings.png" width="200" alt="설정"> | <img src="docs/images/screenshots/appearance.png" width="200" alt="화면 및 테마"> |
 
 ## 주요 기능
 
