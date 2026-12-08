@@ -1,0 +1,3 @@
+- insert:
+    - id: companion-tools
+      name: '@deepseek-harness/dsh-companion'

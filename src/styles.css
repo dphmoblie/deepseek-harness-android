@@ -114,6 +114,201 @@
   --nav-specular: inset 0 1px 0 rgb(255 255 255 / 24%);
 }
 
+.companion-screen {
+  --companion-accent: var(--blue);
+  --companion-accent-soft: var(--blue-soft);
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.companion-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: linear-gradient(120deg, var(--companion-accent-soft), var(--surface));
+  color: var(--ink);
+  padding: 16px;
+}
+
+.companion-note > svg {
+  color: var(--companion-accent);
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.companion-note span,
+.companion-heading p {
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.companion-note span { color: var(--muted); }
+
+.companion-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.companion-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.companion-heading h2,
+.companion-heading p { margin: 0; }
+.companion-heading h2 { font-size: 1rem; }
+.companion-heading h2 + p { margin-top: 4px; }
+
+.companion-status {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.companion-status-success {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.companion-label {
+  color: var(--card-ink, var(--ink));
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.companion-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+  color: var(--ink);
+  font: inherit;
+}
+
+.companion-input:focus-visible { outline: 2px solid var(--blue); }
+.companion-input::placeholder { color: var(--muted); }
+.companion-input:disabled { color: var(--muted); }
+.companion-card .button-row .companion-input { flex: 1 1 12rem; }
+.companion-screen .button-secondary { color: var(--card-ink, var(--ink)); }
+.companion-screen .button-secondary:not(:disabled):hover { color: var(--blue-hover); }
+
+.companion-empty {
+  margin: 0;
+  padding: 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-inner);
+  font-size: 0.85rem;
+}
+
+.companion-device-list {
+  display: grid;
+  gap: 8px;
+}
+
+.companion-device,
+.task-summary {
+  align-items: center;
+  border: 1px solid var(--line-faint);
+  border-radius: var(--radius-inner);
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 11px 12px;
+}
+
+.companion-device > div,
+.task-summary > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.companion-device span:not(.device-icon):not(.status-dot),
+.task-summary span {
+  color: var(--card-muted, var(--muted));
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-icon {
+  align-items: center;
+  background: var(--surface-muted);
+  border-radius: 10px;
+  color: var(--companion-accent);
+  display: inline-flex;
+  height: 32px;
+  justify-content: center;
+  width: 32px;
+}
+
+.status-dot {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--surface-sunken);
+  color: var(--ink);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.status-dot.online { background: var(--green-soft); }
+.status-dot.online,
+.task-success {
+  color: var(--green);
+}
+
+.task-failed,
+.inline-error {
+  color: var(--red);
+}
+
+.companion-result {
+  max-height: 240px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-inner);
+  background: var(--surface-sunken);
+  color: var(--ink);
+  font: 0.75rem/1.5 var(--font-mono, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.companion-transfer {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.companion-transfer .button { justify-self: start; }
+
+.inline-error {
+  align-items: center;
+  display: flex;
+  font-size: 13px;
+  gap: 7px;
+  margin: 0;
+}
+
 /*
  * 深色一套：与 :root 的颜色令牌一一对应。取值按可读性重选而不是简单反相——
  * 反相会把「蓝底白字」变成「深蓝底黑字」，对比度反而更差。

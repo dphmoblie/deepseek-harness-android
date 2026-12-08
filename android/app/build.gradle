@@ -367,10 +367,11 @@ dependencies {
 }
 
 /*
- * 仪器测试要读 androidTest 资源里的官方前端产物：把 Sync 任务挂到资源合并之前，
- * 否则 Gradle 会以「隐式依赖」报错（生成目录被当作源目录使用）。
+ * 仪器测试的资源合并与 lint 分析都读取官方前端夹具目录，显式声明生成顺序。
  */
-tasks.matching { it.name == 'mergeDebugAndroidTestAssets' }.configureEach {
+tasks.matching {
+    it.name in ['mergeDebugAndroidTestAssets', 'generateDebugAndroidTestLintModel', 'lintAnalyzeDebugAndroidTest']
+}.configureEach {
     dependsOn(syncHarnessWebFixture)
 }
 if (file('capacitor.build.gradle').exists()) {

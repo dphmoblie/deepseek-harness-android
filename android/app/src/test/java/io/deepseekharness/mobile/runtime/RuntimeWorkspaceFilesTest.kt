@@ -76,6 +76,40 @@ class RuntimeWorkspaceFilesTest {
     }
 
     @Test
+    fun readsStrictUtf8TextAndReturnsDigest() {
+        val root = temporaryFolder.root.toPath()
+        assumeTrue(supportsSecureStreams(root))
+        val workspace = workspace(root)
+        Files.write(workspace.resolve("report.txt"), "中文内容".toByteArray(Charsets.UTF_8))
+
+        val snapshot = manager(root).readText("report.txt")
+
+        assertEquals("report.txt", snapshot.relativePath)
+        assertEquals("中文内容", snapshot.content)
+        assertEquals(12, snapshot.bytes)
+        assertEquals(
+            "082516888f2d11c0affc46ead329ad836f3ab7e40444623315196c6fe712bb9a",
+            snapshot.sha256,
+        )
+    }
+
+    @Test
+    fun rejectsInvalidUtf8AndNulText() {
+        val root = temporaryFolder.root.toPath()
+        assumeTrue(supportsSecureStreams(root))
+        val workspace = workspace(root)
+        Files.write(workspace.resolve("invalid.txt"), byteArrayOf(0xc3.toByte(), 0x28))
+        Files.write(workspace.resolve("binary.txt"), byteArrayOf('o'.code.toByte(), 0, 'k'.code.toByte()))
+
+        assertEquals("WORKSPACE_FILE_ENCODING_UNSUPPORTED", assertThrows(RuntimeFailure::class.java) {
+            manager(root).readText("invalid.txt")
+        }.code)
+        assertEquals("WORKSPACE_FILE_TYPE_UNSUPPORTED", assertThrows(RuntimeFailure::class.java) {
+            manager(root).readText("binary.txt")
+        }.code)
+    }
+
+    @Test
     fun refusesUnsafeFallbackWhenSecureStreamsAreUnavailable() {
         val root = temporaryFolder.root.toPath()
         assumeFalse(supportsSecureStreams(root))

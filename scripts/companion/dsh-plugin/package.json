@@ -1,0 +1,12 @@
+{
+  "name": "@deepseek-harness/dsh-companion",
+  "version": "0.1.0",
+  "private": true,
+  "description": "在电脑端 DSH 对话中使用设备协同与收件区",
+  "type": "module",
+  "engines": { "node": ">=22.19.0" },
+  "exports": { ".": "./index.mjs", "./cordis.patch.yml": "./cordis.patch.yml" },
+  "files": ["index.mjs", "client.mjs", "cordis.patch.yml"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "peerDependencies": { "@deepseek-ai/dsh-tools": "0.2.1-rc.5 || 0.2.2-rc.5" }
+}

@@ -53,6 +53,7 @@
 - [0.4.6 正式版](https://github.com/dphmoblie/deepseek-harness-android/releases/tag/v0.4.6)
 - [真机缺陷与改进清单](measurements/真机缺陷与改进清单.md)
 - [首次配置](operations/首次配置.md)
+- [设备协同与本地验收](design/设备协同与本地验收.md)
 - [规格：崩溃与权限审计](specs/crash-permission-audit/spec.md)
 - [规格：版本管理页移动布局](specs/versions-page-mobile-layout/spec.md)
 - [历史计划：应用更新测试版频道](plans/应用更新测试版频道.md)

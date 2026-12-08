@@ -15,6 +15,8 @@
     "preview": "vite preview --host 127.0.0.1",
     "test": "vitest run",
     "test:scripts": "node --test scripts/*.test.mjs",
+    "test:companion": "node --test scripts/companion/*.test.mjs",
+    "test:companion:dsh": "node scripts/companion/desktop-smoke.mjs",
     "test:watch": "vitest",
     "lint": "eslint . --max-warnings 0",
     "android:sync": "pnpm run build && cap sync android",
@@ -24,7 +26,8 @@
     "bootstrap:wrapper": "node scripts/bootstrap-wrapper.mjs",
     "doctor": "node scripts/doctor.mjs",
     "chart:stats": "node scripts/star-download-chart.mjs",
-    "gate:check": "node scripts/gate-check.mjs"
+    "gate:check": "node scripts/gate-check.mjs",
+    "companion": "node scripts/companion/server.mjs --port 8787 --state-dir .companion/local --web-dir dist"
   },
   "dependencies": {
     "@capacitor/android": "7.6.9",

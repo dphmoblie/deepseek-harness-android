@@ -4,6 +4,8 @@ import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.IOException
 import java.nio.channels.Channels
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -25,6 +27,9 @@ class RuntimeWorkspaceFiles internal constructor(
     )
 
     data class Snapshot(val files: List<String>, val truncated: Boolean)
+
+    /** 受限工作区文本快照，正文只在调用方明确请求时读取。 */
+    data class TextSnapshot(val relativePath: String, val bytes: Int, val sha256: String, val content: String)
 
     fun list(maxFiles: Int = 100, maxDepth: Int = 6): Snapshot = withWorkspace({ Snapshot(emptyList(), false) }) { root ->
         val limit = maxFiles.coerceIn(1, 100)
@@ -74,6 +79,50 @@ class RuntimeWorkspaceFiles internal constructor(
             visit(it, 0)
         }
     }
+
+    /**
+     * 读取工作区内的小型 UTF-8 文本文件。
+     *
+     * 解码器遇到非法 UTF-8 或不可映射字符时直接失败，避免把替换字符误当作同步成功。
+     * 读取仍通过 SecureDirectoryStream 完成，调用方只能得到工作区内普通文件的内容。
+     */
+    internal fun readText(relative: String, maxBytes: Int = MAX_REMOTE_TEXT_BYTES): TextSnapshot =
+        withFile(relative) { parent, name, attributes ->
+            if (attributes.size() > maxBytes) {
+                throw RuntimeFailure("WORKSPACE_FILE_TOO_LARGE", "工作区文件超过读取上限")
+            }
+            val bytes = Channels.newInputStream(
+                parent.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)),
+            ).use { input ->
+                val output = java.io.ByteArrayOutputStream(attributes.size().toInt().coerceAtMost(maxBytes))
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    if (output.size() > maxBytes) {
+                        throw RuntimeFailure("WORKSPACE_FILE_TOO_LARGE", "工作区文件超过读取上限")
+                    }
+                }
+                output.toByteArray()
+            }
+            if (bytes.any { it == 0.toByte() }) {
+                throw RuntimeFailure("WORKSPACE_FILE_TYPE_UNSUPPORTED", "工作区文件不是文本")
+            }
+            val content = try {
+                Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString()
+            } catch (error: java.nio.charset.CharacterCodingException) {
+                throw RuntimeFailure("WORKSPACE_FILE_ENCODING_UNSUPPORTED", "工作区文件不是有效的 UTF-8 文本", error)
+            }
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(bytes)
+                .joinToString("") { byte -> "%02x".format(byte) }
+            TextSnapshot(relative, bytes.size, digest, content)
+        }
 
     private fun <T> withWorkspace(missing: () -> T, action: (SecureDirectoryStream<Path>) -> T): T {
         val trusted = trustedParent.toPath().toAbsolutePath().normalize()
@@ -176,6 +225,7 @@ class RuntimeWorkspaceFiles internal constructor(
 
         internal const val SHARE_FILE_TOO_LARGE = "WORKSPACE_SHARE_FILE_TOO_LARGE"
         private const val MAX_SHARE_FILE_BYTES = 64L * 1024 * 1024
+        private const val MAX_REMOTE_TEXT_BYTES = 64 * 1024
         private const val MAX_RELATIVE_PATH_CHARS = 240
     }
 }

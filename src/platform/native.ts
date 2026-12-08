@@ -144,6 +144,12 @@ import {
 } from './validation'
 
 interface NativeRuntimePlugin {
+  connectCompanion(options: { url: string; registrationToken: string; name: string }): Promise<unknown>
+  getCompanionStatus(): Promise<unknown>
+  disconnectCompanion(): Promise<unknown>
+  setCompanionHarnessWorkspace(options: { enabled: boolean }): Promise<unknown>
+  shareCompanionInboxFile(options: { relativePath: string }): Promise<void>
+  companionRequest(options: { method: 'GET' | 'POST'; path: string; body?: object }): Promise<unknown>
   getAppOrientation(): Promise<unknown>
   setAppOrientation(options: { mode: AppOrientationMode }): Promise<unknown>
   getNavigationBarHidden(): Promise<unknown>
@@ -354,6 +360,15 @@ interface NativeRuntimePlugin {
 
 const MAX_TERMINAL_INPUT_BYTES = 256 * 1024
 const NativeRuntime = registerPlugin<NativeRuntimePlugin>('MobileRuntime')
+
+export const nativeCompanion = Capacitor.isNativePlatform() ? {
+  connect: (url: string, registrationToken: string) => NativeRuntime.connectCompanion({ url, registrationToken, name: 'Android' }),
+  status: () => NativeRuntime.getCompanionStatus(),
+  disconnect: () => NativeRuntime.disconnectCompanion(),
+  setHarnessWorkspace: (enabled: boolean) => NativeRuntime.setCompanionHarnessWorkspace({ enabled }),
+  shareInboxFile: (relativePath: string) => NativeRuntime.shareCompanionInboxFile({ relativePath }),
+  request: (method: 'GET' | 'POST', path: string, body?: object) => NativeRuntime.companionRequest({ method, path, body }),
+} : null
 
 function validatedListener<T>(validator: (value: unknown) => T, listener: (event: T) => void): (event: T) => void {
   return event => {

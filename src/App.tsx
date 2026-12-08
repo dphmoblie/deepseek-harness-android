@@ -89,6 +89,7 @@ import {
   Wrench,
   X,
   Blocks,
+  Cable,
   ListChecks,
   MessageSquare,
 } from 'lucide-react'
@@ -100,6 +101,7 @@ import { firstCatalogModelId, isValidModelId } from './platform/modelCatalog'
 import { CustomProviders } from './components/CustomProviders'
 import { ApiKeyInput } from './components/ApiKeyInput'
 import { DeviceCapabilityCard } from './components/DeviceCapabilityCard'
+import { CompanionPanel } from './components/CompanionPanel'
 import { RootEngineCard } from './components/RootEngineCard'
 import { AppUpdateReminderDialog } from './components/AppUpdateReminderDialog'
 import { useAppUpdateReminder } from './appUpdateReminder'
@@ -169,6 +171,7 @@ const TerminalPanel = lazy(() => import('./components/TerminalPanel').then(modul
 type AppView =
   | 'conversation'
   | 'sessions'
+  | 'companion'
   | 'settings'
   | 'settings-models'
   | 'settings-models-providers'
@@ -381,6 +384,15 @@ const SETTINGS_HOME_ENTRIES: SettingsHomeEntry[] = [
     keywords: ['后台', '保活', '保持', '预启动', '预热', '悬浮球', '前台服务', '通知', '实况通知', '电池', '网络', '网络访问', '联网', 'http', '浏览器', '系统浏览器', '外置浏览器', 'keepalive', 'prewarm', 'background', 'overlay', 'foreground', 'network', 'browser', 'chrome'],
     target: { kind: 'page', page: 'runtime' },
     icon: <Power size={20} />,
+  },
+  {
+    id: 'companion',
+    group: 'runtime',
+    title: '设备协同',
+    hint: '连接手机和电脑，按步骤协同完成任务',
+    keywords: ['协同', '互联', '手机', '电脑', '远程', '任务', '设备', '文件', 'companion', 'remote', 'device'],
+    target: { kind: 'view', view: 'companion' },
+    icon: <Cable size={20} />,
   },
   {
     id: 'runtime-keepalive',
@@ -608,6 +620,7 @@ function matchesSettingsHomeQuery(entry: SettingsHomeEntry, query: string): bool
 const APP_VIEWS: AppView[] = [
   'conversation',
   'sessions',
+  'companion',
   'settings',
   ...SETTINGS_PAGES.map(page => SETTINGS_PAGE_META[page].view),
   'terminal',
@@ -1075,7 +1088,7 @@ function AppSidebar({ activeView, onNavigate }: AppSidebarProps) {
   // 「版本管理」也归在设置轨道高亮里：它是从设置首页进入的一级页，底部导航不该看起来像「没进设置」。
   // 「文件管理」与「版本管理」是从设置首页进入的一级页：底部导航/侧栏仍算在设置里，
   // 否则用户进到这两页会觉得「我没在设置里」。
-  const settingsActive = isSettingsView(activeView) || activeView === 'environment' || activeView === 'terminal' || activeView === 'files'
+  const settingsActive = isSettingsView(activeView) || activeView === 'environment' || activeView === 'terminal' || activeView === 'files' || activeView === 'companion'
   const item = (view: AppView, label: string, icon: ReactNode, active: boolean, className = '') => (
     <button
       className={`sidebar-item ${active ? 'is-active' : ''} ${className}`}
@@ -1124,7 +1137,7 @@ function BottomNavigation({ activeView, onNavigate }: AppSidebarProps) {
   const items: { view: AppView; label: string; icon: ReactNode; active: boolean }[] = [
     { view: 'conversation', label: '首页', icon: <MessageSquare size={20} />, active: activeView === 'conversation' || activeView === 'sessions' },
     { view: 'plugins', label: '插件', icon: <Blocks size={20} />, active: isPluginView(activeView) },
-    { view: 'settings', label: '设置', icon: <Settings2 size={20} />, active: isSettingsView(activeView) || activeView === 'environment' || activeView === 'terminal' || activeView === 'files' },
+    { view: 'settings', label: '设置', icon: <Settings2 size={20} />, active: isSettingsView(activeView) || activeView === 'environment' || activeView === 'terminal' || activeView === 'files' || activeView === 'companion' },
   ]
   return (
     <nav className="bottom-navigation" aria-label={t('底部导航')}>
@@ -6515,6 +6528,8 @@ export function App() {
         return <ConversationScreen busy={busy} harnessVersionBusy={versionOperationBusy} keepAlive={keepAlive} runtime={runtime} settingsRestarting={settingsRestarting} onInstall={installRuntime} onLaunch={() => launchHarness()} onOpenSession={launchHarness} onStop={stopRuntime} onOpenTerminal={() => setActiveView('terminal')} onUpdate={requestRuntimeUpdate} />
       case 'sessions':
         return <SessionManager disabled={settingsRestarting} onBack={() => backToView('conversation')} onOpenHarness={launchHarness} />
+      case 'companion':
+        return <CompanionPanel onBack={() => backToView('settings')} />
       case 'terminal':
         return <TerminalScreen bridge={runtimeBridge} fontSize={settings?.terminalFontSize ?? 14} operationBusy={versionOperationBusy} onAuthorize={requestShizukuPermission} onBack={() => backToView(previousViewRef.current ?? 'settings-device-shizuku')} onConnect={connectShizuku} onError={terminalError} onOpenEnvironment={() => setActiveView('environment')} onOpenShizuku={openShizuku} runtime={runtime} shizuku={shizuku} />
       case 'plugins':

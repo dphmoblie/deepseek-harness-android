@@ -108,6 +108,9 @@ jobs:
       - name: Script tests (node --test)
         run: pnpm run test:scripts
 
+      - name: 设备协同测试
+        run: pnpm run test:companion
+
       - name: Runtime packaging self-check
         run: python3 scripts/build-embedded-runtime.selfcheck.py
 

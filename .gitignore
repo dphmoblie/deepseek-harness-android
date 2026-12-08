@@ -105,6 +105,9 @@ _logs/
 legal/.operit-license-import/
 legal/operit-license.tar
 
+# 本地双端协同服务运行状态，包含设备台账和任务事件，不进入版本库
+.companion/
+
 # 介绍视频及其生成脚本、配乐均为本地素材，不纳入版本管理
 video/
 

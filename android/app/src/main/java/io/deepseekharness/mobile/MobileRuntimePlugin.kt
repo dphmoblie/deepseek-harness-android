@@ -95,6 +95,7 @@ import io.deepseekharness.mobile.runtime.RuntimeDirectoryBrowser
 import io.deepseekharness.mobile.runtime.RuntimeMailboxLayout
 import io.deepseekharness.mobile.runtime.RuntimeMailboxPolicy
 import io.deepseekharness.mobile.runtime.RuntimePhase
+import io.deepseekharness.mobile.runtime.RuntimePreservePolicy
 import io.deepseekharness.mobile.runtime.RuntimeAutoSnapshotOutcome
 import io.deepseekharness.mobile.runtime.RuntimeAutoSnapshotStatus
 import io.deepseekharness.mobile.runtime.RuntimeReleaseCatalog
@@ -108,6 +109,8 @@ import io.deepseekharness.mobile.runtime.RuntimeSettings
 import io.deepseekharness.mobile.runtime.RuntimeSource
 import io.deepseekharness.mobile.runtime.RuntimeStateSnapshot
 import io.deepseekharness.mobile.runtime.RuntimeSupervisor
+import io.deepseekharness.mobile.remote.CompanionClient
+import io.deepseekharness.mobile.remote.CompanionWorker
 import io.deepseekharness.mobile.runtime.RuntimeStorageDirs
 import io.deepseekharness.mobile.runtime.RuntimeValidation
 import io.deepseekharness.mobile.runtime.RuntimeVersionInfo
@@ -401,6 +404,18 @@ class MobileRuntimePlugin : Plugin() {
      * 订阅者对象：插件销毁后取消订阅，运行时不会继续向已销毁的 WebView 派发事件。
      */
     private val eventSink = PluginEventSink()
+
+    /**
+     * 双端协同客户端只保存 Android Keystore 加密的设备凭据，所有请求仍从原生白名单资源发出。
+     * 它不复用回环设备桥，也不把设备桥令牌暴露给远端。
+     */
+    private val companionClientDelegate = lazy { CompanionClient(context) }
+    private val companionClient by companionClientDelegate
+    private val companionWorkerDelegate = lazy {
+        CompanionWorker(context, companionClient) { currentCompanionWorkspace() }
+    }
+    private val companionWorker by companionWorkerDelegate
+    private val companionOperations = Any()
 
     /**
      * 进行中的系统身份确认（`resetAccessibilityPasswordWithBiometric`）。
@@ -817,6 +832,16 @@ class MobileRuntimePlugin : Plugin() {
         }
         recordAudit(AuditEvent.PLUGIN_LOAD, AuditResult.SUCCEEDED)
         runtimeLoaded.countDown()
+        // 解密与连接均留在后台，恢复已登记设备时不影响壳页启动。
+        runCatching {
+            executor.execute {
+                synchronized(companionOperations) {
+                    if (!destroying.get() && companionClient.status().deviceId != null) {
+                        companionWorker.start { !destroying.get() }
+                    }
+                }
+            }
+        }
         recordUncleanExitIfNeeded()
         diagnostics()?.record(
             DiagnosticLevel.INFO,
@@ -881,6 +906,12 @@ class MobileRuntimePlugin : Plugin() {
                 .forEach { task -> task.rejectRuntimeClosed() }
             // 只终结本实例发起中的设备命令：发起它们的 WebView 已经不在了。
             RuntimeHost.cancelDeviceCommands()
+        } catch (_: Throwable) {
+            result = AuditResult.FAILED
+        }
+        try {
+            if (companionWorkerDelegate.isInitialized()) companionWorker.stop()
+            if (companionClientDelegate.isInitialized()) companionClient.close()
         } catch (_: Throwable) {
             result = AuditResult.FAILED
         }
@@ -2637,6 +2668,112 @@ class MobileRuntimePlugin : Plugin() {
     fun getDeviceCapabilities(call: PluginCall) {
         execute(call) { deviceCapabilityFacts().toJs() }
     }
+
+    /** 注册当前手机为协同设备。注册凭据只用于一次设备登记，不会写入日志或返回给前端。 */
+    @PluginMethod
+    fun connectCompanion(call: PluginCall) {
+        execute(call) {
+            val url = call.getString("url")?.trim().orEmpty()
+            val registrationToken = call.getString("registrationToken")?.trim().orEmpty()
+            val name = call.getString("name")?.trim().orEmpty().ifEmpty { "Android 手机" }
+            try {
+                synchronized(companionOperations) {
+                    companionClient.connect(url, registrationToken, name, companionWorker.capabilities(), companionWorker.currentWorkspaceIds())
+                    companionWorker.start { !destroying.get() }
+                    jsObject(companionClient.status().toJson())
+                }
+            } catch (failure: CompanionClient.Failure) {
+                throw RuntimeFailure(failure.code, failure.message ?: "互联连接失败", failure)
+            }
+        }
+    }
+
+    /** 返回当前互联连接的脱敏状态。不会回传设备令牌或注册凭据。 */
+    @PluginMethod
+    fun getCompanionStatus(call: PluginCall) {
+        execute(call) { jsObject(companionClient.status().toJson()) }
+    }
+
+    /** 主动清除本机保存的互联设备凭据。 */
+    @PluginMethod
+    fun disconnectCompanion(call: PluginCall) {
+        execute(call) {
+            synchronized(companionOperations) {
+                companionWorker.stop()
+                companionClient.disconnect()
+                jsObject(companionClient.status().toJson())
+            }
+        }
+    }
+
+    /** 选择是否允许已配对设备读取默认 Harness 工作区。 */
+    @PluginMethod
+    fun setCompanionHarnessWorkspace(call: PluginCall) {
+        execute(call) {
+            val enabled = call.getBoolean("enabled")
+                ?: throw RuntimeFailure("INVALID_INPUT", "工作区共享开关必须为布尔值")
+            synchronized(companionOperations) {
+                val deviceId = companionClient.status().deviceId
+                if (enabled && deviceId == null) {
+                    throw RuntimeFailure("COMPANION_NOT_CONNECTED", "请先连接协同服务")
+                }
+                companionClient.setHarnessWorkspaceEnabled(enabled)
+                if (deviceId != null) companionWorker.refreshWorkspaceLease(deviceId)
+                jsObject(companionClient.status().toJson())
+            }
+        }
+    }
+
+    /** 仅供手机用户主动分享应用专用收件区中的文件。 */
+    @PluginMethod
+    fun shareCompanionInboxFile(call: PluginCall) {
+        execute(call) {
+            val path = call.getString("relativePath") ?: throw RuntimeFailure("PATH_INVALID", "缺少协同收件文件名")
+            val file = companionWorker.copyInboxFileForSharing(path)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.diagnostics", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(file.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(send, "分享协同收件").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            null
+        }
+    }
+
+    /**
+     * 访问互联服务的固定 v1 资源。方法与路径由 CompanionClient 再次白名单校验，
+     * 不接受任意 URL、设备桥端口或 Shell 文本。
+     */
+    @PluginMethod
+    fun companionRequest(call: PluginCall) {
+        execute(call) {
+            val method = call.getString("method")?.trim().orEmpty()
+            val path = call.getString("path")?.trim().orEmpty()
+            val body = call.getObject("body")
+            try {
+                jsObject(companionClient.requestFromUi(method, path, body))
+            } catch (failure: CompanionClient.Failure) {
+                throw RuntimeFailure(failure.code, failure.message ?: "互联请求失败", failure)
+            }
+        }
+    }
+
+    private fun jsObject(json: JSONObject): JSObject = JSObject(json.toString())
+
+    /** 返回当前已安装 Harness 的默认工作区，缺少运行时或目录时只保留联调工作区。 */
+    private fun currentCompanionWorkspace(): RuntimeWorkspaceFiles? = runCatching {
+        if (!::controller.isInitialized || !companionClient.status().harnessWorkspaceEnabled) return@runCatching null
+        val store = controller.store
+        val workspace = File(store.currentRoot, RuntimePreservePolicy.DEFAULT_WORKSPACE_ROOT)
+        if (!RuntimeFiles.isDirectoryNoFollow(workspace)) return@runCatching null
+        RuntimeWorkspaceFiles.forDefaultWorkspace(
+            store.currentRoot,
+            context.cacheDir,
+            store.runtimeParent.parentFile ?: return@runCatching null,
+        )
+    }.getOrNull()
 
     /** 凑齐判定所需的事实：只读状态，不做任何动作。 */
     private fun deviceCapabilityFacts(): DeviceCapabilityFacts {
