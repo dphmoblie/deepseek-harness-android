@@ -243,6 +243,21 @@ Harness 运行时本身只认 `zh`/`en`，`RuntimeStore.syncHarnessLocale` 集�
 - 回归入口：`android/.../HarnessThemeBridgeTest.kt`、
   `scripts/android-theme-contract.test.mjs`（两端令牌/色值契约 + jsdom 里跑真实注入脚本）。
 
+## 17. 应用更新只下载启动器，运行时由用户单独更新
+
+- 「应用更新」只下载单启动器 APK，覆盖安装保留现有运行时、设置、会话与文件。若应用与运行时都要更新，
+  先更新启动器并重新打开应用，再由用户到「设置 → Ubuntu 运行时」手动选择在线版本。运行时安装继续走
+  已有确认与备份流程。首次安装启动器时，可按构建固定的清单下载运行时，支持断点续传和 SHA-256 校验。
+- 自 v0.4.8 之后的发布起，旧客户端读取的 `app-release.apk` 是默认单启动器。
+  `AppReleaseCatalog` 读取的 `app-remote-release.apk` 是同一份签名 APK 的逐字节副本。
+  过渡期继续提供内置运行时的 `app-offline-release.apk`，供用户按需离线安装。
+  v0.4.8 的历史发布中，`app-release.apk` 是离线完整版，`app-remote-release.apk` 是单启动器。
+- 两种构建共用包名 `io.deepseekharness.mobile` 和现有团队签名。发布流水线检查两种构建的签名与
+  运行时内容，并在草稿发布前核对两个启动器文件内容一致。
+- 下载速度与预计剩余时间由 `useDownloadTelemetry` 每三秒刷新，已用时间每秒刷新，进度条按字节更新。
+- 回归入口为 `scripts/app-update-contract.test.mjs`、`scripts/mobile-compat-contract.test.mjs`、
+  `scripts/release-lifecycle.test.mjs` 和 `src/downloadTelemetry.test.ts`。
+
 ## 改动前先跑这些
 
 本机 pnpm 不可用时用 node 直调（PATH 前置 `node` 目录）：

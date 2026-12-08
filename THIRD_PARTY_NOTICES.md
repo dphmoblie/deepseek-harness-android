@@ -34,7 +34,7 @@ PRoot, and Operit runtime materials.
 | OkHttp | Digest-pinned HTTPS downloads | Apache-2.0 |
 | Shizuku API / provider | Optional Android shell bridge | Apache-2.0 |
 | Ubuntu 24.04 ARM64 packages | Embedded or remotely installed userspace runtime | Package-specific licenses |
-| Node.js 24.19.0 and bundled dependencies | JavaScript runtime inside the rootfs | MIT and bundled dependency-specific licenses |
+| Node.js 24.23.0 and bundled dependencies | JavaScript runtime inside the rootfs | MIT and bundled dependency-specific licenses |
 | `@deepseek-ai/dsh` 0.2.2-rc.5 | Agent runtime inside the rootfs | MIT |
 | `@deepseek-ai/dsh-web-frontend` 0.2.2-rc.5 | Official Harness frontend adapted for the Android WebView | MIT |
 | `dshmarket` 1.73.14 | Bundled third-party plugin market shipped inside the rootfs (not an official DeepSeek package) | MIT |

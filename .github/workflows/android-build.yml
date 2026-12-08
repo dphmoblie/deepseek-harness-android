@@ -394,7 +394,7 @@ jobs:
           if-no-files-found: error
 
   build-rootfs:
-    name: Build embedded runtime bundle (Ubuntu 24.04 ARM64 + Node 24.19 + dsh)
+    name: Build embedded runtime bundle (Ubuntu 24.04 ARM64 + Node 24.23 + dsh)
     if: inputs.webview_smoke != true
     runs-on: ubuntu-24.04-arm
     steps:
@@ -491,44 +491,45 @@ jobs:
       - name: 降级运行时内置客户端脚本
         run: node scripts/downlevel-runtime-web-clients.mjs /tmp/dsh-root
 
-      - name: Smoke-test real dsh web boot, plugin activation, auth preload, and node-pty on ARM64
-        # 端到端真机同构冒烟：按与 rootfs 相同的 profile 布局和命令行参数顺序拉起 dsh web，
-        # 断言零插件激活失败、零 without inject / 缺模块 / 补丁未命中告警、401→200 鉴权链路与
-        # ARM64 原生 node-pty 模块全部正常；失败直接阻断打包上传。
-        run: |
-          set -euo pipefail
-          node scripts/ci-dsh-runtime-smoke.mjs \
-            --mode cordis-plugins \
-            --dsh-root /tmp/dsh-root
-          node scripts/ci-dsh-runtime-smoke.mjs \
-            --mode dsh-boot \
-            --dsh-root /tmp/dsh-root \
-            --mobile-profile scripts/mobile-profile.example.json \
-            --auth-preload scripts/mobile-auth-preload.cjs \
-            --verify-pty-native
-
       - name: Cache pinned rootfs inputs
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/rootfs-inputs
-          key: rootfs-inputs-${{ runner.os }}-${{ runner.arch }}-04207713-01443c1e-d3b6805d
+          key: rootfs-inputs-${{ runner.os }}-${{ runner.arch }}-04207713-2887a787-d3b6805d
 
       - name: Download pinned rootfs inputs
         run: |
           set -euo pipefail
           mkdir -p /tmp/rootfs-inputs
           UBUNTU_SHA="04207713ece899c3740823d33690441ad3a7f0ded1101aca744e2b0f37ac7ff2"
-          NODE_SHA="01443c1e1a29e531ccad5a46fefa6df490d2189c49f7955904aecdbb0fe86fdc"
+          NODE_SHA="2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b"
           if ! echo "${UBUNTU_SHA}  /tmp/rootfs-inputs/ubuntu.tar.gz" | sha256sum -c - >/dev/null 2>&1; then
             curl -fL --retry 3 -o /tmp/rootfs-inputs/ubuntu.tar.gz https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.4-base-arm64.tar.gz
           fi
           if ! echo "${NODE_SHA}  /tmp/rootfs-inputs/node.tar.xz" | sha256sum -c - >/dev/null 2>&1; then
-            curl -fL --retry 3 -o /tmp/rootfs-inputs/node.tar.xz https://nodejs.org/dist/v24.19.0/node-v24.19.0-linux-arm64.tar.xz
+            curl -fL --retry 3 -o /tmp/rootfs-inputs/node.tar.xz https://nodejs.org/dist/v24.23.0/node-v24.23.0-linux-arm64.tar.xz
           fi
           echo "${UBUNTU_SHA}  /tmp/rootfs-inputs/ubuntu.tar.gz" | sha256sum -c -
           echo "${NODE_SHA}  /tmp/rootfs-inputs/node.tar.xz" | sha256sum -c -
           cp /tmp/rootfs-inputs/ubuntu.tar.gz /tmp/ubuntu.tar.gz
           cp /tmp/rootfs-inputs/node.tar.xz /tmp/node.tar.xz
+
+      - name: Smoke-test real dsh web boot, plugin activation, auth preload, and node-pty on ARM64
+        # 使用将被打进 rootfs 的 Node 验证插件激活、401→200 鉴权及原生 node-pty 模块。
+        run: |
+          set -euo pipefail
+          guest_node_dir="$(mktemp -d)"
+          tar -xJf /tmp/node.tar.xz -C "$guest_node_dir" --strip-components=2 \
+            --wildcards 'node-v*-linux-arm64/bin/node'
+          "$guest_node_dir/node" scripts/ci-dsh-runtime-smoke.mjs \
+            --mode cordis-plugins \
+            --dsh-root /tmp/dsh-root
+          "$guest_node_dir/node" scripts/ci-dsh-runtime-smoke.mjs \
+            --mode dsh-boot \
+            --dsh-root /tmp/dsh-root \
+            --mobile-profile scripts/mobile-profile.example.json \
+            --auth-preload scripts/mobile-auth-preload.cjs \
+            --verify-pty-native
 
       - name: Install toolchain (python standalone + apt static/dynamic binaries)
         run: |
@@ -819,7 +820,7 @@ jobs:
             fi
             python3 scripts/build-embedded-runtime.py \
               --ubuntu /tmp/ubuntu.tar.gz --ubuntu-sha256 04207713ece899c3740823d33690441ad3a7f0ded1101aca744e2b0f37ac7ff2 \
-              --node /tmp/node.tar.xz --node-sha256 01443c1e1a29e531ccad5a46fefa6df490d2189c49f7955904aecdbb0fe86fdc \
+              --node /tmp/node.tar.xz --node-sha256 2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b \
               --dsh-root /tmp/dsh-root --toolchain-dir /tmp/toolchain --runtime-version "${RUNTIME_VERSION}" \
               --network-tools-dir /tmp/network-tools \
               --build-tools-dir /tmp/build-tools \
@@ -1060,7 +1061,7 @@ jobs:
                 "- 过渡期离线完整版 $(basename "$OFFLINE_APK")。已内置 Ubuntu 运行时，首次安装运行时无需联网。" \
                 '如需更新运行时，先更新启动器，再打开应用，在「Ubuntu 运行时」页手动选择在线版本。' '' '## 其他资产' \
                 "- $(basename "$REMOTE_APK")（与单启动器版相同，供识别此文件名的客户端更新）" \
-                '- rootfs.bundle（Ubuntu 24.04 ARM64 + Node 24.19 + dsh 0.2.2-rc.5 + 官方 Harness 前端 Android 适配）' \
+                '- rootfs.bundle（Ubuntu 24.04 ARM64 + Node 24.23.0 + dsh 0.2.2-rc.5 + 官方 Harness 前端 Android 适配）' \
                 '- runtime-manifest.json' \
                 '- corresponding-source.tar.gz（PRoot/Operit 与 Ubuntu git 的对应源码及构建材料）' \
                 '- release-manifest.json（版本、标签、提交与各资产摘要/字节数的机器可读清单）' \

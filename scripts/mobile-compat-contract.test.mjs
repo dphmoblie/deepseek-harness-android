@@ -1315,16 +1315,14 @@ test('Node versions stay inside engines.node, with .nvmrc pinned to the supporte
     )
   }
 
-  const runtimeVersions = [...workflow.matchAll(/nodejs\.org\/dist\/v(\d+\.\d+\.\d+)\//gu)].map(
-    match => match[1],
-  )
-  assert.ok(runtimeVersions.length >= 1, '内嵌运行时用的 Node 必须写明具体发行版地址')
-  for (const version of runtimeVersions) {
-    assert.ok(
-      satisfiesNodeRange(range, version),
-      `内嵌运行时的 Node ${version} 必须落在 engines.node（${range}）内`,
-    )
-  }
+  const runtimeNode = workflow.match(/nodejs\.org\/dist\/v(\d+\.\d+\.\d+)\/(node-v\1-linux-arm64)\.tar\.xz/u)
+  assert.ok(runtimeNode, '内嵌运行时用的 Node 必须写明具体的 Linux ARM64 发行版地址')
+  const [, version, archiveRoot] = runtimeNode
+  assert.ok(satisfiesNodeRange(range, version), `内嵌运行时的 Node ${version} 必须落在 engines.node（${range}）内`)
+
+  const builder = await readFile(resolve(appRoot, 'scripts/build-embedded-runtime.py'), 'utf8')
+  assert.equal(builder.match(/--node-version",\s*default="([^"]+)"/u)?.[1], version, '运行时清单必须记录实际下载的 Node 版本')
+  assert.equal(builder.match(/--node-root",\s*default="([^"]+)"/u)?.[1], archiveRoot, '打包脚本必须从实际下载的 Node 目录读取')
 })
 
 test('harness-web frozen pointer matches the index and the committed gitlink', async t => {

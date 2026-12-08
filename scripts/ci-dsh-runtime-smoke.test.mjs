@@ -144,8 +144,14 @@ test('Android CI 在 checks、build-rootfs 与 PR build 中接入真实 Cordis/d
   assert.ok(rootfsJob, 'build-rootfs job must exist')
   assert.match(
     rootfsJob,
-    /node scripts\/ci-dsh-runtime-smoke\.mjs[\s\S]{0,160}--mode dsh-boot[\s\S]{0,200}--dsh-root \/tmp\/dsh-root[\s\S]{0,200}--verify-pty-native/u,
-    'build-rootfs 必须在打包上传前执行真实 dsh web 启动、鉴权与 node-pty 加载冒烟',
+    /"\$guest_node_dir\/node" scripts\/ci-dsh-runtime-smoke\.mjs[\s\S]{0,160}--mode dsh-boot[\s\S]{0,200}--dsh-root \/tmp\/dsh-root[\s\S]{0,200}--verify-pty-native/u,
+    'build-rootfs 必须用内嵌 Node 执行真实 dsh web 启动、鉴权与 node-pty 加载冒烟',
+  )
+  const copyNodeArchive = rootfsJob.indexOf('cp /tmp/rootfs-inputs/node.tar.xz /tmp/node.tar.xz')
+  const extractGuestNode = rootfsJob.indexOf('tar -xJf /tmp/node.tar.xz -C "$guest_node_dir" --strip-components=2')
+  assert.ok(
+    copyNodeArchive >= 0 && extractGuestNode > copyNodeArchive && extractGuestNode < rootfsJob.indexOf('--mode dsh-boot'),
+    '冒烟用的 Node 必须在校验后从 rootfs 的输入包直接解出',
   )
   assert.ok(
     rootfsJob.indexOf('--mode dsh-boot') < rootfsJob.indexOf('Upload runtime'),

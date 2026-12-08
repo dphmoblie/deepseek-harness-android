@@ -25,7 +25,7 @@ test('Android CI workflow keeps concurrency, early parallel checks and release-s
 
   // PR/push 复用确定的 PRoot 产物缓存；手动发布强制现编。
   assert.match(workflow, /if: github\.event_name != 'workflow_dispatch'[\s\S]{0,300}hashFiles\('scripts\/ci-build-proot-runners\.sh'\)/u)
-  assert.match(workflow, /key: rootfs-inputs-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-04207713-01443c1e-d3b6805d/u)
+  assert.match(workflow, /key: rootfs-inputs-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-04207713-2887a787-d3b6805d/u)
   assert.match(workflow, /key: android-sdk-\$\{\{ runner\.os \}\}-p35-bt35\.0\.0-cmake3\.22\.1-ndk27\.1\.12297006/u)
   assert.doesNotMatch(workflow, /\n          echo "=== bundle step output ==="\n          cat \/tmp\/bundle\.log/u)
 })
