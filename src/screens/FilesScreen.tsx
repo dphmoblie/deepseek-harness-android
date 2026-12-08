@@ -478,8 +478,12 @@ export function FilesScreen(props: FilesScreenProps) {
               ))}
             </div>}
             {(place === 'workspace' || place === 'sdcard' || systemPlace) &&
-              <button type="button" className="fm-link" onClick={() => setSheet({ kind: 'locations' })}>{t('文件位置')} <ChevronDown size={15} /></button>}
-            {place === 'shared' && <button type="button" className="fm-link" onClick={() => setSharedList(true)}>{sharedEntry ? t('目录 {0}', guestPath.slice(guestPath.lastIndexOf('/') + 1)) : t('目录列表')} <ChevronDown size={15} /></button>}
+              <button type="button" className="button button-secondary fm-location-button" aria-haspopup="dialog" onClick={() => setSheet({ kind: 'locations' })}>
+                {t('文件位置')} <ChevronDown size={15} aria-hidden="true" />
+              </button>}
+            {place === 'shared' && <button type="button" className="button button-secondary fm-location-button" onClick={() => setSharedList(true)}>
+              {sharedEntry ? t('目录 {0}', guestPath.slice(guestPath.lastIndexOf('/') + 1)) : t('目录列表')} <ChevronDown size={15} aria-hidden="true" />
+            </button>}
           </div>
           {place === 'mailbox' && mailbox?.available && !needsPermission && (
             <MailboxSessionFilter onChange={filter => {

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, CornerDownRight, Loader2, MessageCircle, Plus, Trash2, X } from 'lucide-react'
+import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, ArrowLeft, ChevronRight, CornerDownRight, Loader2, MessageCircle, Plus, Trash2, X } from 'lucide-react'
 import { triggerHaptic } from '../platform/haptics'
 import { t, useLanguage } from '../i18n'
 import { runtimeBridge } from '../platform/native'
@@ -7,6 +7,7 @@ import type { RuntimeSessionDeleteReason, RuntimeSessionListReason, RuntimeSessi
 // 走 Vite 的资源 URL 导入（与 App.tsx 里 app-mark 的用法一致，见 src/assets.d.ts 的 *.png 声明）：
 // 打包后是一份带哈希的静态文件，不会像放 public/ 那样多一处需要手工同步的路径。
 import appMark from '../assets/app-mark.png'
+import { FourPointStar } from './WhaleMascot'
 import './SessionManager.css'
 
 interface SessionEntry {
@@ -122,7 +123,13 @@ function matchesQuery(session: SessionEntry, normalized: string): boolean {
  * 图是纯装饰，文案负责语义，所以 alt 留空、不给它加 role。
  */
 function EmptyMark() {
-  return <img className="session-empty-mark" src={appMark} alt="" width={96} height={96} />
+  return (
+    <span className="session-empty-stage">
+      <img className="session-empty-mark" src={appMark} alt="" width={96} height={96} />
+      <FourPointStar size={14} className="session-empty-star session-empty-star-a" />
+      <FourPointStar size={10} className="session-empty-star session-empty-star-b" />
+    </span>
+  )
 }
 
 /** 一条会话（主会话或子代理）的标题文案；子代理没标题时用预设名兜底，不写成「未命名会话」。 */
@@ -422,7 +429,7 @@ export function SessionManager({ onBack, onOpenHarness, embedded = false, disabl
               aria-label={t(open ? '收起 {0} 个子代理' : '展开 {0} 个子代理', children.length)}
               onClick={() => toggleExpanded(session.id)}
             >
-              {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              <ChevronRight className="session-badge-chevron" size={14} aria-hidden="true" />
               {/* 窄屏只留数字（见 CSS）：363px 下这一格还要和标题、删除按钮抢宽度，
                   完整文案由 aria-label 承担，读屏与长文案场景都不丢信息。 */}
               <span className="session-badge-text">{t('{0} 个子代理', children.length)}</span>
@@ -521,7 +528,12 @@ export function SessionManager({ onBack, onOpenHarness, embedded = false, disabl
         </span>
       </div>
 
-      <div className="segmented session-filter" role="tablist" aria-label={t('会话类型')}>
+      <div
+        className="segmented has-pill session-filter"
+        role="tablist"
+        aria-label={t('会话类型')}
+        style={{ '--seg-index': filter === 'main' ? 0 : filter === 'all' ? 1 : 2, '--seg-count': 3 } as CSSProperties}
+      >
         {([
           ['main', t('主会话')],
           ['all', t('全部')],
@@ -555,10 +567,15 @@ export function SessionManager({ onBack, onOpenHarness, embedded = false, disabl
 
       <section className="session-list" aria-label={t('会话列表')}>
         {catalog.status === 'loading' ? (
-          <div className="session-empty">
+          <div className="session-empty session-loading-state">
             <EmptyMark />
             <strong>{t('正在读取会话…')}</strong>
             <p>{t('只读取标题与更新时间，不会读取会话正文。')}</p>
+            <div className="skeleton-stack session-skeletons" aria-hidden="true">
+              <div className="skeleton-card"><span className="skeleton-avatar" /><span className="skeleton-lines"><span className="skeleton-line" /><span className="skeleton-line short" /></span></div>
+              <div className="skeleton-card"><span className="skeleton-avatar" /><span className="skeleton-lines"><span className="skeleton-line" /><span className="skeleton-line short" /></span></div>
+              <div className="skeleton-card"><span className="skeleton-avatar" /><span className="skeleton-lines"><span className="skeleton-line" /><span className="skeleton-line short" /></span></div>
+            </div>
           </div>
         ) : catalog.status === 'unavailable' || (catalog.truncated && visibleCount === 0) ? (
           <div className="session-empty">

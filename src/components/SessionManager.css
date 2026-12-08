@@ -69,7 +69,8 @@
     background: color-mix(in srgb, var(--card-color, var(--surface)) var(--card-opacity, 100%), transparent);
   }
 }
-.session-open { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 11px; min-width: 0; padding: 6px; border: 0; border-radius: var(--radius-inner); color: var(--card-ink, var(--ink)); background: transparent; text-align: left; cursor: pointer; }
+.session-open { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 11px; min-width: 0; padding: 6px; border: 0; border-radius: var(--radius-inner); color: var(--card-ink, var(--ink)); background: transparent; text-align: left; cursor: pointer; transition: background-color var(--dur-fast, 140ms) ease, transform var(--dur-fast, 140ms) var(--ease-spring, ease); }
+.session-open:not(:disabled):active { transform: scale(0.985); }
 .session-open:hover {
   background: var(--card-color, var(--surface-hover));
 }
@@ -105,7 +106,54 @@
    原来这里只有一个 24px 的线性图标，框高却有 180px 起，视觉上就是「一片空白」。
    图片本身四角透明（是圆形徽标），所以底衬用 --blue-soft + --radius-card，
    与 .session-icon / .workspace-dialog-icon 的既有配色一致。 */
-.session-empty-mark { width: 48%; max-width: 168px; height: auto; aspect-ratio: 1 / 1; object-fit: contain; padding: 8px; border-radius: var(--radius-card); background: var(--blue-soft); box-shadow: var(--shadow-card); }
+.session-empty-stage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48%;
+  max-width: 168px;
+}
+.session-empty-mark {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
+  object-fit: contain;
+  padding: 8px;
+  border-radius: var(--radius-card);
+  background: var(--blue-soft);
+  box-shadow: var(--shadow-card);
+  animation: whaleFloat 4.2s ease-in-out infinite;
+}
+.session-empty-star {
+  position: absolute;
+  color: var(--blue);
+  pointer-events: none;
+}
+.session-empty-star-a {
+  top: -6px;
+  right: -6px;
+  animation: starTwinkle 2.8s ease-in-out infinite;
+}
+.session-empty-star-b {
+  bottom: 4px;
+  left: -8px;
+  color: var(--amber-dot);
+  animation: starTwinkle 3.2s ease-in-out 1s infinite;
+}
+.session-loading-state .session-empty-stage {
+  max-width: 72px;
+}
+.session-skeletons {
+  margin-top: 8px;
+  max-width: 520px;
+}
+html[data-effects='minimal'] .session-empty-mark {
+  animation: none;
+}
+html[data-effects='minimal'] .session-empty-star {
+  display: none;
+}
 .session-empty strong { color: var(--card-ink, var(--ink)); font-size: .9375rem; }
 .session-empty p { margin: 0; font-size: .8125rem; line-height: 1.6; }
 .session-note { margin: 16px 2px 0; color: var(--card-muted, var(--muted)); font-size: .75rem; line-height: 1.6; }
@@ -121,9 +169,22 @@
 /* ---- 子代理分组与筛选 ----
  * 子代理（`depth > 0`）折叠在父会话下面：默认只看主会话，父行右侧的徽标是唯一的展开入口。
  * 徽标与卡片同色系，避免又被读成「另一个会话」。 */
-.session-filter { margin-bottom: 12px; }
+.session-filter {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-bottom: 12px;
+}
 .session-filter button { display: inline-flex; align-items: center; gap: 6px; }
-.session-group { display: grid; gap: 6px; }
+.session-group {
+  display: grid;
+  gap: 6px;
+  animation: staggerFadeUp 240ms var(--ease-out-expo, ease-out) both;
+}
+.session-list > .session-group:nth-child(2) { animation-delay: 25ms; }
+.session-list > .session-group:nth-child(3) { animation-delay: 50ms; }
+.session-list > .session-group:nth-child(4) { animation-delay: 75ms; }
+.session-list > .session-group:nth-child(5) { animation-delay: 100ms; }
+.session-list > .session-group:nth-child(6) { animation-delay: 125ms; }
+html[data-effects='minimal'] .session-group { animation: none; }
 .session-badge {
   display: inline-flex;
   align-items: center;
@@ -137,6 +198,14 @@
   font-size: .75rem;
   white-space: nowrap;
   cursor: pointer;
+  transition: color var(--dur-fast, 140ms) ease, border-color var(--dur-fast, 140ms) ease, transform var(--dur-fast, 140ms) var(--ease-spring, ease);
+}
+.session-badge:active { transform: scale(0.94); }
+.session-badge-chevron {
+  transition: transform var(--dur-base, 220ms) var(--ease-out-expo, ease);
+}
+.session-badge[aria-expanded='true'] .session-badge-chevron {
+  transform: rotate(90deg);
 }
 .session-badge:hover { color: var(--card-ink, var(--ink)); border-color: var(--line-strong); }
 /* 窄屏只显示数量：完整文案（「N 个子代理」）在 aria-label 里，视觉上省下的宽度留给标题。 */
@@ -153,6 +222,7 @@
   margin-left: 16px;
   padding-left: 18px;
   border-left: 2px solid var(--blue-line);
+  animation: slideFadeDown 200ms var(--ease-out-expo, ease-out);
 }
 .session-subagents .session-card {
   position: relative;
@@ -223,6 +293,7 @@
   background: var(--red-soft);
   font-size: .75rem;
   line-height: 1.5;
+  animation: slideFadeDown 190ms var(--ease-out-expo, ease-out);
 }
 .session-delete-actions { display: inline-flex; flex: none; gap: 6px; }
 .session-delete-failure { margin-bottom: 10px; }

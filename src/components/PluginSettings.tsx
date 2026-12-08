@@ -473,6 +473,13 @@ export function PluginSettings({ bridge, runtime, operationBusy = false, importi
     </div>
 
     {status}
+    {busy && catalog === null && (
+      <div className="skeleton-stack plugin-skeletons" aria-hidden="true">
+        <div className="skeleton-card"><span className="skeleton-avatar" /><span className="skeleton-lines"><span className="skeleton-line" /><span className="skeleton-line short" /></span></div>
+        <div className="skeleton-card"><span className="skeleton-avatar" /><span className="skeleton-lines"><span className="skeleton-line" /><span className="skeleton-line short" /></span></div>
+        <div className="skeleton-card"><span className="skeleton-avatar" /><span className="skeleton-lines"><span className="skeleton-line" /><span className="skeleton-line short" /></span></div>
+      </div>
+    )}
     {catalog && <RecoveryNotice recovery={catalog.recovery} unresolved={unresolved} locked={locked}
       onRepair={() => { void run({ operation: 'repair' }) }} onPrune={() => { void run({ operation: 'prune' }) }} />}
     {catalog?.plugins.length === 0 && <p className="plugin-empty">{t('暂无插件。安装运行环境后点击「刷新」。')}</p>}

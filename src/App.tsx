@@ -25,7 +25,8 @@ import { RuntimeSelfCheckPanel } from './screens/RuntimeSelfCheckPanel'
 import { PermissionGuideDialog, RepairDialog, ResetDialog, UpdateDialog } from './screens/Dialogs'
 import { keepAliveGuideResolved, overlayFailureGuide, overlayGuideResolved, type PermissionGuide } from './ui/permissionGuide'
 import { RuntimeVersionsScreen, VersionsPage, type VersionDetailPage } from './screens/RuntimeVersionsScreen'
-import { lazy, Suspense, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { DeepSeaAtmosphere, WhaleBootStage, WhaleHeroBadge, WhaleProgressTrack, type WhaleMood } from './components/WhaleMascot'
 import { triggerHaptic } from './platform/haptics'
 import { errorMessage, runtimeErrorMessage, type NoticeTone } from './ui/messages'
 import { formatRecordedAt } from './ui/formatTime'
@@ -1045,6 +1046,25 @@ function isPluginView(view: AppView): boolean {
   return view === 'plugins' || view === 'plugins-import'
 }
 
+type NavDirection = 'none' | 'tab' | 'forward' | 'back'
+
+function viewDepth(view: AppView): number {
+  if (view === 'conversation' || view === 'plugins' || view === 'settings') return 0
+  const page = settingsPageOf(view)
+  if (page !== null) return SETTINGS_PAGE_META[page].parent === undefined ? 1 : 2
+  return 1
+}
+
+function navDirectionOf(from: AppView, to: AppView): NavDirection {
+  if (from === to) return 'none'
+  const fromDepth = viewDepth(from)
+  const toDepth = viewDepth(to)
+  if (fromDepth === 0 && toDepth === 0) return 'tab'
+  if (toDepth > fromDepth) return 'forward'
+  if (toDepth < fromDepth) return 'back'
+  return 'forward'
+}
+
 /**
  * 外壳导航轨道：窄屏保留图标，宽屏显示文字。
  *
@@ -1063,7 +1083,10 @@ function AppSidebar({ activeView, onNavigate }: AppSidebarProps) {
       aria-label={t(label)}
       aria-current={active ? 'page' : undefined}
       title={t(label)}
-      onClick={() => onNavigate(view)}
+      onClick={() => {
+        if (!active) triggerHaptic('light')
+        onNavigate(view)
+      }}
     >
       {icon}<span>{t(label)}</span>
     </button>
@@ -1077,7 +1100,10 @@ function AppSidebar({ activeView, onNavigate }: AppSidebarProps) {
         aria-label={t('会话管理')}
         aria-current={activeView === 'sessions' ? 'page' : undefined}
         title={t('会话管理')}
-        onClick={() => onNavigate('sessions')}
+        onClick={() => {
+          if (activeView !== 'sessions') triggerHaptic('light')
+          onNavigate('sessions')
+        }}
       >
         <img className="app-mark" src={appMark} alt="" width={26} height={26} />
         <span>{t('会话')}</span>
@@ -1104,7 +1130,11 @@ function BottomNavigation({ activeView, onNavigate }: AppSidebarProps) {
     <nav className="bottom-navigation" aria-label={t('底部导航')}>
       {items.map(item => (
         <button key={item.view} type="button" className={`bottom-navigation-item ${item.active ? 'is-active' : ''}`}
-          aria-label={t(item.label)} title={t(item.label)} aria-current={item.active ? 'page' : undefined} onClick={() => onNavigate(item.view)}>
+          aria-label={t(item.label)} title={t(item.label)} aria-current={item.active ? 'page' : undefined}
+          onClick={() => {
+            if (!item.active) triggerHaptic('light')
+            onNavigate(item.view)
+          }}>
           {item.icon}
           <span>{t(item.label)}</span>
         </button>
@@ -1243,6 +1273,15 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
   // Harness 版本安装/切换与启动共用原生生命周期锁：期间启动请求不再排队（原生会直接拒绝），
   // 界面也必须提前禁用，否则用户只会看到一条「操作正在进行」的错误。
   const versionBusy = harnessVersionBusy
+  const whaleMood: WhaleMood = busy === 'launch' || transitioning || versionBusy || settingsRestarting
+    ? 'busy'
+    : runtime.phase === 'error'
+      ? 'error'
+      : serviceRunning
+        ? 'running'
+        : installed
+          ? 'ready'
+          : 'idle'
 
   return (
     <div className="screen conversation-gate">
@@ -1254,10 +1293,9 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
         </div>
       </div>
 
-      <section className="launch-panel">
-        <span className="launch-icon" aria-hidden="true">
-          {busy === 'launch' || transitioning || versionBusy || settingsRestarting ? <Loader2 className="spin" size={30} /> : <img src={appMark} alt="" width={38} height={38} />}
-        </span>
+      <section className="launch-panel" data-phase={whaleMood}>
+        <span className="launch-panel-sheen" aria-hidden="true" />
+        <WhaleHeroBadge mood={whaleMood} />
         <div className="launch-copy">
           <h2>
             {settingsRestarting
@@ -1302,9 +1340,7 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
         {transitioning && (
           <div className="download-progress gate-progress" aria-live="polite">
             <div className="progress-copy"><span>{t(PHASE_META[runtime.phase].label)}</span><strong>{runtime.totalBytes > 0 ? `${progress}%` : t("处理中")}</strong></div>
-            <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
-              <span style={{ width: `${runtime.totalBytes > 0 ? progress : 100}%` }} className={runtime.totalBytes > 0 ? '' : 'indeterminate'} />
-            </div>
+            <WhaleProgressTrack progress={progress} indeterminate={runtime.totalBytes <= 0} />
             <div className="progress-detail progress-telemetry">
               <span>{t("已用 {0}", formatDuration(downloadTelemetry.elapsedMs))}</span>
               {downloadTelemetry.speedBytesPerSec > 0 && (
@@ -1327,17 +1363,17 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
             requestRuntimeInstall()/repairRuntime() 的守卫当场按原因说明为什么装不了。
           */}
           {!installed && !transitioning && (
-            <button className="button button-primary" type="button" onClick={onInstall} disabled={busy !== null || versionBusy}>
+            <button className="button button-primary button-cta-glow" type="button" onClick={onInstall} disabled={busy !== null || versionBusy}>
               {busy === 'install' ? <Loader2 className="spin" size={18} /> : <Download size={18} />}
               {runtime.phase === 'error' ? t("重试安装") : t("安装运行环境")}
             </button>
           )}
           {updateAvailable && (
-            <button className="button button-primary" type="button" onClick={onUpdate} disabled={busy !== null || versionBusy}>
+            <button className="button button-primary button-cta-glow" type="button" onClick={onUpdate} disabled={busy !== null || versionBusy}>
               <RefreshCw size={18} />{t("更新运行环境")}</button>
           )}
           {installed && !transitioning && busy !== 'launch' && (
-            <button className="button button-primary" type="button" onClick={() => onLaunch()} disabled={busy !== null || versionBusy || settingsRestarting}>
+            <button className="button button-primary button-cta-glow" type="button" onClick={() => onLaunch()} disabled={busy !== null || versionBusy || settingsRestarting}>
               <Play size={18} fill="currentColor" />{t("打开对话")}</button>
           )}
           {runtime.phase === 'error' && installed && (
@@ -1478,9 +1514,7 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, s
               <span>{t(PHASE_META[runtime.phase].label)}</span>
               <strong>{measurableProgress ? `${progress}%` : t("处理中")}</strong>
             </div>
-            <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
-              <span style={{ width: `${measurableProgress ? progress : 100}%` }} className={measurableProgress ? '' : 'indeterminate'} />
-            </div>
+            <WhaleProgressTrack progress={progress} indeterminate={!measurableProgress} />
             <div className="progress-detail">
               <span>{formatBytes(runtime.downloadedBytes)}</span>
               <span>{formatBytes(runtime.totalBytes)}</span>
@@ -1622,11 +1656,16 @@ function TerminalScreen({ bridge, fontSize, operationBusy, onAuthorize, onBack, 
         </div>
       </div>
 
-      <div className="segmented" role="tablist" aria-label={t("终端类型")}>
-        <button type="button" role="tab" aria-selected={kind === 'ubuntu'} className={kind === 'ubuntu' ? 'active' : ''} onClick={() => setKind('ubuntu')}>
+      <div
+        className="segmented has-pill"
+        role="tablist"
+        aria-label={t("终端类型")}
+        style={{ '--seg-index': kind === 'ubuntu' ? 0 : 1, '--seg-count': 2 } as CSSProperties}
+      >
+        <button type="button" role="tab" aria-selected={kind === 'ubuntu'} className={kind === 'ubuntu' ? 'active' : ''} onClick={() => { triggerHaptic('light'); setKind('ubuntu') }}>
           <SquareTerminal size={17} />Ubuntu
         </button>
-        <button type="button" role="tab" aria-selected={kind === 'device'} className={kind === 'device' ? 'active' : ''} onClick={() => setKind('device')}>
+        <button type="button" role="tab" aria-selected={kind === 'device'} className={kind === 'device' ? 'active' : ''} onClick={() => { triggerHaptic('light'); setKind('device') }}>
           <Smartphone size={17} />{t("设备 Shell")}</button>
       </div>
 
@@ -4167,12 +4206,18 @@ export function App() {
     inset => { document.documentElement.style.setProperty('--keyboard-inset', `${inset}px`) },
     () => window.innerHeight,
   ), [])
-  const [activeView, setActiveViewState] = useState<AppView>(ROOT_VIEW)
+  const [navState, setNavState] = useState<{ view: AppView; dir: NavDirection }>({ view: ROOT_VIEW, dir: 'none' })
+  const activeView = navState.view
+  const navDir = navState.dir
+  const headerRef = useRef<HTMLElement | null>(null)
   /**
    * 当前视图的同步真值：导航与历史回退都先改它再改状态。
    * 同一视图重复导航（例如启动成功后再次切到设置）由此判重，不会往历史里堆冗余记录。
    */
   const activeViewRef = useRef<AppView>(activeView)
+  useEffect(() => {
+    headerRef.current?.classList.remove('is-scrolled')
+  }, [activeView])
   /**
    * 当前这条历史记录被压入时所在的视图，也就是真实的上一级。
    * 未知时为 null：历史回退/前进之后无法再知道相邻记录是谁。
@@ -4678,7 +4723,7 @@ export function App() {
     if (current === next) return
     activeViewRef.current = next
     previousViewRef.current = current
-    setActiveViewState(next)
+    setNavState({ view: next, dir: navDirectionOf(current, next) })
     pushViewEntry(next, current)
   }, [])
 
@@ -4711,11 +4756,12 @@ export function App() {
     // WebView 恢复历史时地址可能残留上一次的片段，这里顺手清掉，避免视图与地址不一致。
     replaceViewEntry(activeViewRef.current)
     const handlePopState = (event: PopStateEvent): void => {
+      const prev = activeViewRef.current
       const restored = viewFromHistoryState(event.state) ?? viewFromHash(window.location.hash) ?? ROOT_VIEW
       const restoredPrev = prevViewFromHistoryState(event.state)
       activeViewRef.current = restored
       previousViewRef.current = restoredPrev
-      setActiveViewState(restored)
+      setNavState({ view: restored, dir: navDirectionOf(prev, restored) })
       // 记录无法识别时把地址拉回视图，避免出现「界面在主视图、地址停在二级页」。
       replaceViewEntry(restored, restoredPrev)
     }
@@ -6555,17 +6601,18 @@ export function App() {
     // 探测原生语言期间不弹门禁：先给启动页，避免每次冷启动都闪一下选择框。
     if (readLanguage() !== null) {
       // 缓存选中的语言正在加载，避免首帧以简体显示已选外语的界面。
-      return <div className="boot-screen" aria-busy="true"><Brand /><Loader2 className="spin" size={23} /></div>
+      return <div className="boot-screen" aria-busy="true"><DeepSeaAtmosphere /><WhaleBootStage /><Brand /><Loader2 className="spin" size={21} /></div>
     }
     if (languageProbe) {
-      return <div className="boot-screen"><Brand /><Loader2 className="spin" size={23} /><span>{t("正在连接本机环境")}</span></div>
+      return <div className="boot-screen"><DeepSeaAtmosphere /><WhaleBootStage /><Brand /><span className="boot-subtitle"><Loader2 className="spin" size={16} />{t("正在连接本机环境")}</span></div>
     }
-    return <main className="language-screen"><LanguageSettings initial /></main>
+    return <main className="language-screen"><DeepSeaAtmosphere /><LanguageSettings initial /></main>
   }
 
   if (appDisclaimerOpen) {
     return (
       <main className="disclaimer-gate-screen">
+        <DeepSeaAtmosphere />
         <AppBackground />
         <AppDisclaimer
           mode="gate"
@@ -6580,19 +6627,24 @@ export function App() {
   if (booting) {
     return (
       <div className="boot-screen">
+        <DeepSeaAtmosphere />
+        <WhaleBootStage />
         <Brand />
-        <Loader2 className="spin" size={23} />
-        <span>{t("正在连接本机环境")}</span>
+        <span className="boot-subtitle">
+          <Loader2 className="spin" size={16} />
+          {t("正在连接本机环境")}
+        </span>
       </div>
     )
   }
 
   return (
     <div className="app-shell management-shell">
+      <DeepSeaAtmosphere />
       <AppBackground />
       <AppSidebar activeView={activeView} onNavigate={setActiveView} />
       <div className="app-frame">
-        <header className="mobile-header">
+        <header className="mobile-header" ref={headerRef}>
           <div className="header-brand-group"><Brand /></div>
           <div className="header-actions">
             <PhaseBadge phase={runtime.phase} />
@@ -6605,7 +6657,16 @@ export function App() {
         </header>
 
         {/* 插件列表与导入页共享目录和筛选状态，由插件页自行管理视图切换。 */}
-        <main className="app-main" key={isPluginView(activeView) ? 'plugins' : activeView}>{screen}</main>
+        <main
+          className="app-main"
+          key={isPluginView(activeView) ? 'plugins' : activeView}
+          data-nav-dir={navDir}
+          onScroll={event => {
+            headerRef.current?.classList.toggle('is-scrolled', event.currentTarget.scrollTop > 4)
+          }}
+        >
+          {screen}
+        </main>
       </div>
       <BottomNavigation activeView={activeView} onNavigate={setActiveView} />
 
@@ -6681,6 +6742,7 @@ export function App() {
           {notice.tone === 'success' ? <CheckCircle2 size={18} /> : notice.tone === 'error' ? <AlertTriangle size={18} /> : <Wifi size={18} />}
           <span>{notice.message}</span>
           <button type="button" aria-label={t("关闭提示")} onClick={() => setNotice(null)}><X size={16} /></button>
+          <span key={notice.id} className="toast-countdown" aria-hidden="true" />
         </div>
       )}
     </div>

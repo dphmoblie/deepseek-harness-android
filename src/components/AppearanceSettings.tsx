@@ -7,6 +7,8 @@ import { runtimeBridge } from '../platform/native'
 import { clearBackgroundState, readBackgroundState, saveBackgroundState, type HarnessBackgroundRef, type HarnessBackgroundState } from '../backgroundRef'
 import type { AccentMode, ThemeMode } from '../theme'
 import { applyCard, clearBackground, DEFAULT_CARD, hasBackgroundFlag, readBackground, readCard, saveBackground, saveCard, type CardAppearance } from '../appearance'
+import { triggerHaptic } from '../platform/haptics'
+import { saveVisualEffects, useVisualEffects } from '../visualEffects'
 
 // 顺序固定为「跟随系统 / 浅色 / 深色」：默认项排在最前，避免让人以为必须二选一。
 const OPTIONS: readonly { value: ThemeMode; label: string; Icon: typeof Sun }[] = [
@@ -47,6 +49,7 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
   const mode = useThemeMode()
   const accent = useAccentMode()
   const resolved = useResolvedTheme()
+  const visualEffects = useVisualEffects()
   const [failed, setFailed] = useState<'theme' | 'accent' | null>(null)
   const [card, setCard] = useState<CardAppearance>(() => readCard())
   const [backgroundError, setBackgroundError] = useState('')
@@ -377,6 +380,23 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
               const value = event.target.value
               if (saveCustomAccentColor(value)) setCustomAccent(value)
             }} /><button type="button" className="compact-button" onClick={() => { clearCustomAccentColor(); setCustomAccent('') }}>{t('使用默认')}</button></label>
+          </div>
+          <div className="appearance-customization">
+            <label className="toggle-row">
+              <span>
+                <strong>{t('深海星辉动效与鲸鱼娘互动')}</strong>
+                <small>{t('开启极光氛围、流光动效与首页鲸鱼娘趣味互动')}</small>
+              </span>
+              <input
+                type="checkbox"
+                role="switch"
+                checked={visualEffects === 'rich'}
+                onChange={event => {
+                  triggerHaptic('light')
+                  saveVisualEffects(event.target.checked ? 'rich' : 'minimal')
+                }}
+              />
+            </label>
           </div>
           {failed !== null && <p role="alert">{t(failed === 'accent' ? '无法保存强调色，请重试。' : '无法保存主题，请重试。')}</p>}
         </>
