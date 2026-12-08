@@ -400,9 +400,10 @@ class RuntimeStore(context: Context) {
         customProviderApiKeys.putAll(customProviderApiKeyUpdates)
         val encryptedCredentials = encryptProviderApiKeys(providerApiKeys)
         val encryptedCustomCredentials = encryptCustomProviderApiKeys(customProviderApiKeys)
+        // Keep an unchanged built-in source following the APK's defaults after an update.
+        val usesDefaultSource = settings.manifestUrl == BuildConfig.DEFAULT_MANIFEST_URL &&
+            settings.manifestSha256 == BuildConfig.DEFAULT_MANIFEST_SHA256
         val editor = preferences.edit()
-            .putString(KEY_MANIFEST_URL, settings.manifestUrl)
-            .putString(KEY_MANIFEST_SHA256, settings.manifestSha256)
             .putBoolean(KEY_KEEP_AWAKE, settings.keepScreenAwake)
             .putBoolean(KEY_KEEP_BACKGROUND, settings.keepRuntimeInBackground)
             .putInt(KEY_FONT_SIZE, settings.terminalFontSize)
@@ -411,6 +412,12 @@ class RuntimeStore(context: Context) {
             .putString(KEY_CUSTOM_PROVIDERS, customProvidersToJson(customProviders).toString())
             .remove(KEY_API_KEY)
             .remove("device_bridge_token")
+        if (usesDefaultSource) {
+            editor.remove(KEY_MANIFEST_URL).remove(KEY_MANIFEST_SHA256)
+        } else {
+            editor.putString(KEY_MANIFEST_URL, settings.manifestUrl)
+                .putString(KEY_MANIFEST_SHA256, settings.manifestSha256)
+        }
         overlayBallEnabledUpdate?.let { editor.putBoolean(KEY_OVERLAY_BALL, it) }
         defaultModels?.let { models ->
             // 整表替换：传空表就是「用户把最后一条也清掉了」，不能与「这次不碰」混为一谈。

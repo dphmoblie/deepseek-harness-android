@@ -8,10 +8,35 @@ This directory is the Capacitor 7 Android platform for the DeepSeek Harness mobi
 
 1. Install the JavaScript dependencies from the repository root with Node.js `^22.19.0 || >=24.0.0` and `pnpm install --frozen-lockfile`.
 2. Import the release-pinned ARM64 PRoot runner and loader as `android/app/src/main/jniLibs/arm64-v8a/libdsh_proot.so` and `android/app/src/main/jniLibs/arm64-v8a/libdsh_proot_loader.so`. Both generated files are intentionally ignored by Git.
-3. For the official self-contained build, generate the ignored `android/app/src/main/assets/runtime/runtime-manifest.json` and `rootfs.bundle` assets from the same source revision before Gradle runs. Transaction `.bak` and `.part` files must not be present. A remote-only development build may instead set both `DSH_RUNTIME_MANIFEST_URL` and `DSH_RUNTIME_MANIFEST_SHA256` and omit the bundled runtime.
+3. Choose the runtime distribution described below. For the default embedded build, generate the ignored `android/app/src/main/assets/runtime/runtime-manifest.json` and `android/app/src/main/assets/runtime/rootfs.bundle` from the same source revision before Gradle runs. Transaction `.bak` and `.part` files must not be present.
 4. Run `pnpm run android:sync`, then build with Android SDK 35, NDK, CMake 3.22.1, JDK 23, and Gradle 8.11.1.
 
 The Gradle wrapper JAR and Capacitor-generated files are not committed. Generate the wrapper with a trusted Gradle 8.11.1 installation when preparing a clean build machine. Do not store signing passwords, download credentials, API keys, database credentials, or tokens in Gradle files or `local.properties`.
+
+## 两种发布安装包
+
+同一 GitHub Release 提供两种 APK，两者使用相同的运行时和应用功能。
+
+| 安装包 | 运行时交付方式 |
+| --- | --- |
+| `app-release.apk` | 离线版，包含 `rootfs.bundle`，可离线安装运行环境。默认构建方式。 |
+| `app-remote-release.apk` | 下载版，首次安装运行环境时下载构建配置中指定的清单和镜像。支持断点续传，清单和镜像均校验 SHA-256。 |
+
+两版均使用 `io.deepseekharness.mobile` 和同一团队签名。同版本覆盖安装可切换安装包，并保留已有运行环境、会话、设置和文件。应用内的「应用更新」下载单启动器 APK。运行时可在「Ubuntu 运行时」页独立更新，离线完整版继续随 Release 提供。
+
+在本地同步和构建下载版之前，设置以下环境变量。
+
+```powershell
+$env:DSH_RUNTIME_DISTRIBUTION = 'remote'
+$env:DSH_RUNTIME_MANIFEST_URL = 'https://你的发布主机/runtime-manifest.json'
+$env:DSH_RUNTIME_MANIFEST_SHA256 = '<清单文件的 64 位 SHA-256>'
+```
+
+替换示例地址与摘要为实际发布的清单值；URL 必须为 HTTPS。下载版构建前，`android/app/src/main/assets/runtime/` 下不得留有 `rootfs.bundle` 或 `runtime-manifest.json`；若已准备离线资产，先移到该资产目录之外备存，避免混入下载版。构建离线版时使用默认配置（清除 `DSH_RUNTIME_DISTRIBUTION`，或设为 `embedded`），再把这两个资产放回原路径。
+
+Gradle 的单次 release 输出仍为 `android/app/build/outputs/apk/release/app-release.apk`。构建下载版后将其另存为 `app-remote-release.apk`，再构建离线版，避免后一次构建覆盖前一份产物。
+
+CI 使用同一份运行时生成离线版并固定下载版的清单 URL 和 SHA-256。两种 APK 校验通过后会上传到同一发布页。
 
 ## 团队统一签名（签名一致性）
 
@@ -28,7 +53,7 @@ The Gradle wrapper JAR and Capacitor-generated files are not committed. Generate
 `android/app/build.gradle` 的 `release` 构建**关闭了 R8 代码混淆**（`minifyEnabled false`）、**关闭了资源裁剪改名**
 （`shrinkResources false`）。这是项目约定，不是遗留配置，不要为了「瘦身」改回去：
 
-1. **收益可以忽略**：APK 体积 98% 来自 rootfs bundle，R8 省下的几百 KB 对安装包大小没有实际意义。
+1. **离线版的收益可以忽略**：离线 APK 体积 98% 来自 rootfs bundle，R8 省下的几百 KB 对安装包大小没有实际意义；下载版沿用同一套不混淆策略，保证下面这些依赖类名的链路一致。
 2. **混淆会打断按名字工作的链路**：Shizuku 的 UserService（`MobileRuntimePlugin` 起服务时按类名反射）、
    Capacitor 插件注册、以及 `FileProvider` 的 authority 解析都依赖可读的类名/资源名。R8 改写后表现为
    「连接超时」「文件操作失败」这类与真实原因无关的报错，排查成本高（0.3.5 的 Shizuku 连接超时即走过这条路）。

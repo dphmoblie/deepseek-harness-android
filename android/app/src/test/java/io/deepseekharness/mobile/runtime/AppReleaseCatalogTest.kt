@@ -18,7 +18,7 @@ class AppReleaseCatalogTest {
     private val digest = "b".repeat(64)
     private val notes = "本次更新修复了若干问题。"
 
-    private fun apkUrl(tag: String) = "${GitHubReleases.DOWNLOAD_URL_PREFIX}$tag/app-release.apk"
+    private fun apkUrl(tag: String) = "${GitHubReleases.DOWNLOAD_URL_PREFIX}$tag/app-remote-release.apk"
 
     private fun release(
         tag: String,
@@ -157,6 +157,51 @@ class AppReleaseCatalogTest {
         assertFalse(state.getBoolean("installAllowed"))
         // 下载地址只留在原生侧，不进桥载荷。
         assertFalse(available.has("url"))
+    }
+
+    @Test
+    fun appUpdatesAlwaysSelectTheLauncherOnlyApkWhenBothApksArePublished() {
+        val tag = "v0.2.1"
+        val remoteAsset = JSONObject()
+            .put("name", AppReleaseCatalog.APK_ASSET)
+            .put("browser_download_url", apkUrl(tag))
+            .put("size", 1024L)
+            .put("digest", "sha256:${"c".repeat(64)}")
+        val catalog = catalog(release(tag, assetName = "app-release.apk",
+            url = "${GitHubReleases.DOWNLOAD_URL_PREFIX}$tag/app-release.apk", extraAsset = remoteAsset))
+
+        val update = catalog.availableRelease(installed, AppUpdateChannel.STABLE)!!
+        assertEquals(remoteAsset.getString("browser_download_url"), update.url)
+        assertEquals(1024L, update.bytes)
+        assertEquals("c".repeat(64), update.sha256)
+    }
+
+    @Test
+    fun fullOnlyReleasesNeverBecomeAnAppUpdateFallback() {
+        val fullOnly = release("v0.3.0", assetName = "app-release.apk",
+            url = "${GitHubReleases.DOWNLOAD_URL_PREFIX}v0.3.0/app-release.apk")
+        assertNull(catalog(fullOnly).availableRelease(installed, AppUpdateChannel.STABLE))
+        assertEquals("0.2.1", catalog(fullOnly, release("v0.2.1"))
+            .availableRelease(installed, AppUpdateChannel.STABLE)?.version)
+    }
+
+    @Test
+    fun latestStableLookupAlsoRequiresTheLauncherOnlyApk() {
+        val releases = JSONArray()
+        repeat(GitHubReleases.MAX_RELEASES) { releases.put(JSONObject()) }
+        val tag = "v0.2.1"
+        var latest = release(tag)
+        val catalog = AppReleaseCatalog(
+            latestStableRelease = {
+                GitHubReleases.parseLatestStable(latest.toString().toByteArray())
+            },
+            catalogBytes = { releases.toString().toByteArray() },
+        )
+
+        assertEquals(apkUrl(tag), catalog.availableRelease(installed, AppUpdateChannel.STABLE)?.url)
+        latest = release(tag, assetName = "app-release.apk",
+            url = "${GitHubReleases.DOWNLOAD_URL_PREFIX}$tag/app-release.apk")
+        assertNull(catalog.availableRelease(installed, AppUpdateChannel.STABLE))
     }
 
     // ---- 更新频道 ----
@@ -323,35 +368,59 @@ class AppReleaseCatalogTest {
     @Test
     fun commitTurnsThePartialDownloadIntoTheOnlyRetainedApk() {
         withCacheDir { cacheDir ->
-            val partial = AppUpdateStorage.partialFile(cacheDir, "0.2.1-mobile-2")
+            val partial = AppUpdateStorage.partialFile(cacheDir, "0.2.1-mobile-2", digest)
             partial.writeBytes(byteArrayOf(1, 2, 3))
-            val older = AppUpdateStorage.partialFile(cacheDir, "0.2.0-mobile-308")
+            val older = AppUpdateStorage.partialFile(cacheDir, "0.2.0-mobile-308", digest)
             older.writeBytes(byteArrayOf(9))
+            val legacy = File(AppUpdateStorage.prepare(cacheDir), "app-release-0.2.1-mobile-2.apk")
+            legacy.writeBytes(byteArrayOf(9))
 
-            val apk = AppUpdateStorage.commit(cacheDir, "0.2.1-mobile-2")
+            val apk = AppUpdateStorage.commit(cacheDir, "0.2.1-mobile-2", digest)
 
-            assertEquals("app-release-0.2.1-mobile-2.apk", apk.name)
+            assertEquals("app-release-0.2.1-mobile-2-$digest.apk", apk.name)
             assertEquals(3, apk.readBytes().size)
             assertFalse(partial.exists())
             assertFalse(older.exists())
-            assertEquals(apk.name, AppUpdateStorage.downloaded(cacheDir, "0.2.1-mobile-2")?.name)
-            assertNull(AppUpdateStorage.downloaded(cacheDir, "0.2.2"))
+            assertFalse(legacy.exists())
+            assertEquals(apk.name, AppUpdateStorage.downloaded(cacheDir, "0.2.1-mobile-2", digest)?.name)
+            assertNull(AppUpdateStorage.downloaded(cacheDir, "0.2.2", digest))
+        }
+    }
+
+    @Test
+    fun sameVersionApksWithDifferentDigestsNeverShareAResumeFileOrInstalledCandidate() {
+        withCacheDir { cacheDir ->
+            val remoteDigest = "c".repeat(64)
+            val embeddedPartial = AppUpdateStorage.partialFile(cacheDir, "0.2.1", digest)
+            embeddedPartial.writeBytes(byteArrayOf(1))
+            val remotePartial = AppUpdateStorage.partialFile(cacheDir, "0.2.1", remoteDigest)
+            assertFalse(remotePartial.exists())
+            assertEquals(embeddedPartial, AppUpdateStorage.partialFile(cacheDir, "0.2.1", digest))
+            assertEquals(1, embeddedPartial.readBytes().size)
+            remotePartial.writeBytes(byteArrayOf(2, 3))
+
+            val remoteApk = AppUpdateStorage.commit(cacheDir, "0.2.1", remoteDigest)
+
+            assertEquals(remoteApk, AppUpdateStorage.downloaded(cacheDir, "0.2.1", remoteDigest))
+            assertNull(AppUpdateStorage.downloaded(cacheDir, "0.2.1", digest))
+            assertFalse(embeddedPartial.exists())
+            assertFalse(remotePartial.exists())
         }
     }
 
     @Test
     fun neverTreatsAHalfDownloadedFileAsAnInstallableUpdate() {
         withCacheDir { cacheDir ->
-            AppUpdateStorage.partialFile(cacheDir, "0.2.1").writeBytes(byteArrayOf(1))
-            assertNull(AppUpdateStorage.downloaded(cacheDir, "0.2.1"))
-            assertNull(AppUpdateStorage.downloaded(File(cacheDir, "not-created-yet"), "0.2.1"))
+            AppUpdateStorage.partialFile(cacheDir, "0.2.1", digest).writeBytes(byteArrayOf(1))
+            assertNull(AppUpdateStorage.downloaded(cacheDir, "0.2.1", digest))
+            assertNull(AppUpdateStorage.downloaded(File(cacheDir, "not-created-yet"), "0.2.1", digest))
         }
     }
 
     @Test
     fun refusesToCommitAnUpdateThatWasNeverDownloaded() {
         withCacheDir { cacheDir ->
-            val failure = assertThrows(RuntimeFailure::class.java) { AppUpdateStorage.commit(cacheDir, "0.2.1") }
+            val failure = assertThrows(RuntimeFailure::class.java) { AppUpdateStorage.commit(cacheDir, "0.2.1", digest) }
             assertEquals("APP_UPDATE_FILE_MISSING", failure.code)
         }
     }
@@ -359,7 +428,7 @@ class AppReleaseCatalogTest {
     @Test
     fun refusesVersionsThatCouldEscapeTheDownloadDirectory() {
         withCacheDir { cacheDir ->
-            val failure = assertThrows(RuntimeFailure::class.java) { AppUpdateStorage.partialFile(cacheDir, "../0.2.1") }
+            val failure = assertThrows(RuntimeFailure::class.java) { AppUpdateStorage.partialFile(cacheDir, "../0.2.1", digest) }
             assertEquals("APP_UPDATE_VERSION_INVALID", failure.code)
         }
     }
@@ -369,8 +438,8 @@ class AppReleaseCatalogTest {
     @Test
     fun refusesInstallWithoutTheUnknownSourcesPermission() {
         withCacheDir { cacheDir ->
-            AppUpdateStorage.partialFile(cacheDir, "0.2.1").writeBytes(byteArrayOf(1))
-            val apk = AppUpdateStorage.commit(cacheDir, "0.2.1")
+            AppUpdateStorage.partialFile(cacheDir, "0.2.1", digest).writeBytes(byteArrayOf(1))
+            val apk = AppUpdateStorage.commit(cacheDir, "0.2.1", digest)
             val failure = assertThrows(RuntimeFailure::class.java) {
                 AppUpdateInstallPolicy.requireInstallable(installAllowed = false, apk = apk, release = downloadedRelease())
             }
@@ -397,12 +466,12 @@ class AppReleaseCatalogTest {
     @Test
     fun neverSubstitutesAnOldOrOtherChannelApkForTheCurrentRelease() {
         withCacheDir { cacheDir ->
-            AppUpdateStorage.partialFile(cacheDir, "0.2.3-mobile-1").writeBytes(byteArrayOf(1))
-            AppUpdateStorage.commit(cacheDir, "0.2.3-mobile-1")
+            AppUpdateStorage.partialFile(cacheDir, "0.2.3-mobile-1", digest).writeBytes(byteArrayOf(1))
+            AppUpdateStorage.commit(cacheDir, "0.2.3-mobile-1", digest)
             for (version in listOf("0.2.2", "0.2.4")) {
                 val failure = assertThrows(RuntimeFailure::class.java) {
                     AppUpdateInstallPolicy.requireInstallable(
-                        true, AppUpdateStorage.downloaded(cacheDir, version), downloadedRelease(version = version),
+                        true, AppUpdateStorage.downloaded(cacheDir, version, digest), downloadedRelease(version = version),
                     )
                 }
                 assertEquals("APP_UPDATE_FILE_MISSING", failure.code)
@@ -413,8 +482,8 @@ class AppReleaseCatalogTest {
     @Test
     fun revalidatesTheDownloadedApkSizeAndDigestBeforeInstalling() {
         withCacheDir { cacheDir ->
-            AppUpdateStorage.partialFile(cacheDir, "0.2.1").writeBytes(byteArrayOf(1))
-            val apk = AppUpdateStorage.commit(cacheDir, "0.2.1")
+            AppUpdateStorage.partialFile(cacheDir, "0.2.1", digest).writeBytes(byteArrayOf(1))
+            val apk = AppUpdateStorage.commit(cacheDir, "0.2.1", digest)
             val release = downloadedRelease()
             apk.writeBytes(byteArrayOf(1, 2))
             assertEquals("APP_UPDATE_SIZE_INVALID", assertThrows(RuntimeFailure::class.java) {

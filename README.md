@@ -24,7 +24,7 @@
 | 系统要求 | Android 8.0（API 26）及以上 |
 | 目标应用副屏 | Android 10（API 29）及以上，需配合 Shizuku 使用 |
 | CPU 架构 | 仅支持 `arm64-v8a`（64 位 ARM） |
-| 内置环境 | Ubuntu 24.04 ARM64 · Node.js 24.19 · `@deepseek-ai/dsh` 0.2.2-rc.5 |
+| 运行环境 | Ubuntu 24.04 ARM64 · Node.js 24.19 · `@deepseek-ai/dsh` 0.2.2-rc.5 |
 | 开源协议 | MIT（内置运行时组件沿用各自协议，见[许可证](#许可证)） |
 
 ## 目录
@@ -54,7 +54,7 @@
 ### 本地运行与移动端体验
 
 - **免 Root 运行完整 Linux 环境**：通过 PRoot 在手机本地运行 Ubuntu 24.04，不需要云服务器或远程桌面，也不强制注册应用账号。
-- **开箱即用，支持离线安装**：官方发布版 APK 已内置经过校验的 `rootfs.bundle` 镜像，不联网也能完成环境安装；同时也支持经 SHA-256 校验的远程镜像源，并具备断点续传与版本切换能力。
+- **两种安装包，同一套运行环境**：`app-release.apk` 内置经过校验的 `rootfs.bundle`，支持离线安装；体积更小的 `app-remote-release.apk` 首次安装时下载同一运行环境，支持断点续传与 SHA-256 校验。
 - **为手机重新梳理的界面**：底部以「首页、插件、设置」三大入口组织功能，适配窄屏、横屏与刘海屏安全区，并将历史会话管理整合到首页。
 - **内置终端与外置浏览器**：应用内可直接打开 Ubuntu 终端和（可选）Shizuku 设备终端；也可以在诊断页将完整的 Harness 控制台交给 Chrome 等外置浏览器使用。
 - **自动保存设置与可选预启动**：修改普通设置后离开页面即可自动保存；如希望点击「打开对话」时响应更快，可在设置中开启「打开应用时预启动服务」（默认关闭，不会自动跳转页面）。
@@ -85,13 +85,22 @@
 
 ## 安装与首次配置
 
-1. 从[最新正式版](https://github.com/dphmoblie/deepseek-harness-android/releases/latest)下载 `app-release.apk`，并阅读该版本的发布说明。如需试用新功能，可在[测试版发布列表](https://github.com/dphmoblie/deepseek-harness-android/releases)选择标有「预发布」的版本。
+1. 从[最新正式版](https://github.com/dphmoblie/deepseek-harness-android/releases/latest)选择下表中的 APK，并阅读该版本的发布说明。同一发布页同时提供两种安装包。如需试用新功能，可在[测试版发布列表](https://github.com/dphmoblie/deepseek-harness-android/releases)选择标有「预发布」的版本。
 2. 在手机上安装 APK（按系统提示允许安装来自可信来源的应用）。
 3. 首次打开应用，跟随三步引导完成初始化：**免费声明 → 配置模型 → 安装运行环境**：
    - **免费声明**：本项目完全免费开源，官方渠道仅有本 GitHub Releases；不存在付费版或付费代装，如遇收费请及时退款并举报。
    - **配置模型**：粘贴 DeepSeek API Key 并保存（为避免输入法误改或粘贴漏字，首次配置时密钥默认明文显示，并自动清理首尾空格、`Bearer ` 前缀与引号）。
-   - **安装运行环境**：官方 APK 已内置镜像，点击「安装运行时」即可离线安装。自行编译且未打包镜像的 APK 可在引导里点「安装失败？去在线下载其它版本」，选择版本后点「下载并安装」。
+   - **安装运行环境**：点击「安装运行时」。离线版读取 APK 内置镜像；下载版使用该构建固定的远程清单与镜像，建议连 Wi-Fi。下载中断后重试可继续下载，完成校验后才会解压。
 4. 配置完成后，回到首页点击**打开对话**即可开始使用。
+
+| 安装包 | 适用场景 |
+| --- | --- |
+| `app-release.apk` | 离线版：包含运行时镜像，安装运行环境时无需联网。 |
+| `app-remote-release.apk` | 推荐的单启动器包，首次安装运行环境需要联网。 |
+
+两版使用相同的运行时、应用包名和签名，功能相同。已有用户按 Android 提示直接覆盖安装即可切换；已安装的运行环境、会话、设置和文件会保留，无需卸载或重新安装运行时。
+
+「应用更新」只下载单启动器 APK。只更新运行时可在「Ubuntu 运行时」页选择在线版本。
 
 后续可在 **设置 → 模型与密钥** 修改模型配置，在 **设置 → Ubuntu 运行时 / 版本管理** 管理运行环境与版本。更详细的操作步骤和排障方法见 [首次配置指南](docs/operations/首次配置.md)。
 
@@ -100,7 +109,7 @@
 - Android 8.0 及以上系统，**arm64-v8a**（64 位 ARM）处理器手机。
 - 约数 GB 可用存储空间，用于存放解压后的 Ubuntu 环境及会话数据。
 - 至少一个受支持模型供应商的 API Key、DeepSeek 官方账号，或兼容的自定义模型接口。
-- 官方 APK 支持离线安装运行环境；自行构建且未内置镜像的 APK 首次安装需要联网下载。
+- 离线版可离线安装运行环境；下载版首次安装运行环境需要联网。两版安装完成后均可使用本机运行环境，模型服务的网络要求另计。
 
 ## 模型供应商
 
@@ -156,7 +165,7 @@ pnpm run android:sync   # 同步前端产物到 Android 工程
 pnpm run android:open   # 用 Android Studio 打开，或直接通过 Gradle 构建
 ```
 
-开发调试时可以不内置镜像，改为同时配置 `DSH_RUNTIME_MANIFEST_URL` 和 `DSH_RUNTIME_MANIFEST_SHA256` 指定远程校验清单。完整构建步骤与签名配置见 [docs/android.md](docs/android.md)。
+本地构建下载版时，设置 `DSH_RUNTIME_DISTRIBUTION=remote`，并同时配置 `DSH_RUNTIME_MANIFEST_URL` 和 `DSH_RUNTIME_MANIFEST_SHA256` 固定远程清单。默认离线版的镜像资产放在 `android/app/src/main/assets/runtime/`。CI 会构建两版并附到同一发布页；完整构建步骤与签名配置见 [docs/android.md](docs/android.md)。
 
 ### 运行检查与测试
 
@@ -204,7 +213,7 @@ pnpm lint          # ESLint 检查（零警告要求）
 
 本仓库的应用代码采用 [MIT 许可证](LICENSE) 开源。
 
-官方发布版 APK 同时包含并按各自开源协议再分发第三方运行时组件，包括 PRoot（GPL-2.0-or-later）、Operit2 运行时工具链（AGPL-3.0）、Ubuntu 24.04 软件包、Node.js，以及基于 MIT 协议的 DeepSeek Harness 运行时与前端。完整组件清单、上游版本、校验哈希与协议原文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，并随 APK 内置在 `assets/legal/` 目录中。
+本应用及其运行时按各自开源协议再分发第三方组件，包括 PRoot（GPL-2.0-or-later）、Operit2 运行时工具链（AGPL-3.0）、Ubuntu 24.04 软件包、Node.js，以及基于 MIT 协议的 DeepSeek Harness 运行时与前端。离线版将运行时放在 APK 内，下载版在安装运行环境时下载。完整组件清单、上游版本、校验哈希与协议原文见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，并随 APK 内置在 `assets/legal/` 目录中。
 
 ## 相关文档
 

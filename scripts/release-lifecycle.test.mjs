@@ -38,7 +38,14 @@ const mocks = String.raw`
 aapt2() {
   [ "$1 $2" = 'dump badging' ] && [ -f "$3" ] || return 96
   if [ "$DSH_RELEASE_SCENARIO" = apk-unreadable ]; then return 1; fi
-  printf "package: name='io.deepseekharness.mobile' versionCode='54' versionName='%s'\n" "$DSH_APK_VERSION"
+  local version="$DSH_APK_VERSION"
+  if [[ "$3" = */app-remote-release.apk ]]; then
+    case "$DSH_RELEASE_SCENARIO" in
+      remote-apk-mismatch) version='0.0.1' ;;
+      remote-apk-unreadable) return 1 ;;
+    esac
+  fi
+  printf "package: name='io.deepseekharness.mobile' versionCode='54' versionName='%s'\n" "$version"
 }
 git() {
   if [ "$1" = log ]; then printf '%s\n' '- fixture change'; fi
@@ -80,13 +87,14 @@ jq() {
   fi
 }
 curl() {
-  local method='' body='' url='' arg
+  local method='' body='' url='' assetFile='' arg
   while [ "$#" -gt 0 ]; do
     arg="$1"; shift
     case "$arg" in
       -X) method="$1"; shift ;;
       -d) body="$1"; shift ;;
-      -H|--data-binary) shift ;;
+      -H) shift ;;
+      --data-binary) assetFile="$(printf '%s' "$1" | cut -c2-)"; shift ;;
       https://*) url="$arg" ;;
     esac
   done
@@ -102,6 +110,7 @@ curl() {
     [ "$(<"$DSH_RELEASE_STATE")" = true ] || return 92
     printf 'upload:%s\n' "$(printf '%s' "$url" | cut -d= -f2)" >> "$DSH_RELEASE_EVENTS"
     if [ "$DSH_RELEASE_SCENARIO" = upload ]; then return 22; fi
+    cp "$assetFile" "$DSH_RELEASE_ASSETS/$(basename "$assetFile")" || return
     printf '{}\n'
   elif [[ "$url" = */releases/123 && "$method" = PATCH ]]; then
     printf 'patch:%s\n' "$body" >> "$DSH_RELEASE_EVENTS"
@@ -124,7 +133,24 @@ curl() {
 }
 gh() {
   case "$1" in
-    release) printf 'download\n' >> "$DSH_RELEASE_EVENTS" ;;
+    release)
+      [ "$2 $3" = "download v$DSH_APK_VERSION" ] || return 98
+      shift 3
+      local destination=''
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          --repo) [ "$2" = example/release-fixture ] || return 98; shift 2 ;;
+          --dir) destination="$2"; shift 2 ;;
+          --pattern) [ "$2" = '*' ] || return 98; shift 2 ;;
+          *) return 98 ;;
+        esac
+      done
+      [ -d "$destination" ] || return 98
+      printf 'download\n' >> "$DSH_RELEASE_EVENTS"
+      cp "$DSH_RELEASE_ASSETS/"* "$destination/" || return
+      if [ "$DSH_RELEASE_SCENARIO" = checksum-drift ]; then
+        printf 'changed after upload\n' >> "$destination/checksums.txt"
+      fi ;;
     api)
       [ "$*" = "api --method POST repos/example/release-fixture/git/refs -f ref=refs/tags/v0.0.0 -f sha=$GITHUB_SHA" ] || return 98
       printf 'create-tag\n' >> "$DSH_RELEASE_EVENTS"
@@ -176,9 +202,9 @@ async function runLifecycle(t, scenario, { releaseType = 'stable', apkVersion = 
   // Git Bash parses the workflow's POSIX paths. Keep the fixture path in that
   // form too; a raw Windows `C:\\...` path is read by tar as a remote target.
   const bashDir = dir.replace(/^([A-Za-z]):[\\/]/u, (_, drive) => `/${drive.toLowerCase()}/`).split('\\').join('/')
-  for (const folder of ['apk', 'runtime', 'proot-source', 'git-source']) await mkdir(join(dir, folder))
+  for (const folder of ['apk', 'runtime', 'proot-source', 'git-source', 'uploaded-assets']) await mkdir(join(dir, folder))
   for (const file of [
-    'apk/app-release.apk', 'runtime/rootfs.bundle', 'runtime/runtime-manifest.json',
+    'apk/app-release.apk', 'apk/app-remote-release.apk', 'runtime/rootfs.bundle', 'runtime/runtime-manifest.json',
     'proot-source/proot-corresponding-source.tar.gz',
     'git-source/ubuntu-git-corresponding-source.tar.gz',
   ]) {
@@ -197,6 +223,7 @@ async function runLifecycle(t, scenario, { releaseType = 'stable', apkVersion = 
     TMPDIR: bashDir,
     DSH_RELEASE_TEST_TMP: bashDir,
     DSH_RELEASE_EVENTS: eventsPath.replaceAll('\\', '/'),
+    DSH_RELEASE_ASSETS: `${bashDir}/uploaded-assets`,
     DSH_RELEASE_STATE: statePath.replaceAll('\\', '/'),
     DSH_RELEASE_TAG_STATE: join(dir, 'tag').replaceAll('\\', '/'),
     DSH_RELEASE_SCENARIO: scenario,
@@ -235,7 +262,7 @@ test('release is public only after every draft upload, download and verification
   assert.deepEqual(result.events, [
     'manifest-version:0.0.0',
     'create:{"draft":true}',
-    'upload:app-release.apk', 'upload:rootfs.bundle', 'upload:runtime-manifest.json',
+    'upload:app-release.apk', 'upload:app-remote-release.apk', 'upload:rootfs.bundle', 'upload:runtime-manifest.json',
     'upload:corresponding-source.tar.gz',
     'upload:release-manifest.json', 'upload:checksums.txt',
     'download', 'verify', 'create-tag', publishEvent,
@@ -254,6 +281,15 @@ test('verification failure cannot expose the release', async t => {
   const result = await runLifecycle(t, 'verify')
   assert.equal(result.failed, true)
   assert.deepEqual(result.events.slice(-3), ['download', 'verify', 'patch:{"draft":true}'])
+  assert.equal(result.events.includes(publishEvent), false)
+  assert.equal(result.draft, 'true')
+})
+
+test('downloaded checksums must match the checksums from this build before publishing', async t => {
+  const result = await runLifecycle(t, 'checksum-drift')
+  assert.equal(result.failed, true)
+  assert.deepEqual(result.events.slice(-2), ['download', 'patch:{"draft":true}'])
+  assert.equal(result.events.includes('verify'), false, 'checksum drift must fail before asset verification')
   assert.equal(result.events.includes(publishEvent), false)
   assert.equal(result.draft, 'true')
 })
@@ -318,6 +354,18 @@ for (const scenario of ['apk-mismatch', 'apk-unreadable']) {
     const result = await runLifecycle(t, scenario, { apkVersion: '0.0.1' })
     assert.equal(result.failed, true)
     assert.deepEqual(result.events, [])
+    assert.equal(result.draft, undefined)
+  })
+}
+
+for (const scenario of ['remote-apk-mismatch', 'remote-apk-unreadable']) {
+  test(`the secondary APK must pass the same version check before creating a draft (${scenario})`, async t => {
+    const result = await runLifecycle(t, scenario)
+    assert.equal(result.failed, true)
+    assert.deepEqual(result.events, [])
+    if (scenario === 'remote-apk-mismatch') {
+      assert.match(result.executed[0].output, /app-remote-release\.apk 版本/u)
+    }
     assert.equal(result.draft, undefined)
   })
 }

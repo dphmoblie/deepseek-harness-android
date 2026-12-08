@@ -174,7 +174,8 @@ internal enum class AppUpdateChannel(val id: String) {
  * 应用自身（APK）的更新目录。
  *
  * 与运行时镜像分开：运行时更新换的是 rootfs，这里换的是 APK，版本号体系也不同。
- * 只认本仓库发布里的 `app-release.apk`，且只信带 `sha256:` 摘要的那一个。
+ * 应用内更新只选不含运行时归档的 `app-remote-release.apk`，且只信带 `sha256:` 摘要的那一个。
+ * 从离线整包安装的应用也遵循此规则：更新外壳不会替换用户已安装的运行时。
  *
  * 下载来的包**只能**交给系统安装器去装（Android 不允许应用静默安装），这里只负责
  * 「找到一个确实比本机新的包，并说清它多大、摘要是什么、更新说明写了什么」。
@@ -256,6 +257,7 @@ internal class AppReleaseCatalog(
             if (channel == AppUpdateChannel.STABLE && version.suffix != 0L) continue
             if (!isUpdateOf(installedVersion, version)) continue
             if (bestVersion != null && version <= bestVersion) continue
+            // 只有离线整包的旧发布不作回退：应用内更新不能顺带下载运行时归档。
             val asset = GitHubReleases.asset(release, APK_ASSET) ?: continue
             // 下载层只接受 1..MAX_COMPRESSED_BYTES：超出范围的包不拿出来当「可用更新」，
             // 否则界面会给出一个点了必然失败的按钮。
@@ -311,8 +313,8 @@ internal class AppReleaseCatalog(
     fun notes(body: String): String = body.trim().take(MAX_NOTES_CHARS)
 
     companion object {
-        /** 更新包资产名。 */
-        const val APK_ASSET = "app-release.apk"
+        /** 应用内只更新外壳；app-release.apk 继续作为旧客户端兼容入口与离线整包。 */
+        const val APK_ASSET = "app-remote-release.apk"
 
         /** 更新说明上限，与前端 `MAX_APP_UPDATE_NOTES_LENGTH` 同源，改一处要改两处。 */
         const val MAX_NOTES_CHARS = 4000

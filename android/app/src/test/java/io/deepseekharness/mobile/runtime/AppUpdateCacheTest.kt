@@ -20,10 +20,13 @@ class AppUpdateCacheTest {
         override fun write(key: String, value: String) { entries[key] = value }
     }
 
-    private fun payload(version: String = "0.2.1", notes: String = "更新说明"): ByteArray = JSONArray().put(
+    private fun payload(
+        version: String = "0.2.1",
+        notes: String = "更新说明",
+    ): ByteArray = JSONArray().put(
         JSONObject().put("tag_name", "v$version").put("body", notes).put("assets", JSONArray().put(
             JSONObject().put("name", AppReleaseCatalog.APK_ASSET)
-                .put("browser_download_url", "${GitHubReleases.DOWNLOAD_URL_PREFIX}v$version/app-release.apk")
+                .put("browser_download_url", "${GitHubReleases.DOWNLOAD_URL_PREFIX}v$version/${AppReleaseCatalog.APK_ASSET}")
                 .put("size", 4096L).put("digest", "sha256:${"b".repeat(64)}"),
         )),
     ).toString().toByteArray()
@@ -107,6 +110,33 @@ class AppUpdateCacheTest {
     }
 
     @Test
+    fun legacySnapshotsCannotServeAnEmbeddedApkOrANegativeResult() {
+        for (schema in listOf(2, 3)) {
+            for (hasUpdate in listOf(false, true)) {
+                val storage = MemoryStorage()
+                AppUpdateCache(storage, AppReleaseCatalog { payload() }, { 1000 }).state(installed, false, AppUpdateChannel.STABLE)
+                val legacy = JSONObject(storage.read("snapshot_stable")!!).put("schema", schema)
+                if (schema == 3) legacy.put("installedRuntimeDistribution", "embedded")
+                if (hasUpdate) {
+                    legacy.getJSONObject("available").put("url", "${GitHubReleases.DOWNLOAD_URL_PREFIX}v0.2.1/app-release.apk")
+                } else {
+                    legacy.remove("available")
+                }
+                storage.write("snapshot_stable", legacy.toString())
+                var requests = 0
+                val cache = AppUpdateCache(storage, AppReleaseCatalog { requests++; payload() }, { 2000 })
+
+                val local = cache.localState(installed, false, AppUpdateChannel.STABLE)
+                assertFalse(local.has("available"))
+                assertFalse(local.has("cached"))
+                assertFalse(cache.state(installed, false, AppUpdateChannel.STABLE).getBoolean("cached"))
+                assertEquals(1, requests)
+                assertTrue(cache.availableRelease(installed, AppUpdateChannel.STABLE)!!.url.endsWith("/app-remote-release.apk"))
+            }
+        }
+    }
+
+    @Test
     fun sameVersionStableReleaseRemainsAnUpdateForPreviewInstalls() {
         val preview = InstalledAppInfo("0.2.1-mobile-5", 23)
         val cache = AppUpdateCache(MemoryStorage(), AppReleaseCatalog { payload() }, { 1000 })
@@ -186,6 +216,7 @@ class AppUpdateCacheTest {
             { it.getJSONObject("available").put("version", "../outside") },
             { it.getJSONObject("available").put("version", "0.1.0") },
             { it.getJSONObject("available").put("url", "https://example.com/app-release.apk") },
+            { it.getJSONObject("available").put("url", "${GitHubReleases.DOWNLOAD_URL_PREFIX}v0.2.1/app-release.apk") },
             { it.getJSONObject("available").put("url", GitHubReleases.DOWNLOAD_URL_PREFIX + "?bad=\n") },
             { it.getJSONObject("available").put("sha256", "not-a-digest") },
             { it.getJSONObject("available").put("bytes", 0) },

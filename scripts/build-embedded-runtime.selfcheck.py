@@ -523,6 +523,7 @@ def check_archive_integrity() -> None:
         )
         assert result.returncode == 0, result.stderr
         assert "APK_RUNTIME_VERIFY_OK" in result.stdout
+        rejected(lambda: verify.verify_apk(apk_path, remote=True), "must not contain embedded runtime assets")
         for options, message in (
             ({"data": bytes([payload[0] ^ 1]) + payload[1:]}, "SHA-256 mismatch"),
             ({"data": payload[:-1]}, "compressedBytes mismatch"),
@@ -534,6 +535,27 @@ def check_archive_integrity() -> None:
         ):
             write_apk(**options)
             rejected(lambda: verify.verify_apk(apk_path), message)
+
+        elf = bytearray(arm64_elf())
+        elf[32:40] = (64).to_bytes(8, "little")  # e_phoff
+        elf[54:58] = b"\x38\x00\x01\x00"  # one 56-byte program header
+        segment = bytearray(56)
+        segment[0] = 1  # PT_LOAD
+        segment[48:56] = verify.PAGE_SIZE_16KB.to_bytes(8, "little")
+        runner = bytes(elf + segment)
+        with zipfile.ZipFile(apk_path, "w") as apk:
+            apk.writestr("lib/arm64-v8a/libdsh_proot.so", runner)
+        rejected(lambda: verify.verify_apk(apk_path, remote=True), "missing its runner: libdsh_proot_loader.so")
+        with zipfile.ZipFile(apk_path, "a") as apk:
+            apk.writestr("lib/arm64-v8a/libdsh_proot_loader.so", runner)
+        result = subprocess.run(
+            [sys.executable, str(SCRIPTS / "verify-bundle.py"), "--apk", str(apk_path), "--remote"],
+            capture_output=True, text=True, timeout=10,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "APK_ELF_16KB_ALIGN_OK" in result.stdout
+        assert "APK_RUNTIME_VERIFY_OK" in result.stdout
+        rejected(lambda: verify.verify_apk(apk_path), "missing its bundled runtime")
 
 
 def check_verify_bundle_network_rules(module: object) -> None:

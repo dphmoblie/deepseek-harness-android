@@ -13,6 +13,7 @@ const generator = resolve(appRoot, 'scripts/release-manifest.py')
 const python = process.platform === 'win32' ? 'python' : 'python3'
 
 const APK = 'apk-bytes'
+const REMOTE_APK = 'remote-apk-bytes'
 const BUNDLE = 'bundle-bytes'
 const MANIFEST = '{"rootfs":{"sha256":"x"}}'
 const SOURCE = 'corresponding-source-bytes'
@@ -26,6 +27,7 @@ async function fixture(t, files = {}) {
   t.after(() => rm(dir, { recursive: true, force: true }))
   const written = {
     'app-release.apk': APK,
+    'app-remote-release.apk': REMOTE_APK,
     'rootfs.bundle': BUNDLE,
     'runtime-manifest.json': MANIFEST,
     'corresponding-source.tar.gz': SOURCE,
@@ -49,6 +51,7 @@ function run(dir, extra = [], outName = 'release-manifest.json') {
       '--release-type', 'preview',
       '--commit', COMMIT,
       '--apk', join(dir, 'app-release.apk'),
+      '--remote-apk', join(dir, 'app-remote-release.apk'),
       '--bundle', join(dir, 'rootfs.bundle'),
       '--runtime-manifest', join(dir, 'runtime-manifest.json'),
       '--corresponding-source', join(dir, 'corresponding-source.tar.gz'),
@@ -70,7 +73,7 @@ test('records the version, tag, commit and every asset digest', async t => {
   const dir = await fixture(t)
   const result = run(dir)
   assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /RELEASE_MANIFEST_OK: assets=4/u)
+  assert.match(result.stdout, /RELEASE_MANIFEST_OK: assets=5/u)
 
   const manifest = JSON.parse(await readFile(result.out, 'utf8'))
   assert.equal(manifest.schemaVersion, 1)
@@ -80,12 +83,13 @@ test('records the version, tag, commit and every asset digest', async t => {
   assert.equal(manifest.commit, COMMIT)
   assert.deepEqual(
     manifest.assets.map(asset => asset.name),
-    ['app-release.apk', 'rootfs.bundle', 'runtime-manifest.json', 'corresponding-source.tar.gz'],
+    ['app-release.apk', 'app-remote-release.apk', 'rootfs.bundle', 'runtime-manifest.json', 'corresponding-source.tar.gz'],
   )
   assert.deepEqual(manifest.assets[0], { name: 'app-release.apk', sha256: sha256(APK), bytes: APK.length })
-  assert.deepEqual(manifest.assets[1], { name: 'rootfs.bundle', sha256: sha256(BUNDLE), bytes: BUNDLE.length })
-  assert.deepEqual(manifest.assets[2], { name: 'runtime-manifest.json', sha256: sha256(MANIFEST), bytes: MANIFEST.length })
-  assert.deepEqual(manifest.assets[3], { name: 'corresponding-source.tar.gz', sha256: sha256(SOURCE), bytes: SOURCE.length })
+  assert.deepEqual(manifest.assets[1], { name: 'app-remote-release.apk', sha256: sha256(REMOTE_APK), bytes: REMOTE_APK.length })
+  assert.deepEqual(manifest.assets[2], { name: 'rootfs.bundle', sha256: sha256(BUNDLE), bytes: BUNDLE.length })
+  assert.deepEqual(manifest.assets[3], { name: 'runtime-manifest.json', sha256: sha256(MANIFEST), bytes: MANIFEST.length })
+  assert.deepEqual(manifest.assets[4], { name: 'corresponding-source.tar.gz', sha256: sha256(SOURCE), bytes: SOURCE.length })
   // 文件必须以换行结尾，避免下游工具把「无换行」当成截断。
   assert.ok((await readFile(result.out, 'utf8')).endsWith('\n'))
 })
@@ -96,6 +100,36 @@ test('fails when an asset that should be recorded is missing', async t => {
   assert.equal(result.status, 1)
   assert.match(result.stderr, /RELEASE_MANIFEST_FAILED: 缺少要登记的资产：/u)
   await assert.rejects(readFile(result.out, 'utf8'), '失败时不该留下半成品清单')
+})
+
+test('fails when the required remote APK is missing', async t => {
+  const dir = await fixture(t, { 'app-remote-release.apk': null })
+  const result = run(dir)
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /RELEASE_MANIFEST_FAILED: 缺少要登记的资产：.*app-remote-release\.apk/u)
+  await assert.rejects(readFile(result.out, 'utf8'), '缺少联网运行时 APK 时不能生成单包清单')
+})
+
+test('requires the remote APK argument', async t => {
+  const dir = await fixture(t)
+  const result = spawnSync(
+    python,
+    [
+      generator,
+      '--version', '0.2.13',
+      '--tag', 'v0.2.13',
+      '--release-type', 'stable',
+      '--commit', COMMIT,
+      '--apk', join(dir, 'app-release.apk'),
+      '--bundle', join(dir, 'rootfs.bundle'),
+      '--runtime-manifest', join(dir, 'runtime-manifest.json'),
+      '--corresponding-source', join(dir, 'corresponding-source.tar.gz'),
+      '--out', join(dir, 'release-manifest.json'),
+    ],
+    { cwd: appRoot, encoding: 'utf8', timeout: 30_000, windowsHide: true },
+  )
+  assert.equal(result.status, 2)
+  assert.match(result.stderr, /required: --remote-apk/u)
 })
 
 test('fails when the commit is not a hex revision', async t => {
@@ -139,6 +173,7 @@ test('creates the output directory when it does not exist yet', async t => {
       '--release-type', 'stable',
       '--commit', COMMIT,
       '--apk', join(dir, 'app-release.apk'),
+      '--remote-apk', join(dir, 'app-remote-release.apk'),
       '--bundle', join(dir, 'rootfs.bundle'),
       '--runtime-manifest', join(dir, 'runtime-manifest.json'),
       '--corresponding-source', join(dir, 'corresponding-source.tar.gz'),

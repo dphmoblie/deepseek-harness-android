@@ -1166,7 +1166,7 @@ class MobileRuntimePlugin : Plugin() {
         execute(call) {
             audited(AuditEvent.APP_UPDATE, appUpdateOperationLock) {
                 val release = requireAppUpdate(call)
-                val target = AppUpdateStorage.partialFile(context.cacheDir, release.version)
+                val target = AppUpdateStorage.partialFile(context.cacheDir, release.version, release.sha256)
                 val throttle = AppUpdateProgressThrottle(release.bytes)
                 try {
                     RuntimeHttp().downloadFile(
@@ -1185,7 +1185,7 @@ class MobileRuntimePlugin : Plugin() {
                 } catch (failure: RuntimeFailure) {
                     throw appUpdateDownloadFailure(failure)
                 }
-                AppUpdateStorage.commit(context.cacheDir, release.version)
+                AppUpdateStorage.commit(context.cacheDir, release.version, release.sha256)
                 null
             }
         }
@@ -1206,7 +1206,7 @@ class MobileRuntimePlugin : Plugin() {
                 val release = requireAppUpdate(call)
                 val apk = AppUpdateInstallPolicy.requireInstallable(
                     AppReleaseCatalog.installAllowed(context),
-                    AppUpdateStorage.downloaded(context.cacheDir, release.version),
+                    AppUpdateStorage.downloaded(context.cacheDir, release.version, release.sha256),
                     release,
                 )
                 val uri = try {

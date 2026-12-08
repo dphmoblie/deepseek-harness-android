@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "发布清单 release-manifest.json",
-  "description": "发布清单。生成侧：scripts/release-manifest.py 的 build_manifest()，在 publish-release 作业里于 checksums.txt 之前生成、随后随 Release 一起上传。清单登记 APK、rootfs、runtime manifest 和对应源码归档的摘要与字节数。",
+  "description": "发布清单。生成侧：scripts/release-manifest.py 的 build_manifest()，在 publish-release 作业里于 checksums.txt 之前生成、随后随 Release 一起上传。清单登记内置与联网运行时 APK、rootfs、runtime manifest 和对应源码归档的摘要与字节数。",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "appVersion", "releaseTag", "releaseType", "commit", "assets"],
@@ -32,8 +32,8 @@
     "assets": {
       "type": "array",
       "minItems": 4,
-      "maxItems": 4,
-      "description": "随发布上传的四个构建资产：APK、rootfs.bundle、runtime-manifest.json 和对应源码归档。多一个少一个都说明发布脚本或上传清单被改过。",
+      "maxItems": 5,
+      "description": "当前发布登记五个构建资产：内置与联网运行时 APK、rootfs.bundle、runtime-manifest.json 和对应源码归档。兼容只有内置运行时 APK 的旧版四资产清单；当前发布的完整资产集合另由发布工作流严格校验。",
       "items": {
         "type": "object",
         "additionalProperties": false,

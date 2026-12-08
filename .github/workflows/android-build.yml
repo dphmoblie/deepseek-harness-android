@@ -33,7 +33,7 @@ env:
   # 应用版本号：与 android/app/build.gradle 的 versionName 保持一致。
   # CI 据此生成运行时版本与 Release 标签：预发布走 v<版本>-mobile-<run_number>，
   # 正式版（release_type=stable）直接用 v<版本>；发布说明取自 docs/releases/发布说明-<版本>.md（各版本改了什么写在那边，这里不重复）。
-  APP_VERSION: '0.4.7'
+  APP_VERSION: '0.4.8'
   GRADLE_VERSION: '8.11.1'
 
 jobs:
@@ -302,7 +302,7 @@ jobs:
           python3 scripts/verify-apk-signature.py --apk /tmp/release-apks/app-release.apk
           python3 scripts/verify-apk-signature.py --apk /tmp/release-apks/app-remote-release.apk
 
-      - name: Verify the final APK bundled runtime integrity
+      - name: Verify runtime packaging for both APKs
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: |
           python3 scripts/verify-bundle.py --apk /tmp/release-apks/app-release.apk
@@ -312,7 +312,7 @@ jobs:
         if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
         run: python3 scripts/verify-bundle.py --apk android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Upload release APK
+      - name: Upload both release APKs
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -1048,8 +1048,9 @@ jobs:
               printf '%s\n' "${CHANGES}"
               printf '%s\n' '' '## 安装与配置' '' \
                 '两个 APK 选其一安装。包名和签名相同，可覆盖安装，保留已有应用数据和运行时。' \
-                "- 联网下载版 $(basename "$REMOTE_APK")：APK 较小。首次安装运行时需要联网，应用会断点续传并校验 SHA-256。" \
-                "- 离线完整版 $(basename "$APK")：已内置 Ubuntu 运行时，首次安装运行时无需联网。" '' '## 其他资产' \
+                "- 单启动器版 $(basename "$REMOTE_APK")。APK 体积较小，推荐日常安装和应用更新。首次安装运行时支持断点续传和 SHA-256 校验。" \
+                "- 过渡期离线完整版 $(basename "$APK")。已内置 Ubuntu 运行时，首次安装运行时无需联网。" \
+                '应用内的「应用更新」只下载单启动器 APK。更新运行时请在「Ubuntu 运行时」页选择在线版本。' '' '## 其他资产' \
                 '- rootfs.bundle（Ubuntu 24.04 ARM64 + Node 24.19 + dsh 0.2.2-rc.5 + 官方 Harness 前端 Android 适配）' \
                 '- runtime-manifest.json' \
                 '- corresponding-source.tar.gz（PRoot/Operit 与 Ubuntu git 的对应源码及构建材料）' \

@@ -5,7 +5,7 @@ import { formatByteCount, formatDuration, useDownloadTelemetry } from './downloa
 
 describe('useDownloadTelemetry', () => {
   beforeEach(() => {
-    vi.useFakeTimers()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] })
   })
   afterEach(() => {
     vi.useRealTimers()
@@ -27,34 +27,46 @@ describe('useDownloadTelemetry', () => {
     expect(result.current.elapsedMs).toBe(0)
   })
 
-  it('激活后从 0 开始计时，并按事件计算平滑速度与剩余时间', async () => {
+  it('每三秒更新速度和剩余时间，每秒更新已用时间', async () => {
     const { result, rerender } = renderHook(
-      ({ downloaded, total, active }) => useDownloadTelemetry(downloaded, total, active),
-      { initialProps: { downloaded: 0, total: 4_000_000, active: true } },
+      ({ downloaded }) => useDownloadTelemetry(downloaded, 16_000_000, true),
+      { initialProps: { downloaded: 0 } },
     )
     expect(result.current.elapsedMs).toBe(0)
-    expect(result.current.speedBytesPerSec).toBe(0)
 
+    // 第一次上报是本地已有断点，不计入本轮速度。
     await advance(1000)
-    rerender({ downloaded: 1_000_000, total: 4_000_000, active: true })
-    expect(result.current.speedBytesPerSec).toBe(1_000_000)
-    expect(result.current.etaMs).toBe(3000)
+    rerender({ downloaded: 1_000_000 })
+    await advance(1000)
+    rerender({ downloaded: 4_000_000 })
+    expect(result.current).toMatchObject({ elapsedMs: 2000, speedBytesPerSec: 0, etaMs: null })
+    await advance(1000)
+    expect(result.current).toMatchObject({ elapsedMs: 3000, speedBytesPerSec: 1_000_000, etaMs: 12000 })
 
-    // 每秒走字：哪怕字节不动，已用时间也在推进，界面不会呈现「死」态。
+    rerender({ downloaded: 5_000_000 })
     await advance(1000)
-    expect(result.current.elapsedMs).toBe(2000)
+    rerender({ downloaded: 10_000_000 })
+    expect(result.current).toMatchObject({ elapsedMs: 4000, speedBytesPerSec: 1_000_000, etaMs: 12000 })
+    await advance(2000)
+    expect(result.current).toMatchObject({ elapsedMs: 6000, speedBytesPerSec: 1_400_000, etaMs: 4286 })
+
+    rerender({ downloaded: 16_000_000 })
+    expect(result.current).toMatchObject({ speedBytesPerSec: 0, etaMs: null, stalled: false })
+    await advance(5000)
+    expect(result.current.stalled).toBe(false)
   })
 
   it('连续 5 秒没有新字节判定为停滞：速度归零并显式标记', async () => {
     const { result, rerender } = renderHook(
       ({ downloaded, active }) => useDownloadTelemetry(downloaded, 10_000_000, active),
-      { initialProps: { downloaded: 0, active: true } },
+      { initialProps: { downloaded: 1_000_000, active: true } },
     )
     await advance(1000)
     rerender({ downloaded: 2_000_000, active: true })
-    expect(result.current.stalled).toBe(false)
+    await advance(2000)
+    expect(result.current.speedBytesPerSec).toBeGreaterThan(0)
 
-    await advance(5000)
+    await advance(3000)
     expect(result.current.stalled).toBe(true)
     expect(result.current.speedBytesPerSec).toBe(0)
     expect(result.current.etaMs).toBeNull()
@@ -63,6 +75,8 @@ describe('useDownloadTelemetry', () => {
     await advance(1000)
     rerender({ downloaded: 4_000_000, active: true })
     expect(result.current.stalled).toBe(false)
+    expect(result.current.speedBytesPerSec).toBe(0)
+    await advance(3000)
     expect(result.current.speedBytesPerSec).toBeGreaterThan(0)
   })
 
@@ -93,25 +107,24 @@ describe('useDownloadTelemetry', () => {
     rerender({ downloaded: 0, total: 30_000_000, phase: 'extracting' })
     await advance(1000)
     rerender({ downloaded: 3_000_000, total: 30_000_000, phase: 'extracting' })
+    await advance(1000)
+    rerender({ downloaded: 12_000_000, total: 30_000_000, phase: 'extracting' })
+    await advance(1000)
     expect(result.current.speedBytesPerSec).toBe(3_000_000)
-    expect(result.current.etaMs).toBe(9000)
+    expect(result.current.etaMs).toBe(6000)
 
-    // 防御：即便没有 phaseKey，非单调字节也只会重置而不会产生负速度。
-    const single = renderHook(
-      ({ downloaded }) => useDownloadTelemetry(downloaded, 1000, true),
-      { initialProps: { downloaded: 800 } },
-    )
-    single.rerender({ downloaded: 100 })
-    expect(single.result.current.speedBytesPerSec).toBe(0)
+    rerender({ downloaded: 100, total: 30_000_000, phase: 'extracting' })
+    expect(result.current).toMatchObject({ speedBytesPerSec: 0, etaMs: null })
   })
 
   it('总量未知时不给出伪造的剩余时间', async () => {
     const { result, rerender } = renderHook(
       ({ downloaded }) => useDownloadTelemetry(downloaded, 0, true),
-      { initialProps: { downloaded: 0 } },
+      { initialProps: { downloaded: 100_000 } },
     )
     await advance(1000)
-    rerender({ downloaded: 500_000 })
+    rerender({ downloaded: 1_600_000 })
+    await advance(2000)
     expect(result.current.speedBytesPerSec).toBe(500_000)
     expect(result.current.etaMs).toBeNull()
   })

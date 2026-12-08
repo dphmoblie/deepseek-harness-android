@@ -374,6 +374,7 @@ test('发布清单：真跑 release-manifest.py 产出的清单必须通过 sche
   const dir = await mkdtemp(join(tmpdir(), 'dsh-validate-manifests-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   await writeFile(join(dir, 'app-release.apk'), 'apk-bytes')
+  await writeFile(join(dir, 'app-remote-release.apk'), 'remote-apk-bytes')
   await writeFile(join(dir, 'rootfs.bundle'), 'bundle-bytes')
   await writeFile(join(dir, 'runtime-manifest.json'), JSON.stringify(realRuntimeManifest()))
   await writeFile(join(dir, 'corresponding-source.tar.gz'), 'source-bytes')
@@ -388,6 +389,7 @@ test('发布清单：真跑 release-manifest.py 产出的清单必须通过 sche
       '--release-type', 'preview',
       '--commit', '1B64ABC0D5C2F0D1D0A3B4C5D6E7F8091A2B3C4D',
       '--apk', join(dir, 'app-release.apk'),
+      '--remote-apk', join(dir, 'app-remote-release.apk'),
       '--bundle', join(dir, 'rootfs.bundle'),
       '--runtime-manifest', join(dir, 'runtime-manifest.json'),
       '--corresponding-source', join(dir, 'corresponding-source.tar.gz'),
@@ -407,8 +409,11 @@ test('发布清单：真跑 release-manifest.py 产出的清单必须通过 sche
     'assets',
   ])
   assert.equal(manifest.commit, '1b64abc0d5c2f0d1d0a3b4c5d6e7f8091a2b3c4d', '提交号应被转成小写')
-  assert.equal(manifest.assets.length, 4)
+  assert.equal(manifest.assets.length, 5)
   assert.deepEqual(validateManifest(manifest, releaseManifestSchema()), [], '真实生成器的产物必须通过 schema')
+  const legacy = structuredClone(manifest)
+  legacy.assets = legacy.assets.filter(asset => asset.name !== 'app-remote-release.apk')
+  assert.deepEqual(validateManifest(legacy, releaseManifestSchema()), [], '旧版四资产清单仍使用 schemaVersion 1')
 })
 
 test('发布清单坏样本：发布类型、提交号、资产数量与字段名都要报错', () => {
@@ -450,6 +455,17 @@ test('发布清单坏样本：发布类型、提交号、资产数量与字段�
     validateManifest(twoAssets, schema),
     /\$\.assets：数组长度 3 小于最小长度 4/,
     '资产少了对应源码归档',
+  )
+
+  const sixAssets = structuredClone(good)
+  sixAssets.assets.push(
+    { name: 'app-remote-release.apk', sha256: 'e'.repeat(64), bytes: 5 },
+    { name: 'unexpected.apk', sha256: 'f'.repeat(64), bytes: 6 },
+  )
+  assertReports(
+    validateManifest(sixAssets, schema),
+    /\$\.assets：数组长度 6 超过最大长度 5/,
+    '资产比双包发布的五项更多',
   )
 
   const badAssetField = structuredClone(good)

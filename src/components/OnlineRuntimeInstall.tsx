@@ -8,10 +8,11 @@ type InstallableRelease = RuntimeReleaseEntry & RuntimeSource
 
 interface OnlineRuntimeInstallProps {
   disabled: boolean
+  mode?: 'install' | 'update'
   onInstall: (source: RuntimeSource, version: string) => void
 }
 
-export function OnlineRuntimeInstall({ disabled, onInstall }: OnlineRuntimeInstallProps) {
+export function OnlineRuntimeInstall({ disabled, mode = 'install', onInstall }: OnlineRuntimeInstallProps) {
   const [releases, setReleases] = useState<InstallableRelease[] | null>(null)
   const [selectedVersion, setSelectedVersion] = useState('')
   const [loading, setLoading] = useState(false)
@@ -37,6 +38,7 @@ export function OnlineRuntimeInstall({ disabled, onInstall }: OnlineRuntimeInsta
   const selected = releases?.find(release => release.version === selectedVersion)
   return (
     <div className="field">
+      {mode === 'update' && <p className="settings-note">{t('从在线版本中选择运行环境，更新前会自动备份数据。')}</p>}
       {releases !== null && releases.length > 0 && (
         <>
           <label className="field">
@@ -49,14 +51,16 @@ export function OnlineRuntimeInstall({ disabled, onInstall }: OnlineRuntimeInsta
             if (selected === undefined) return
             const { manifestUrl, manifestSha256, version } = selected
             onInstall({ manifestUrl, manifestSha256 }, version)
-          }}>{t('下载并安装')}</button>
+          }}>{mode === 'update' ? t('下载并更新运行环境') : t('下载并安装')}</button>
         </>
       )}
       {loading && <p className="onboarding-status" role="status">{t('正在检查可用版本…')}</p>}
       {error !== null && <p className="onboarding-status" role="alert">{error}</p>}
       {releases?.length === 0 && error === null && !loading && <p className="onboarding-status" role="status">{t('当前无可用更新版本。')}</p>}
       <button className="button button-secondary" type="button" disabled={disabled || loading} onClick={() => { void load() }}>
-        {releases === null && error === null ? t('安装失败？去在线下载其它版本') : t('刷新可用版本')}
+        {releases === null && error === null
+          ? (mode === 'update' ? t('仅更新运行环境') : t('安装失败？去在线下载其它版本'))
+          : t('刷新可用版本')}
       </button>
     </div>
   )

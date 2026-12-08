@@ -2822,4 +2822,10 @@ export const english: Readonly<Record<string, string>> = {
   "加载更多": "Load more",
   "选择文件": "Choose file",
   "导入会把 .tar 解到 /root/1/mailbox-import/，原文件保留。": "Imports extract .tar files into /root/1/mailbox-import/ and keep the originals.",
+  "从在线版本中选择运行环境，更新前会自动备份数据。": "Choose a runtime version online. Your data is backed up automatically before updating.",
+  "下载并更新运行环境": "Download and update the runtime",
+  "仅更新运行环境": "Update only the runtime",
+  "仅更新应用": "Update only the app",
+  "仅更新应用本体（APK），已安装的 Ubuntu 运行环境保持不变。": "Updates only the app (APK). Your installed Ubuntu runtime stays unchanged.",
+  "更新运行环境请前往「设置 → Ubuntu 运行时」，可在线选择版本。": "To update the runtime, go to Settings → Ubuntu Runtime and choose a version online.",
 }

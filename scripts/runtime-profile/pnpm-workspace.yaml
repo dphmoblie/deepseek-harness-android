@@ -19,7 +19,7 @@ allowBuilds:
 overrides:
   http-cache-semantics: 4.3.0
   fflate: 0.8.3
-  cross-spawn@7: 7.1.0
+  cross-spawn@7: 7.1.1
   ws@8: 8.23.0
   '@deepseek-ai/dsh': 0.2.2-rc.5
   '@deepseek-ai/dsh-*': 0.2.2-rc.5

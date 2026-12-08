@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { beforeEachAppTest, bridge, openSettingsPage, readyState, runningState } from './__tests__/appTestHarness'
 import { APP_UPDATE_REMINDER_ENABLED_KEY } from './appUpdateReminder'
 import type { HarnessProgress, HarnessVersionsState } from './platform/harnessVersions'
-import type { RuntimeSessionSnapshotState } from './platform/types'
+import type { RuntimeProgress, RuntimeSessionSnapshotState } from './platform/types'
 
 vi.mock('./platform/native', () => ({ runtimeBridge: bridge }))
 vi.mock('./components/TerminalPanel', () => ({
@@ -120,6 +120,78 @@ describe('版本管理：安装前的自动备份结论', () => {
   })
 })
 
+describe('Ubuntu 运行时：独立在线更新', () => {
+  beforeEach(beforeEachAppTest)
+
+  const source = {
+    manifestUrl: 'https://github.com/dphmoblie/deepseek-harness-android/releases/download/v0.4.7/runtime-manifest.json',
+    manifestSha256: 'a'.repeat(64),
+  }
+
+  async function openRuntimeUpdate(): Promise<void> {
+    bridge.listRuntimeReleases.mockResolvedValue({ entries: [
+      { version: '0.4.8' },
+      { version: '0.4.7', ...source },
+    ] })
+    render(<App />)
+    await openSettingsPage('Ubuntu 运行时')
+    fireEvent.click(screen.getByRole('button', { name: '仅更新运行环境' }))
+    await screen.findByRole('combobox', { name: '在线可用版本' })
+    fireEvent.click(screen.getByRole('button', { name: '下载并更新运行环境' }))
+  }
+
+  it('已安装后可独立选择在线运行时，确认后带校验清单更新并显示备份结论', async () => {
+    bridge.getState.mockResolvedValue({ ...readyState, updateAvailable: false })
+    bridge.install.mockResolvedValue({ autoSnapshot: { status: 'created', snapshotId } })
+
+    await openRuntimeUpdate()
+
+    expect(screen.queryByRole('option', { name: '0.4.8' })).toBeNull()
+    const dialog = within(screen.getByRole('dialog', { name: '更新 Ubuntu 运行环境' }))
+    expect(dialog.getByText(/即将安装运行时 0\.4\.7/)).toBeVisible()
+    expect(dialog.getByText(/开始前会自动创建一个不含附件的数据备份/)).toBeVisible()
+    expect(bridge.install).not.toHaveBeenCalled()
+    fireEvent.click(dialog.getByRole('button', { name: '暂不更新' }))
+    expect(screen.queryByRole('dialog', { name: '更新 Ubuntu 运行环境' })).toBeNull()
+    expect(bridge.install).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '下载并更新运行环境' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认更新' }))
+
+    await waitFor(() => expect(bridge.install).toHaveBeenCalledWith(source))
+    expect(await screen.findByText(`运行环境已更新 · 安装前已自动备份数据（${snapshotId}）`)).toBeVisible()
+    expect(bridge.downloadAppUpdate).not.toHaveBeenCalled()
+    expect(bridge.installAppUpdate).not.toHaveBeenCalled()
+    expect(bridge.startHarness).not.toHaveBeenCalled()
+  })
+
+  it.each(['running', 'stopping', 'downloading'] as const)('%s 时禁用独立在线更新入口', async phase => {
+    bridge.getState.mockResolvedValue({ ...readyState, phase })
+    render(<App />)
+    await openSettingsPage('Ubuntu 运行时')
+
+    const update = screen.getByRole('button', { name: '仅更新运行环境' })
+    expect(update).toBeDisabled()
+    fireEvent.click(update)
+    expect(bridge.listRuntimeReleases).not.toHaveBeenCalled()
+    expect(bridge.install).not.toHaveBeenCalled()
+  })
+
+  it('确认框打开后运行时开始运行，也不发起更新', async () => {
+    let emit: ((event: RuntimeProgress) => void) | undefined
+    bridge.addRuntimeProgressListener.mockImplementation((listener: (event: RuntimeProgress) => void) => {
+      emit = listener
+      return Promise.resolve({ remove: vi.fn().mockResolvedValue(undefined) })
+    })
+    await openRuntimeUpdate()
+
+    act(() => { emit?.({ phase: 'running', downloadedBytes: 0, totalBytes: 0 }) })
+    fireEvent.click(screen.getByRole('button', { name: '确认更新' }))
+
+    expect(await screen.findByText('请先停止运行环境')).toBeVisible()
+    expect(bridge.install).not.toHaveBeenCalled()
+  })
+})
+
 describe('版本管理：数据备份', () => {
   beforeEach(beforeEachAppTest)
 
@@ -201,6 +273,9 @@ describe('版本管理：应用自身更新', () => {
     expect(await screen.findByText('已是最新')).toBeVisible()
     expect(screen.getByText('0.2.0（22）')).toBeVisible()
     expect(screen.getByText('发布页上没有更新的正式版本')).toBeVisible()
+    expect(screen.getByText('仅更新应用')).toBeVisible()
+    expect(screen.getByText('仅更新应用本体（APK），已安装的 Ubuntu 运行环境保持不变。')).toBeVisible()
+    expect(screen.getByText('更新运行环境请前往「设置 → Ubuntu 运行时」，可在线选择版本。')).toBeVisible()
     expect(screen.getByRole('button', { name: '下载更新' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '安装更新' })).toBeDisabled()
   })
@@ -327,15 +402,19 @@ describe('版本管理：应用自身更新', () => {
     // 遥测行即时出现：已用时间从 0 秒开始走字，慢网下用户也能确认「没有卡住」。
     expect(screen.getByText(/已用 \d+ 秒/)).toBeVisible()
 
-    // 停 1 秒再推读数，给速度计算一个真实的时间窗。
+    // 首个读数可能是断点续传偏移，只作为计速起点。
+    act(() => { emit?.({ downloadedBytes: 1024 * 1024, totalBytes: 12 * 1024 * 1024 }) })
+    // 停 1 秒再推增量；百分比即时刷新，速度与 ETA 等首个 3 秒采样窗。
     await new Promise(resolve => setTimeout(resolve, 1100))
     act(() => { emit?.({ downloadedBytes: 5 * 1024 * 1024, totalBytes: 12 * 1024 * 1024 }) })
 
     // 5 / 12 = 41.7%，界面按四舍五入显示 42%。
-    await waitFor(() => expect(screen.getByRole('progressbar', { name: '更新包下载进度' })).toHaveAttribute('aria-valuenow', '42'))
+    expect(screen.getByRole('progressbar', { name: '更新包下载进度' })).toHaveAttribute('aria-valuenow', '42')
     expect(screen.getByText('42%')).toBeVisible()
-    // 收到真实字节后给出速度与剩余时间估算。
-    expect(screen.getByText(/^速度 .*\/秒$/)).toBeVisible()
+    expect(screen.queryByText(/^速度 .*\/秒$/)).toBeNull()
+    expect(screen.queryByText(/^剩余约 /)).toBeNull()
+    // 共享遥测 hook 在首个 3 秒采样窗结束后发布速度与剩余时间。
+    expect(await screen.findByText(/^速度 .*\/秒$/, {}, { timeout: 4000 })).toBeVisible()
     expect(screen.getByText(/^剩余约 /)).toBeVisible()
 
     act(() => { finishDownload?.() })
@@ -712,6 +791,7 @@ describe('版本管理：Harness 版本安装期间不能排队启动', () => {
     fireEvent.click(screen.getByRole('button', { name: /Ubuntu 运行时/ }))
 
     expect(await screen.findByRole('button', { name: '启动' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '仅更新运行环境' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: '保留数据修复' })).toBeNull()
     expect(screen.getByText(/完成前不能启动、修复或重置运行环境/u)).toBeVisible()
 

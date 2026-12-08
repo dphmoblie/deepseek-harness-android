@@ -40,8 +40,8 @@ interface AppUpdateSectionProps {
 /**
  * 应用更新（APK 自身）：从 GitHub 发布页取最新正式构建，下载校验后交给系统安装器。
  *
- * 与「运行环境更新」是两层：这里换的是应用 APK（外壳与内置运行时一起变），
- * 上面几块换的是运行时镜像。安装必须由系统安装器完成，应用只能把包递过去，
+ * 与「运行环境更新」是两层：这里仅换应用 APK，已安装的运行时不会随 APK 替换，
+ * Ubuntu 运行时页单独更新运行时镜像。安装必须由系统安装器完成，应用只能把包递过去，
  * 所以这里会如实说明「会跳到系统安装界面」以及「需要允许安装未知来源」。
  */
 export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel, downloadUpdate, installUpdate, openInstallSettings, notify, subscribeProgress, reminderEnabled, onReminderEnabledChange, reminderStorageAvailable }: AppUpdateSectionProps) {
@@ -252,9 +252,12 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
         <span className="section-icon"><Smartphone size={19} /></span>
         <div>
           <h2 id="app-update-title">{t("应用更新")}</h2>
-          <p>{t("更新应用本体（APK）及内置运行时")}</p>
+          <p>{t("仅更新应用")}</p>
         </div>
       </div>
+
+      <p className="settings-note">{t("仅更新应用本体（APK），已安装的 Ubuntu 运行环境保持不变。")}</p>
+      <p className="settings-note">{t("更新运行环境请前往「设置 → Ubuntu 运行时」，可在线选择版本。")}</p>
 
       {loading && <p className="harness-log-state">{t("正在读取应用版本…")}</p>}
 

@@ -8,7 +8,7 @@ import { readLanguage, type Language } from './i18n'
  * 体积——网络慢（GitHub 在国内经常几十 KB/s）时百分比几分钟不动，用户无法分辨「在下」
  * 还是「卡死」。本 hook **不碰下载链路**，只从已有的字节流里派生「它还活着」的信号：
  *
- * - 速度：每笔进度算瞬时速率后做 EMA 平滑，避免数字在两个事件之间乱跳；
+ * - 速度与预计剩余：每 3 秒按这段时间收到的字节采样，速度再做 EMA 平滑；
  * - 已用时间：活跃期间每秒走字，即使字节暂时不动，界面也在变化（活着的最低保证）；
  * - 预计剩余：剩余字节 / 当前速度，速度未知或总量未知时明确给 null，不编一个倒计时；
  * - 停滞：连续 [STALL_MS] 没有新字节时置位，由界面提示「网络较慢，正在等待数据」。
@@ -28,6 +28,7 @@ export interface DownloadTelemetry {
 }
 
 const TICK_MS = 1000
+const TRANSFER_UPDATE_MS = 3000
 const STALL_MS = 5000
 /** EMA 平滑系数：越大越贴近瞬时值；0.4 在抗抖与跟手之间取中。 */
 const SPEED_ALPHA = 0.4
@@ -47,8 +48,7 @@ export function useDownloadTelemetry(
   const totalRef = useRef(totalBytes)
   totalRef.current = totalBytes
 
-  const startedAtRef = useRef(0)
-  /** 上次用于计速的样本字节与时刻；字节原地踏步时只更新时刻的口径要分开。 */
+  const observedBytesRef = useRef(downloadedBytes)
   const sampleBytesRef = useRef(downloadedBytes)
   const sampleAtRef = useRef(0)
   /** 上次真正收到新字节的时刻：停滞判定只认它。 */
@@ -56,71 +56,68 @@ export function useDownloadTelemetry(
   const speedRef = useRef(0)
 
   useEffect(() => {
-    if (!active) {
-      startedAtRef.current = 0
-      sampleBytesRef.current = downloadedRef.current
-      sampleAtRef.current = 0
-      lastDataAtRef.current = 0
-      speedRef.current = 0
-      setSnapshot(IDLE)
-      return
-    }
-    const now = Date.now()
-    startedAtRef.current = now
+    setSnapshot(IDLE)
+    if (!active) return
+    const startedAt = performance.now()
+    observedBytesRef.current = downloadedRef.current
     sampleBytesRef.current = downloadedRef.current
-    sampleAtRef.current = now
-    lastDataAtRef.current = now
+    sampleAtRef.current = startedAt
+    lastDataAtRef.current = startedAt
     speedRef.current = 0
-    setSnapshot({ speedBytesPerSec: 0, elapsedMs: 0, etaMs: null, stalled: false })
 
     const timer = window.setInterval(() => {
-      const tickAt = Date.now()
-      const stalled = tickAt - lastDataAtRef.current >= STALL_MS
-      const speed = stalled ? 0 : speedRef.current
-      const remaining = totalRef.current - downloadedRef.current
-      const eta = speed > 0 && remaining > 0 ? Math.round((remaining * 1000) / speed) : null
-      setSnapshot({
-        speedBytesPerSec: speed,
-        elapsedMs: tickAt - startedAtRef.current,
-        etaMs: eta,
-        stalled,
+      const tickAt = performance.now()
+      const downloaded = downloadedRef.current
+      const remaining = totalRef.current - downloaded
+      const complete = totalRef.current > 0 && remaining <= 0
+      const stalled = !complete && tickAt - lastDataAtRef.current >= STALL_MS
+      const sampleDuration = tickAt - sampleAtRef.current
+      const updateTransfer = sampleDuration >= TRANSFER_UPDATE_MS
+      if (complete || stalled) {
+        speedRef.current = 0
+        sampleBytesRef.current = downloaded
+        sampleAtRef.current = tickAt
+      } else if (updateTransfer) {
+        const rate = ((downloaded - sampleBytesRef.current) * 1000) / sampleDuration
+        speedRef.current = speedRef.current === 0 ? rate : SPEED_ALPHA * rate + (1 - SPEED_ALPHA) * speedRef.current
+        sampleBytesRef.current = downloaded
+        sampleAtRef.current = tickAt
+      }
+      const speed = speedRef.current
+      setSnapshot(previous => {
+        let etaMs = previous.etaMs
+        if (remaining <= 0 || speed <= 0) etaMs = null
+        else if (updateTransfer) etaMs = Math.round((remaining * 1000) / speed)
+        return { speedBytesPerSec: speed, elapsedMs: tickAt - startedAt, etaMs, stalled }
       })
     }, TICK_MS)
     return () => window.clearInterval(timer)
   }, [active, phaseKey])
 
   useEffect(() => {
-    if (!active || startedAtRef.current === 0) return
-    // 跨阶段（或任何非单调值）：字节口径已变，按新段重新计速，而不是算出负速度。
-    if (downloadedBytes < sampleBytesRef.current) {
-      const now = Date.now()
+    if (!active || downloadedBytes === observedBytesRef.current) return
+    const now = performance.now()
+    // 下载回退时，从新的字节起点重新采样。
+    const restarted = downloadedBytes < observedBytesRef.current
+    if (restarted) {
       sampleBytesRef.current = downloadedBytes
       sampleAtRef.current = now
-      lastDataAtRef.current = now
       speedRef.current = 0
-      return
+    } else if (observedBytesRef.current === 0) {
+      // 首次上报可能是已落盘的断点，用它作为后续采样的起点。
+      sampleBytesRef.current = downloadedBytes
     }
-    const delta = downloadedBytes - sampleBytesRef.current
-    if (delta <= 0) return
-    const now = Date.now()
-    const dt = now - sampleAtRef.current
-    sampleBytesRef.current = downloadedBytes
-    sampleAtRef.current = now
+    observedBytesRef.current = downloadedBytes
     lastDataAtRef.current = now
-    if (dt > 0) {
-      const instant = (delta * 1000) / dt
-      speedRef.current = speedRef.current === 0 ? instant : SPEED_ALPHA * instant + (1 - SPEED_ALPHA) * speedRef.current
-    }
-    const remaining = totalRef.current - downloadedBytes
-    setSnapshot({
-      speedBytesPerSec: speedRef.current,
-      elapsedMs: now - startedAtRef.current,
-      etaMs: speedRef.current > 0 && remaining > 0 ? Math.round((remaining * 1000) / speedRef.current) : null,
-      stalled: false,
-    })
+    setSnapshot(previous => restarted || previous.stalled
+      ? { ...previous, speedBytesPerSec: 0, etaMs: null, stalled: false }
+      : previous)
   }, [downloadedBytes, active, phaseKey])
 
-  return snapshot
+  if (totalBytes > 0 && downloadedBytes >= totalBytes) {
+    return { ...snapshot, speedBytesPerSec: 0, etaMs: null, stalled: false }
+  }
+  return totalBytes > 0 ? snapshot : { ...snapshot, etaMs: null }
 }
 
 /** 体积/速率共用的人类可读字节数；与界面原有的 formatBytes 同口径（1024 进制，一位小数）。 */

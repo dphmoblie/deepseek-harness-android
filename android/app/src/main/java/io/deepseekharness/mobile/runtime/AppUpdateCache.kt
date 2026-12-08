@@ -122,7 +122,8 @@ internal class AppUpdateCache(
     }
 
     private fun decode(json: JSONObject): Snapshot? {
-        if (json.opt("schema") != 2) return null
+        // 旧缓存可能指向带运行时的整包，必须重查，不能沿用到「只更新应用」。
+        if (json.opt("schema") != 4) return null
         val channel = AppUpdateChannel.fromId(json.opt("channel") as? String) ?: return null
         val name = json.opt("installedVersion") as? String ?: return null
         if (!GitHubReleases.isIdentifier(name)) return null
@@ -135,6 +136,7 @@ internal class AppUpdateCache(
             if (AppUpdateVersion.parse(version)?.text != version) return null
             val url = item.opt("url") as? String ?: return null
             if (url.length > GitHubReleases.MAX_URL_CHARS || !url.startsWith(GitHubReleases.DOWNLOAD_URL_PREFIX)) return null
+            if (!url.endsWith("/${AppReleaseCatalog.APK_ASSET}")) return null
             RuntimeValidation.requireHttpsUri(url, rejectPrivateHost = true)
             val bytes = integer(item.opt("bytes"))?.takeIf { it in 1..RuntimeLimits.MAX_COMPRESSED_BYTES } ?: return null
             val sha256 = item.opt("sha256") as? String ?: return null
@@ -149,7 +151,7 @@ internal class AppUpdateCache(
     }
 
     private fun encode(snapshot: Snapshot): String {
-        val json = JSONObject().put("schema", 2)
+        val json = JSONObject().put("schema", 4)
             .put("channel", snapshot.channel.id)
             .put("installedVersion", snapshot.installed.versionName)
             .put("installedVersionCode", snapshot.installed.versionCode)

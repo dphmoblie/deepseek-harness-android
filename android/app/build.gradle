@@ -8,6 +8,22 @@ def envBuildValue = { String name ->
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 }
 
+def runtimeDistribution = System.getenv('DSH_RUNTIME_DISTRIBUTION') ?: 'embedded'
+if (!(runtimeDistribution in ['embedded', 'remote'])) {
+    throw new GradleException('DSH_RUNTIME_DISTRIBUTION must be embedded or remote')
+}
+if (runtimeDistribution == 'remote') {
+    def manifestUrl = System.getenv('DSH_RUNTIME_MANIFEST_URL') ?: ''
+    def manifestDigest = System.getenv('DSH_RUNTIME_MANIFEST_SHA256') ?: ''
+    if (!(manifestUrl ==~ /https:\/\/[^\/\s]+\/\S+/) || !(manifestDigest ==~ /[0-9a-fA-F]{64}/)) {
+        throw new GradleException('The remote APK requires an HTTPS runtime manifest URL and its SHA-256')
+    }
+    if (file('src/main/assets/runtime/rootfs.bundle').exists() ||
+        file('src/main/assets/runtime/runtime-manifest.json').exists()) {
+        throw new GradleException('Remove the staged embedded runtime assets before building the remote APK')
+    }
+}
+
 // 团队统一签名（debug/release 共用）：防止不同开发者或 CI 用各自密钥签名，
 // 导致设备覆盖安装时报「应用签名与已安装版本不一致」。密钥库与密码均不入库：
 //   - 本地开发：android/keystore.properties（由团队负责人分发，模板见 keystore.properties.example）
@@ -182,8 +198,8 @@ android {
         applicationId 'io.deepseekharness.mobile'
         minSdk 26
         targetSdk 35
-        versionCode 55
-        versionName '0.4.7'
+        versionCode 56
+        versionName '0.4.8'
         def appVersionSuffix = (System.getenv('DSH_APP_VERSION_SUFFIX') ?: '').trim()
         if (!appVersionSuffix.isEmpty()) {
             if (!(appVersionSuffix ==~ /^-mobile-[0-9]+$/)) {
@@ -194,6 +210,7 @@ android {
 
         buildConfigField 'String', 'DEFAULT_MANIFEST_URL', envBuildValue('DSH_RUNTIME_MANIFEST_URL')
         buildConfigField 'String', 'DEFAULT_MANIFEST_SHA256', envBuildValue('DSH_RUNTIME_MANIFEST_SHA256')
+        buildConfigField 'String', 'RUNTIME_DISTRIBUTION', '"' + runtimeDistribution + '"'
 
         ndk {
             abiFilters 'arm64-v8a'

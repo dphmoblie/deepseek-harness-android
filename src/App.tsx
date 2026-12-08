@@ -1416,7 +1416,7 @@ interface EnvironmentScreenProps {
 
 function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, settingsRestarting, onBack, onInstall, onInstallOnline, onReset, onRepair, onStart, onStop, onUpdate, pageNetworkAccess }: EnvironmentScreenProps) {
   const inProgress = ['preparing', 'downloading', 'verifying', 'extracting'].includes(runtime.phase)
-  const installed = runtime.installedVersion !== undefined || runtime.phase === 'ready' || runtime.phase === 'running'
+  const installed = runtimeInstalled(runtime)
   const repairUnavailable = ['RUNTIME_VERSION_MISSING', 'RUNTIME_SOURCE_NEEDED', 'RUNTIME_REPAIR_UNAVAILABLE', 'RUNTIME_LIBRARY_VERSION_MISSING', 'ARCHIVE_DIGEST_MISMATCH', 'MANIFEST_INVALID', 'MANIFEST_DIGEST_MISMATCH'].includes(runtime.errorCode ?? '')
   /**
    * 修复只在「运行环境已停下、且没有长操作」时出现。
@@ -1546,7 +1546,7 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, s
               {t("重置环境")}</button>
           )}
         </div>
-        {!installed && <OnlineRuntimeInstall disabled={busy !== null || inProgress || harnessVersionBusy || !runtime.runnerAvailable} onInstall={onInstallOnline} />}
+        <OnlineRuntimeInstall mode={installed ? 'update' : 'install'} disabled={busy !== null || inProgress || harnessVersionBusy || settingsRestarting || runtime.phase === 'running' || runtime.phase === 'stopping' || !runtime.runnerAvailable} onInstall={onInstallOnline} />
         {harnessVersionBusy && (
           <p className="settings-note" role="status">
             <Loader2 className="spin" size={16} /> {t("版本操作正在进行，完成前不能启动、修复或重置运行环境。")}
@@ -4390,9 +4390,9 @@ export function App() {
    * 待用户确认的运行时安装；`null` 表示没有待确认的安装。
    *
    * 只在**已经装过运行时**时才需要提醒（首次安装没有会话可丢、也没有旧 dsh 的会话格式问题，
-   * 弹窗只会挡路）。`version` 只用于弹窗文案，`bundled` 决定安装成功后提示「已更新」还是「已安装」。
+   * 弹窗只会挡路）。`version` 只用于弹窗文案；已安装运行时的替换统一提示「已更新」。
    */
-  const [pendingInstall, setPendingInstall] = useState<{ source?: RuntimeSource; version: string | null; bundled: boolean } | null>(null)
+  const [pendingInstall, setPendingInstall] = useState<{ source?: RuntimeSource; version: string | null } | null>(null)
   const noticeId = useRef(0)
   const busyRef = useRef<string | null>(null)
   /**
@@ -5424,8 +5424,12 @@ export function App() {
    * 带提醒的安装入口：已经装过运行时先弹一次确认（讲清会丢什么、并说明会先备份会话），
    * 没装过就直接装——首次安装没有会话可丢，弹窗只会多一步。
    */
-  const requestRuntimeInstall = useCallback((source: RuntimeSource | undefined, version: string | null, bundled: boolean) => {
+  const requestRuntimeInstall = useCallback((source: RuntimeSource | undefined, version: string | null) => {
     if (busyRef.current !== null) return
+    if (runtime.phase === 'running' || runtime.phase === 'stopping') {
+      notify(t("请先停止运行环境"), 'error')
+      return
+    }
     // 安装/修复与 Harness 版本操作共用原生生命周期锁：不在这里排队，直接说明原因。
     if (versionOperationBusy) {
       notify(t("版本操作正在进行，请等待完成后再安装或更新运行环境。"), 'error')
@@ -5438,26 +5442,26 @@ export function App() {
       return
     }
     if (runtimeInstalled(runtime)) {
-      setPendingInstall({ source, version, bundled })
+      setPendingInstall({ source, version })
       return
     }
-    performRuntimeInstall(source, bundled ? t("运行环境已更新") : t("运行环境已安装"))
+    performRuntimeInstall(source, t("运行环境已安装"))
   }, [versionOperationBusy, notify, performRuntimeInstall, runtime])
 
   const installRuntime = useCallback(() => {
     requestRuntimeInstall(settings === null ? undefined : {
       manifestUrl: settings.manifestUrl,
       manifestSha256: settings.manifestSha256,
-    }, null, false)
+    }, null)
   }, [requestRuntimeInstall, settings])
 
   const installOnlineRuntime = useCallback((source: RuntimeSource, version: string) => {
-    requestRuntimeInstall(source, version, false)
+    requestRuntimeInstall(source, version)
   }, [requestRuntimeInstall])
 
   /** 「更新运行环境」按钮：用 APK 内置的、带摘要校验的镜像。 */
   const requestRuntimeUpdate = useCallback(() => {
-    requestRuntimeInstall({ manifestUrl: '', manifestSha256: '' }, null, true)
+    requestRuntimeInstall({ manifestUrl: '', manifestSha256: '' }, null)
   }, [requestRuntimeInstall])
 
   const repairRuntime = useCallback(() => {
@@ -5509,8 +5513,12 @@ export function App() {
       notify(t("版本操作正在进行，请等待完成后再安装或更新运行环境。"), "error")
       return
     }
-    performRuntimeInstall(pendingInstall.source, pendingInstall.bundled ? t("运行环境已更新") : t("运行环境已安装"))
-  }, [pendingInstall, performRuntimeInstall, versionOperationBusy, notify])
+    if (runtime.phase === 'running' || runtime.phase === 'stopping') {
+      notify(t("请先停止运行环境"), 'error')
+      return
+    }
+    performRuntimeInstall(pendingInstall.source, t("运行环境已更新"))
+  }, [pendingInstall, performRuntimeInstall, versionOperationBusy, notify, runtime.phase])
 
   /** 版本管理页读的三块数据：都只是读，失败由各自的区块自己显示。 */
   const loadSessionSnapshots = useCallback(() => runtimeBridge.getRuntimeSessionSnapshotState(), [])

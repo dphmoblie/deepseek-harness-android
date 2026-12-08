@@ -14,14 +14,15 @@ import java.security.MessageDigest
  * 而仓库里「临时文件 + FileProvider 暴露」的既有约定就是 cacheDir（诊断导出、工作区分享），
  * 更新包与它们同类。这套与 [RuntimeStorageDirs] 无关——那边讲的是访客挂载点与 SAF 白名单。
  *
- * 文件名带版本号；**先写 `.part`，核对摘要通过后再改名成 `.apk`**，所以目录里存在的 `.apk`
- * 一定是完整的包，不会把半截下载当成可安装的更新递给系统安装器。旧包只保留最近一份。
+ * 文件名带版本号和摘要，同版本的不同分发包不会复用断点。
+ * **先写 `.part`，核对摘要通过后再改名成 `.apk`**，所以目录里存在的 `.apk` 一定是完整的包，
+ * 不会把半截下载当成可安装的更新递给系统安装器。旧包只保留最近一份。
  */
 internal object AppUpdateStorage {
     const val DIRECTORY_NAME = "app-updates"
     private const val FILE_PREFIX = "app-release-"
     private const val FILE_SUFFIX = ".apk"
-    private const val PART_SUFFIX = ".apk.part"
+    private const val PART_SUFFIX = ".part"
 
     /** 准备好落地目录；不是目录或竟是软链接时报错，不悄悄换一个位置继续。 */
     fun prepare(cacheDir: File): File {
@@ -33,14 +34,14 @@ internal object AppUpdateStorage {
     }
 
     /** 下载目标（`.part`）：断点续传就落在它上面。 */
-    fun partialFile(cacheDir: File, version: String): File =
-        File(prepare(cacheDir), "$FILE_PREFIX${requireVersion(version)}$FILE_SUFFIX$PART_SUFFIX")
+    fun partialFile(cacheDir: File, version: String, sha256: String): File =
+        File(prepare(cacheDir), "${fileName(version, sha256)}$PART_SUFFIX")
 
     /** 校验通过后把 `.part` 改名成正式安装包，并清掉旧的更新包。 */
-    fun commit(cacheDir: File, version: String): File {
-        val partial = partialFile(cacheDir, version)
+    fun commit(cacheDir: File, version: String, sha256: String): File {
+        val partial = partialFile(cacheDir, version, sha256)
         if (!partial.isFile) throw RuntimeFailure("APP_UPDATE_FILE_MISSING", "更新安装包不存在，请重新下载")
-        val target = File(prepare(cacheDir), "$FILE_PREFIX$version$FILE_SUFFIX")
+        val target = File(prepare(cacheDir), fileName(version, sha256))
         try {
             Files.move(partial.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         } catch (error: IOException) {
@@ -50,10 +51,10 @@ internal object AppUpdateStorage {
         return target
     }
 
-    /** 只查当前发布版本的完整包，不能用另一个频道或旧检查留下的包代替。 */
-    fun downloaded(cacheDir: File, version: String): File? {
+    /** 只查当前版本与摘要对应的完整包，不能用另一分发类型、频道或旧检查留下的包代替。 */
+    fun downloaded(cacheDir: File, version: String, sha256: String): File? {
         val directory = File(cacheDir, DIRECTORY_NAME)
-        val target = File(directory, "$FILE_PREFIX${requireVersion(version)}$FILE_SUFFIX")
+        val target = File(directory, fileName(version, sha256))
         if (!directory.isDirectory || Files.isSymbolicLink(directory.toPath())) return null
         return target.takeIf { Files.isRegularFile(it.toPath(), LinkOption.NOFOLLOW_LINKS) }
     }
@@ -73,6 +74,9 @@ internal object AppUpdateStorage {
         if (!GitHubReleases.isIdentifier(version)) throw RuntimeFailure("APP_UPDATE_VERSION_INVALID", "更新版本号无效")
         return version
     }
+
+    private fun fileName(version: String, sha256: String): String =
+        "$FILE_PREFIX${requireVersion(version)}-${RuntimeValidation.requireSha256(sha256)}$FILE_SUFFIX"
 }
 
 /**

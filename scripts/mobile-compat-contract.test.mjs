@@ -1376,7 +1376,7 @@ test('release builds fail closed on high-severity production dependency audits',
   assert.match(audit, /^          pnpm --dir scripts\/runtime-profile audit --prod --audit-level=high$/mu)
   assert.doesNotMatch(audit, /continue-on-error|\|\| true/u)
   assert.ok(build.indexOf('Install Shizuku plugin contract dependencies') < build.indexOf('Audit shipped production dependencies'))
-  assert.ok(build.indexOf('Audit shipped production dependencies') < build.indexOf('Build signed release APK + lint + unit tests'))
+  assert.ok(build.indexOf('Audit shipped production dependencies') < build.indexOf('Build signed remote and embedded APKs + lint + tests'))
 })
 
 test('release stays a draft until uploaded assets have been downloaded and verified', async () => {
@@ -1395,10 +1395,13 @@ test('release stays a draft until uploaded assets have been downloaded and verif
   // 复核要显式限定资产集合：清单悄悄多一项或少一项时门禁不能形同虚设。
   assert.match(
     workflow,
-    /verify-release-assets\.py[\s\S]{0,200}--expect app-release\.apk,rootfs\.bundle,runtime-manifest\.json,corresponding-source\.tar\.gz,release-manifest\.json/u,
+    /verify-release-assets\.py[\s\S]{0,200}--expect app-release\.apk,app-remote-release\.apk,rootfs\.bundle,runtime-manifest\.json,corresponding-source\.tar\.gz,release-manifest\.json/u,
   )
   // 下载走带 token 的 gh，私有仓库也不会把 404 误判成坏发布。
   assert.match(workflow, /gh release download "\$\{RELEASE_TAG\}"/u)
+  const checksumCompareIndex = workflow.indexOf('cmp /tmp/checksums.txt "${VERIFY_DIR}/checksums.txt"')
+  assert.ok(checksumCompareIndex > uploadIndex && checksumCompareIndex < verifyIndex,
+    '下载的摘要清单必须先与本次构建的原件逐字节比较，再校验各资产')
 
   // 撤回挂在 failure() 上，并且只转草稿（可恢复），不删资产、不删标签。
   assert.match(workflow, /if: failure\(\)[\s\S]{0,1500}"draft":true/u)
@@ -1428,11 +1431,15 @@ test('the published version manifest is written before the checksums and shipped
 
   // 清单要进 checksums.txt（发布前复核要求目录与清单完全一致），并随其它资产一起上传。
   assert.ok(
-    compact.includes('forfin"$APK"/tmp/runtime/rootfs.bundle/tmp/runtime/runtime-manifest.json/tmp/corresponding-source.tar.gz/tmp/release-manifest.json/tmp/checksums.txt;do'),
-    '版本清单必须与其它资产一起登记进 checksums.txt',
+    compact.includes('forfin"$APK""$REMOTE_APK"/tmp/runtime/rootfs.bundle/tmp/runtime/runtime-manifest.json/tmp/corresponding-source.tar.gz/tmp/release-manifest.json;do'),
+    '两个 APK 与版本清单必须一起登记进 checksums.txt',
   )
   assert.ok(
-    compact.includes('--expectapp-release.apk,rootfs.bundle,runtime-manifest.json,corresponding-source.tar.gz,release-manifest.json'),
+    compact.includes('forfin"$APK""$REMOTE_APK"/tmp/runtime/rootfs.bundle/tmp/runtime/runtime-manifest.json/tmp/corresponding-source.tar.gz/tmp/release-manifest.json/tmp/checksums.txt;do'),
+    '两个 APK、版本清单和摘要清单必须一起上传',
+  )
+  assert.ok(
+    compact.includes('--expectapp-release.apk,app-remote-release.apk,rootfs.bundle,runtime-manifest.json,corresponding-source.tar.gz,release-manifest.json'),
     '发布后复核的资产集合必须包含 release-manifest.json',
   )
 
@@ -1444,6 +1451,7 @@ test('the published version manifest is written before the checksums and shipped
     '--release-type"$RELEASE_TYPE"',
     '--commit"$GITHUB_SHA"',
     '--apk"$APK"',
+    '--remote-apk"$REMOTE_APK"',
     '--bundle/tmp/runtime/rootfs.bundle',
     '--runtime-manifest/tmp/runtime/runtime-manifest.json',
     '--corresponding-source/tmp/corresponding-source.tar.gz',

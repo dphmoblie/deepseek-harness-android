@@ -24,7 +24,7 @@ No root access required. Ubuntu runs in userspace via [PRoot](https://github.com
 | Minimum Android | Android 8.0 (API 26) or later |
 | Target-app virtual display | Android 10 (API 29) or later, requires Shizuku |
 | Architecture | `arm64-v8a` only (64-bit ARM) |
-| Bundled runtime | Ubuntu 24.04 ARM64 · Node.js 24.19 · `@deepseek-ai/dsh` 0.2.2-rc.5 |
+| Runtime | Ubuntu 24.04 ARM64 · Node.js 24.19 · `@deepseek-ai/dsh` 0.2.2-rc.5 |
 | License | MIT (bundled runtime components keep their own licenses; see [License](#license)) |
 
 ## Contents
@@ -47,7 +47,7 @@ No root access required. Ubuntu runs in userspace via [PRoot](https://github.com
 ### Local Runtime and Mobile Experience
 
 - **Full Linux environment without root**: Runs Ubuntu 24.04 locally on your phone via PRoot—no cloud servers, remote desktop, or mandatory app account needed.
-- **Ready out of the box, offline-capable**: Official APKs ship with a verified `rootfs.bundle`, so setup finishes completely offline. SHA-256-verified remote runtime sources with resumable downloads and version switching are also supported.
+- **Two APKs, the same runtime**: `app-release.apk` bundles a verified `rootfs.bundle` for offline setup. The smaller `app-remote-release.apk` downloads the same runtime during initial setup, with resumable downloads and SHA-256 verification.
 - **Designed for mobile screens**: Organized around three bottom tabs—Home, Plugins, and Settings—with layouts adapted for narrow screens, landscape orientation, and display cutouts, and session management built into Home.
 - **Built-in terminals and external browser mode**: Open both the Ubuntu terminal and an optional Shizuku device shell right in the app, or launch the full Harness console in an external browser such as Chrome from the Diagnostics screen.
 - **Auto-saved settings and optional prewarm**: General settings save automatically when you leave the screen. You can optionally enable service prewarming on app launch (off by default) so tapping **Open chat** feels nearly instant without switching pages for you.
@@ -78,13 +78,22 @@ For full architectural and security details, see [docs/ARCHITECTURE.md](docs/ARC
 
 ## Installation and First-Time Setup
 
-1. Download `app-release.apk` from the [latest stable release](https://github.com/dphmoblie/deepseek-harness-android/releases/latest) and review its release notes. To try upcoming changes, choose a release marked **Pre-release** from the [release list](https://github.com/dphmoblie/deepseek-harness-android/releases).
+1. Choose an APK from the table below on the [latest stable release](https://github.com/dphmoblie/deepseek-harness-android/releases/latest) and review its release notes. Both APKs are attached to the same release. To try upcoming changes, choose a release marked **Pre-release** from the [release list](https://github.com/dphmoblie/deepseek-harness-android/releases).
 2. Install the APK (allow installation from trusted sources when prompted by Android).
 3. Open the app and follow the 3-step onboarding flow: **Free & Open-Source Notice → Model Setup → Runtime Setup**:
    - **Notice**: This app is completely free and open source, distributed exclusively through GitHub Releases. There is no paid edition or paid installation service.
    - **Model Setup**: Paste your DeepSeek API key and save it. The field stays unmasked during initial setup so you can verify your paste, and automatically strips stray whitespace, `Bearer ` prefixes, and quotes.
-   - **Runtime Setup**: Official APKs include the runtime bundle. Tap **Install runtime** to install it offline. For self-built APKs without a bundled image, tap **Install failed? Download another version online** in the setup wizard, choose a version, and tap **Download and install**.
+   - **Runtime Setup**: Tap **Install runtime**. The offline APK reads its bundled image; the download APK uses the remote manifest and image pinned by that build, so Wi-Fi is recommended. Retrying an interrupted download resumes it; extraction starts only after verification.
 4. Once setup is complete, return to the Home screen and tap **Open chat** to start.
+
+| APK | When to choose it |
+| --- | --- |
+| `app-release.apk` | Offline edition: includes the runtime image, so runtime installation needs no network. |
+| `app-remote-release.apk` | Recommended launcher APK. Initial runtime setup requires a network connection. |
+
+Both editions use the same runtime, application ID, and signing certificate, with the same features. Existing users can switch by installing one over the other as an Android update. The installed runtime, sessions, settings, and files are preserved; no uninstall or runtime reinstallation is needed.
+
+App Update downloads the launcher APK. To update just the runtime, choose an online version on the Ubuntu Runtime page.
 
 You can adjust providers later under **Settings → Models & Keys**, and manage runtime versions under **Settings → Ubuntu Runtime / Version Management**. See the [First-Time Setup Guide](docs/operations/首次配置.md) for troubleshooting tips.
 
@@ -93,7 +102,7 @@ You can adjust providers later under **Settings → Models & Keys**, and manage 
 - Android 8.0 or later on an **arm64-v8a** (64-bit ARM) device.
 - Several GB of free storage for the extracted Ubuntu environment and session data.
 - An API key for at least one supported provider, a DeepSeek account, or a compatible custom endpoint.
-- No internet connection is required to install the runtime from an official APK; self-built APKs without a bundled rootfs require network access for the initial download.
+- The offline edition installs its runtime without a network connection; the download edition needs one for initial runtime setup. Both use the installed local runtime afterward; model services have separate network requirements.
 
 ## Model Providers
 
@@ -149,7 +158,7 @@ pnpm run android:sync   # Build and sync web assets into the Android project
 pnpm run android:open   # Open in Android Studio, or build directly with Gradle
 ```
 
-For development builds without a bundled runtime, set both `DSH_RUNTIME_MANIFEST_URL` and `DSH_RUNTIME_MANIFEST_SHA256` to pin a remote manifest. See [docs/android.md](docs/android.md) for complete build and signing instructions.
+To build the download edition locally, set `DSH_RUNTIME_DISTRIBUTION=remote` and provide both `DSH_RUNTIME_MANIFEST_URL` and `DSH_RUNTIME_MANIFEST_SHA256` to pin the remote manifest. The default offline edition stages its runtime assets in `android/app/src/main/assets/runtime/`. CI builds both APKs and attaches them to the same release. See [docs/android.md](docs/android.md) for complete build and signing instructions.
 
 ### Checks and Tests
 
@@ -197,7 +206,7 @@ The yellow line tracks cumulative GitHub stars over time, while the blue line sh
 
 The application source code in this repository is licensed under the [MIT License](LICENSE).
 
-Official release APKs also redistribute third-party runtime components under their respective licenses, including PRoot (GPL-2.0-or-later), the Operit2 runtime toolchain (AGPL-3.0), Ubuntu 24.04 packages, Node.js, and the MIT-licensed DeepSeek Harness runtime and frontend. Full component origins, pinned versions, artifact hashes, and license texts are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and bundled inside the APK under `assets/legal/`.
+The app and its runtime redistribute third-party components under their respective licenses, including PRoot (GPL-2.0-or-later), the Operit2 runtime toolchain (AGPL-3.0), Ubuntu 24.04 packages, Node.js, and the MIT-licensed DeepSeek Harness runtime and frontend. The offline edition bundles the runtime in its APK; the download edition fetches it during runtime setup. Full component origins, pinned versions, artifact hashes, and license texts are documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and bundled inside the APK under `assets/legal/`.
 
 ## Related Documentation
 

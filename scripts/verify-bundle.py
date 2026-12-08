@@ -332,7 +332,7 @@ def verify_arm64_elf_page_alignment(data: bytes, filename: str) -> None:
         fail(f"native library {filename} has no PT_LOAD segments")
 
 
-def verify_apk(path: Path) -> None:
+def verify_apk(path: Path, *, remote: bool = False) -> None:
     with zipfile.ZipFile(path) as apk:
         entries = apk.infolist()
         if len(entries) > MAX_ENTRIES:
@@ -344,19 +344,26 @@ def verify_apk(path: Path) -> None:
             names.add(entry.filename)
         manifest_name = "assets/runtime/runtime-manifest.json"
         bundle_name = "assets/runtime/rootfs.bundle"
-        if not {manifest_name, bundle_name} <= names:
-            fail("APK is missing its bundled runtime or manifest")
-        # AssetManager.openFd requires the noCompress bundle to remain ZIP_STORED.
-        if apk.getinfo(bundle_name).compress_type != zipfile.ZIP_STORED:
-            fail("APK rootfs.bundle must be ZIP_STORED for direct asset reads")
-        if not 1 <= apk.getinfo(manifest_name).file_size <= MAX_MANIFEST_BYTES:
-            fail("APK manifest size exceeds the app limit or is empty")
-        with apk.open(manifest_name) as source:
-            manifest = read_manifest(source)
-        if apk.getinfo(bundle_name).file_size != manifest["rootfs"]["compressedBytes"]:
-            fail("APK compressedBytes mismatch")
-        with apk.open(bundle_name) as source:
-            verify_archive(source, manifest["rootfs"])
+        if remote:
+            if {manifest_name, bundle_name} & names:
+                fail("remote APK must not contain embedded runtime assets")
+            for library in ("libdsh_proot.so", "libdsh_proot_loader.so"):
+                if f"lib/arm64-v8a/{library}" not in names:
+                    fail(f"remote APK is missing its runner: {library}")
+        else:
+            if not {manifest_name, bundle_name} <= names:
+                fail("APK is missing its bundled runtime or manifest")
+            # AssetManager.openFd requires the noCompress bundle to remain ZIP_STORED.
+            if apk.getinfo(bundle_name).compress_type != zipfile.ZIP_STORED:
+                fail("APK rootfs.bundle must be ZIP_STORED for direct asset reads")
+            if not 1 <= apk.getinfo(manifest_name).file_size <= MAX_MANIFEST_BYTES:
+                fail("APK manifest size exceeds the app limit or is empty")
+            with apk.open(manifest_name) as source:
+                manifest = read_manifest(source)
+            if apk.getinfo(bundle_name).file_size != manifest["rootfs"]["compressedBytes"]:
+                fail("APK compressedBytes mismatch")
+            with apk.open(bundle_name) as source:
+                verify_archive(source, manifest["rootfs"])
 
         so_entries = [
             entry for entry in entries
@@ -367,7 +374,8 @@ def verify_apk(path: Path) -> None:
                 verify_arm64_elf_page_alignment(so_file.read(), so_entry.filename)
         if so_entries:
             print(f"APK_ELF_16KB_ALIGN_OK: verified {len(so_entries)} arm64-v8a native libraries are 16KB page-aligned")
-    print("APK_RUNTIME_VERIFY_OK: bundled archive size and SHA-256 match its manifest")
+    result = "no embedded runtime assets; runner present" if remote else "bundled archive size and SHA-256 match its manifest"
+    print(f"APK_RUNTIME_VERIFY_OK: {result}")
 
 
 def main() -> int:
@@ -375,6 +383,7 @@ def main() -> int:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--bundle", type=Path)
     source.add_argument("--apk", type=Path, help="verify the final APK's embedded archive and manifest")
+    parser.add_argument("--remote", action="store_true", help="check a remote-download APK instead of a bundled APK")
     parser.add_argument("--manifest", type=Path)
     parser.add_argument(
         "--without-network-tools",
@@ -388,8 +397,10 @@ def main() -> int:
     if args.apk:
         if args.manifest or args.without_network_tools:
             parser.error("--apk cannot be combined with --manifest or --without-network-tools")
-        verify_apk(args.apk)
+        verify_apk(args.apk, remote=args.remote)
         return 0
+    if args.remote:
+        parser.error("--remote requires --apk")
     if not args.manifest:
         parser.error("--bundle requires --manifest")
     with args.manifest.open("rb") as source:
