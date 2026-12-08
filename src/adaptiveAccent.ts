@@ -429,13 +429,22 @@ function firstVideoFrame(url: string): Promise<HTMLVideoElement | null> {
     video.playsInline = true
     video.preload = 'auto'
     video.src = url
-    const finish = (value: HTMLVideoElement | null) => resolve(value)
+    let settled = false
+    const finish = (value: HTMLVideoElement | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      video.onloadeddata = null
+      video.onseeked = null
+      video.onerror = null
+      resolve(value)
+    }
+    // 有些 WebM 首帧的解码事件顺序不同：给一个兜底超时，宁可回退也不要卡住界面。
+    const timer = setTimeout(() => finish(video.readyState >= 2 ? video : null), 3000)
     video.onloadeddata = () => {
       try { video.currentTime = 0 } catch { finish(video) }
     }
     video.onseeked = () => finish(video)
     video.onerror = () => finish(null)
-    // 有些 WebM 首帧的解码事件顺序不同：给一个兜底超时，宁可回退也不要卡住界面。
-    setTimeout(() => finish(video.readyState >= 2 ? video : null), 3000)
   })
 }

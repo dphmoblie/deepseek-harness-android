@@ -72,7 +72,7 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
     }).catch(() => undefined)
     return () => {
       cancelled = true
-      void handlePromise.then(() => remove?.())
+      void handlePromise.then(() => remove?.()).catch(() => undefined)
     }
   }, [subscribeProgress])
 

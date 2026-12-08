@@ -166,7 +166,7 @@ export function DeviceCapabilityCard({ bridge = runtimeBridge, onOpenDeviceShell
       if (currentRequest !== requestId.current) return
       setLoad(previous => (previous.status === 'failed' ? previous : { status: 'failed' }))
     } finally {
-      if (manual) setRefreshing(false)
+      if (manual && currentRequest === requestId.current) setRefreshing(false)
     }
   }, [bridge])
   useEffect(() => {

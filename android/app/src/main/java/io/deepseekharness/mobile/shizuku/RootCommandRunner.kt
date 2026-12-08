@@ -99,7 +99,7 @@ object RootCommandRunner {
     private fun wrapDirectBase64(rawScript: String): String {
         val b64 = Base64.getEncoder().encodeToString(rawScript.toByteArray(StandardCharsets.UTF_8))
         return buildString {
-            append("dsh_dec=\"base64\"; command -v toybox >/dev/null 2>&1 && dsh_dec=\"toybox base64 -d\"; ")
+            append("dsh_dec=\"base64 -d\"; command -v toybox >/dev/null 2>&1 && dsh_dec=\"toybox base64 -d\"; ")
             append("dsh_p=\$(printf '%s' '$b64' | \$dsh_dec 2>/dev/null) || ")
             append("{ echo \"${RootSecurityWrapper.DIAG_PREFIX}${RootSecurityWrapper.DIAG_DECODE_FAILED}\" >&2; exit ${RootSecurityWrapper.EXIT_DECODE_FAILED}; }; ")
             append("[ -n \"\$dsh_p\" ] || { echo \"${RootSecurityWrapper.DIAG_PREFIX}${RootSecurityWrapper.DIAG_DECODE_FAILED}\" >&2; exit ${RootSecurityWrapper.EXIT_DECODE_FAILED}; }; ")
@@ -114,9 +114,8 @@ object RootCommandRunner {
             return RootCommandResult(false, -1, "", false, ERROR_SU_UNAVAILABLE)
         }
 
-        val (text, truncated, completed) = readWithTimeout(process, timeoutMs)
+        val (text, truncated, completed) = readWithTimeout(process, timeoutMs, destroyOnTimeout = true)
         if (!completed) {
-            process.destroyForcibly()
             return RootCommandResult(false, -1, text, truncated, ERROR_TIMEOUT)
         }
 
@@ -167,7 +166,7 @@ object RootCommandRunner {
         } catch (_: Exception) {
             return RootCommandResult(false, -1, "", false, ERROR_SU_UNAVAILABLE)
         }
-        val (text, truncated, completed) = readWithTimeout(process, timeoutMs)
+        val (text, truncated, completed) = readWithTimeout(process, timeoutMs, destroyOnTimeout = false)
         if (!completed) {
             // reboot/poweroff 可能在命令返回前就把进程带走；这不是失败。
             return RootCommandResult(true, 0, text, truncated, null)
@@ -198,9 +197,8 @@ object RootCommandRunner {
         } catch (_: Exception) {
             return RootCommandResult(false, -1, "", false, ERROR_SU_UNAVAILABLE)
         }
-        val (text, truncated, completed) = readWithTimeout(process, timeoutMs)
+        val (text, truncated, completed) = readWithTimeout(process, timeoutMs, destroyOnTimeout = true)
         if (!completed) {
-            process.destroyForcibly()
             return RootCommandResult(false, -1, text, truncated, ERROR_TIMEOUT)
         }
         val exitCode = try {
@@ -221,10 +219,13 @@ object RootCommandRunner {
         )
     }
 
-    /** 读流与超时等待：读在独立线程，避免输出撑满管道把子进程卡住。 */    private fun readWithTimeout(
+    /** 读流与超时等待：读在独立线程，避免输出撑满管道把子进程卡住。 */
+    private fun readWithTimeout(
         process: Process,
         timeoutMs: Long,
+        destroyOnTimeout: Boolean = true,
     ): Triple<String, Boolean, Boolean> {
+        val bufferLock = Any()
         val buffer = StringBuilder()
         var truncated = false
         val reader = Thread {
@@ -235,10 +236,12 @@ object RootCommandRunner {
                     while (true) {
                         val read = source.read(chunk)
                         if (read <= 0) break
-                        val remain = MAX_OUTPUT_CHARS - buffer.length
-                        // 只截断保留内容，继续排空管道，避免长输出使合法脚本收到写入错误。
-                        if (read > remain) truncated = true
-                        if (remain > 0) buffer.appendRange(chunk, 0, minOf(read, remain))
+                        synchronized(bufferLock) {
+                            val remain = MAX_OUTPUT_CHARS - buffer.length
+                            // 只截断保留内容，继续排空管道，避免长输出使合法脚本收到写入错误。
+                            if (read > remain) truncated = true
+                            if (remain > 0) buffer.appendRange(chunk, 0, minOf(read, remain))
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -253,8 +256,19 @@ object RootCommandRunner {
         } catch (_: Exception) {
             false
         }
-        if (completed) reader.join(200)
-        return Triple(buffer.toString().trim(), truncated, completed)
+        if (!completed && destroyOnTimeout) {
+            process.destroyForcibly()
+        }
+        if (completed || destroyOnTimeout) {
+            try {
+                reader.join(200)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        return synchronized(bufferLock) {
+            Triple(buffer.toString().trim(), truncated, completed)
+        }
     }
 
     const val ERROR_SU_UNAVAILABLE = "ROOT_SU_UNAVAILABLE"

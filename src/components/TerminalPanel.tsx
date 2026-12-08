@@ -106,6 +106,7 @@ export function TerminalPanel({ bridge, fontSize, kind, onError }: TerminalPanel
   const terminalRef = useRef<Terminal | null>(null)
   const [connecting, setConnecting] = useState(true)
   const [copied, setCopied] = useState(false)
+  const copyResetTimer = useRef<number | null>(null)
   const [ctrlActive, setCtrlActive] = useState(false)
   const ctrlActiveRef = useRef(false)
   ctrlActiveRef.current = ctrlActive
@@ -154,12 +155,23 @@ export function TerminalPanel({ bridge, fontSize, kind, onError }: TerminalPanel
       await copyPlainText(text)
       triggerHaptic('success')
       setCopied(true)
-      window.setTimeout(() => setCopied(false), 1500)
+      if (copyResetTimer.current !== null) window.clearTimeout(copyResetTimer.current)
+      copyResetTimer.current = window.setTimeout(() => {
+        copyResetTimer.current = null
+        setCopied(false)
+      }, 1500)
     } catch {
       triggerHaptic('error')
       onError(t("复制失败，请长按选择文本后复制"))
     }
   }, [onError])
+
+  useEffect(() => () => {
+    if (copyResetTimer.current !== null) {
+      window.clearTimeout(copyResetTimer.current)
+      copyResetTimer.current = null
+    }
+  }, [])
 
   useEffect(() => {
     const container = containerRef.current

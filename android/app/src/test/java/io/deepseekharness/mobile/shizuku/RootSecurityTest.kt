@@ -1616,6 +1616,34 @@ class RootSecurityTest {
         }
     }
 
+    @Test
+    fun `RootCommandRunner 直通 Base64 包装在无 toybox 时默认带 -d 解码参数`() {
+        val previous = RootCommandRunner.processLauncher
+        val captured = mutableListOf<List<String>>()
+        RootCommandRunner.processLauncher = { argv ->
+            captured += argv
+            FakeProcess("ok\n", 0)
+        }
+        try {
+            val assessment = RootCommandGuard.classify("reboot")
+            assertTrue(assessment.bypassSandboxWrapper)
+            val grant = RootExecutionGrant(
+                RootApprovalRegistry.sha256("reboot"),
+                assessment,
+                RootApprovalSource.HOST_CONFIRMED,
+            )
+            val result = RootCommandRunner.runApproved("reboot", grant)
+            assertTrue(result.ok)
+            assertEquals(1, captured.size)
+            assertTrue(
+                "回退 base64 必须带 -d 参数",
+                captured[0][2].contains("""dsh_dec="base64 -d";"""),
+            )
+        } finally {
+            RootCommandRunner.processLauncher = previous
+        }
+    }
+
     // ---------------------------------------------------------------- 辅助
 
     private fun decodeInner(wrapped: String): String {

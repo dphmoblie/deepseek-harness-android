@@ -211,20 +211,12 @@ jobs:
           name: embedded-runtime
           path: /tmp/embedded-runtime
 
-      - name: Embed bundled runtime into APK (offline install)
+      - name: Embed bundled runtime for debug (PR)
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
         run: |
           set -euo pipefail
-          BUNDLE="$(find /tmp/embedded-runtime -type f -name rootfs.bundle -print -quit)"
-          MANIFEST="$(find /tmp/embedded-runtime -type f -name runtime-manifest.json -print -quit)"
-          test -n "$BUNDLE" && test -f "$BUNDLE"
-          test -n "$MANIFEST" && test -f "$MANIFEST"
-          mkdir -p android/app/src/main/assets/runtime
-          cp "$BUNDLE" android/app/src/main/assets/runtime/rootfs.bundle
-          cp "$MANIFEST" android/app/src/main/assets/runtime/runtime-manifest.json
-          # 不注入 DSH_RUNTIME_MANIFEST_URL/SHA256：BuildConfig 为空时 App 走内置资产
-          # （RuntimeSource(null, null) -> isBundled），无需联网下载，中国网络可离线安装。
-          ls -la android/app/src/main/assets/runtime/
-          echo "Embedded rootfs bytes: $(stat -c%s android/app/src/main/assets/runtime/rootfs.bundle)"
+          install -Dm644 /tmp/embedded-runtime/rootfs.bundle android/app/src/main/assets/runtime/rootfs.bundle
+          install -Dm644 /tmp/embedded-runtime/runtime-manifest.json android/app/src/main/assets/runtime/runtime-manifest.json
 
       - name: Download runtime legal notices (Ubuntu package copyrights)
         # 与运行时同一次构建收集的法律材料：先落到 /tmp，再由下一步铺进 APK 资产目录
@@ -270,7 +262,7 @@ jobs:
       - name: Install wrapper jar into android project
         run: cp .wrapper-bootstrap/gradle/wrapper/gradle-wrapper.jar android/gradle/wrapper/gradle-wrapper.jar
 
-      - name: Build signed release APK + lint + unit tests + instrumented test APK
+      - name: Build signed remote and embedded APKs + lint + tests
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           # Secrets exist only for this trusted step; PR jobs never receive them.
@@ -284,7 +276,20 @@ jobs:
           else
             export DSH_APP_VERSION_SUFFIX="-mobile-${GITHUB_RUN_NUMBER}"
           fi
-          ./gradlew assembleRelease lintRelease testDebugUnitTest assembleDebugAndroidTest --no-daemon
+          TAG="v${APP_VERSION}${DSH_APP_VERSION_SUFFIX}"
+          MANIFEST=/tmp/embedded-runtime/runtime-manifest.json
+          test -s "$MANIFEST"
+          MANIFEST_SHA="$(sha256sum "$MANIFEST" | cut -d' ' -f1)"
+          mkdir -p /tmp/release-apks
+          DSH_RUNTIME_DISTRIBUTION=remote \
+            DSH_RUNTIME_MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/runtime-manifest.json" \
+            DSH_RUNTIME_MANIFEST_SHA256="$MANIFEST_SHA" \
+            ./gradlew assembleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk /tmp/release-apks/app-remote-release.apk
+          install -Dm644 /tmp/embedded-runtime/rootfs.bundle app/src/main/assets/runtime/rootfs.bundle
+          install -Dm644 "$MANIFEST" app/src/main/assets/runtime/runtime-manifest.json
+          DSH_RUNTIME_DISTRIBUTION=embedded ./gradlew assembleRelease lintRelease testDebugUnitTest assembleDebugAndroidTest --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk /tmp/release-apks/app-release.apk
 
       - name: Build unsigned debug APK + lint + unit tests + instrumented test APK (PR)
         if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
@@ -293,11 +298,15 @@ jobs:
 
       - name: 校验 APK 团队签名（证书指纹与团队密钥库一致）
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-        run: python3 scripts/verify-apk-signature.py --apk android/app/build/outputs/apk/release/app-release.apk
+        run: |
+          python3 scripts/verify-apk-signature.py --apk /tmp/release-apks/app-release.apk
+          python3 scripts/verify-apk-signature.py --apk /tmp/release-apks/app-remote-release.apk
 
       - name: Verify the final APK bundled runtime integrity
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-        run: python3 scripts/verify-bundle.py --apk android/app/build/outputs/apk/release/app-release.apk
+        run: |
+          python3 scripts/verify-bundle.py --apk /tmp/release-apks/app-release.apk
+          python3 scripts/verify-bundle.py --apk /tmp/release-apks/app-remote-release.apk --remote
 
       - name: Verify the unsigned debug APK bundled runtime integrity (PR)
         if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
@@ -308,7 +317,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dsh-harness-android-release
-          path: android/app/build/outputs/apk/release/*.apk
+          path: /tmp/release-apks/*.apk
           if-no-files-found: error
 
       - name: Upload unsigned debug APK (PR)
@@ -320,6 +329,7 @@ jobs:
           if-no-files-found: error
 
   build-runners:
+    if: inputs.webview_smoke != true
     name: Build PRoot runners (Operit2 toolchain, arm64-v8a)
     runs-on: ubuntu-24.04
     env:
@@ -885,7 +895,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    name: Publish release (APK + rootfs bundle + manifest)
+    name: Publish release (both APKs + runtime + manifests)
     # gates（空白 / Android 资源 / 清单 schema / gitleaks）必须挡在发布之前：
     # 一个把密钥提交进去的 run，构建会照样成功，release 也会照样发出去 —— 那种失败
     # 事后无法用「撤回资产」补救（密钥已经进过公开仓库的历史）。所以这里是硬依赖，
@@ -956,13 +966,16 @@ jobs:
               PRE="true"
             fi
             APK=/tmp/apk/app-release.apk
-            test -s "$APK"
+            REMOTE_APK=/tmp/apk/app-remote-release.apk
             export PATH="${ANDROID_HOME}/build-tools/35.0.0:${PATH}"
-            APK_VERSION="$(aapt2 dump badging "$APK" | sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p")"
-            if [[ "v${APK_VERSION}" != "$TAG" ]]; then
-              echo "::error::APK 版本 ${APK_VERSION:-（无法读取）} 与发布标签 ${TAG} 不一致。"
-              exit 1
-            fi
+            for f in "$APK" "$REMOTE_APK"; do
+              test -s "$f"
+              APK_VERSION="$(aapt2 dump badging "$f" | sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p")"
+              if [[ "v${APK_VERSION}" != "$TAG" ]]; then
+                echo "::error::$(basename "$f") 版本 ${APK_VERSION:-（无法读取）} 与发布标签 ${TAG} 不一致。"
+                exit 1
+              fi
+            done
             test -f /tmp/runtime/rootfs.bundle
             test -f /tmp/runtime/runtime-manifest.json
             test -s /tmp/proot-source/proot-corresponding-source.tar.gz
@@ -1022,26 +1035,26 @@ jobs:
               --release-type "$RELEASE_TYPE" \
               --commit "$GITHUB_SHA" \
               --apk "$APK" \
+              --remote-apk "$REMOTE_APK" \
               --bundle /tmp/runtime/rootfs.bundle \
               --runtime-manifest /tmp/runtime/runtime-manifest.json \
               --corresponding-source /tmp/corresponding-source.tar.gz \
               --out /tmp/release-manifest.json
-            for f in "$APK" /tmp/runtime/rootfs.bundle /tmp/runtime/runtime-manifest.json /tmp/corresponding-source.tar.gz /tmp/release-manifest.json; do
+            for f in "$APK" "$REMOTE_APK" /tmp/runtime/rootfs.bundle /tmp/runtime/runtime-manifest.json /tmp/corresponding-source.tar.gz /tmp/release-manifest.json; do
               printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")"
             done > /tmp/checksums.txt
             {
               printf '%s\n' "# ${NAME}" '' '## 变更内容' '' "${CHANGES_HEADER}" ''
               printf '%s\n' "${CHANGES}"
               printf '%s\n' '' '## 安装与配置' '' \
-                "1. 安装 $(basename "$APK")（离线 APK，已内置 PRoot 运行器 + Ubuntu rootfs）。" \
-                '2. 首次打开后点「安装并进入对话」；rootfs 从 APK 内置资产解压，无需联网下载。' \
-                '3. 断网也能安装；若提示「未内置运行时」请确认下载的是本 Release 的 APK。' '' '## 资产' \
-                "- $(basename "$APK")（APK，含 PRoot 运行器）" \
+                '两个 APK 选其一安装。包名和签名相同，可覆盖安装，保留已有应用数据和运行时。' \
+                "- 联网下载版 $(basename "$REMOTE_APK")：APK 较小。首次安装运行时需要联网，应用会断点续传并校验 SHA-256。" \
+                "- 离线完整版 $(basename "$APK")：已内置 Ubuntu 运行时，首次安装运行时无需联网。" '' '## 其他资产' \
                 '- rootfs.bundle（Ubuntu 24.04 ARM64 + Node 24.19 + dsh 0.2.2-rc.5 + 官方 Harness 前端 Android 适配）' \
                 '- runtime-manifest.json' \
                 '- corresponding-source.tar.gz（PRoot/Operit 与 Ubuntu git 的对应源码及构建材料）' \
                 '- release-manifest.json（版本、标签、提交与各资产摘要/字节数的机器可读清单）' \
-                '- checksums.txt（以上五项资产的 SHA-256）' '' \
+                '- checksums.txt（以上六项资产的 SHA-256）' '' \
                 "runtime-manifest.json SHA-256：${MANIFEST_SHA}"
             } > /tmp/notes.md
             # 将随源码评审的版本说明一起发布，保留实验状态、升级注意与验证范围。
@@ -1063,7 +1076,7 @@ jobs:
               echo "RELEASE_ID=${RELEASE_ID}"
             } >> "$GITHUB_ENV"
             UPLOAD_BASE="https://uploads.github.com/repos/${{ github.repository }}/releases/${RELEASE_ID}/assets"
-            for f in "$APK" /tmp/runtime/rootfs.bundle /tmp/runtime/runtime-manifest.json /tmp/corresponding-source.tar.gz /tmp/release-manifest.json /tmp/checksums.txt; do
+            for f in "$APK" "$REMOTE_APK" /tmp/runtime/rootfs.bundle /tmp/runtime/runtime-manifest.json /tmp/corresponding-source.tar.gz /tmp/release-manifest.json /tmp/checksums.txt; do
               name="$(basename "$f")"
               curl -sS -f -X POST \
                 -H "Authorization: Bearer $GH_TOKEN" \
@@ -1091,9 +1104,10 @@ jobs:
             --dir "${VERIFY_DIR}" \
             --pattern '*'
           ls -la "${VERIFY_DIR}"
+          cmp /tmp/checksums.txt "${VERIFY_DIR}/checksums.txt"
           python3 scripts/verify-release-assets.py \
             --dir "${VERIFY_DIR}" \
-            --expect app-release.apk,rootfs.bundle,runtime-manifest.json,corresponding-source.tar.gz,release-manifest.json
+            --expect app-release.apk,app-remote-release.apk,rootfs.bundle,runtime-manifest.json,corresponding-source.tar.gz,release-manifest.json
           python3 scripts/verify-corresponding-source.py \
             --archive "${VERIFY_DIR}/corresponding-source.tar.gz"
 

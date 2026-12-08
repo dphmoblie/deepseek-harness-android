@@ -21,6 +21,7 @@ class UbuntuTerminalManager(
         val fileDescriptor: Int,
         val closing: AtomicBoolean = AtomicBoolean(false),
         val writeLock: Any = Any(),
+        var fdClosed: Boolean = false,
     )
 
     private val appContext = context.applicationContext
@@ -48,7 +49,20 @@ class UbuntuTerminalManager(
         }
         val session = Session(UUID.randomUUID().toString(), handles[0].toInt(), handles[1].toInt())
         sessions[session.id] = session
-        ioExecutor.execute { readLoop(session) }
+        try {
+            ioExecutor.execute { readLoop(session) }
+        } catch (error: Throwable) {
+            sessions.remove(session.id, session)
+            runCatching { NativePty.signal(session.processId, SIGNAL_KILL) }
+            runCatching { NativePty.waitFor(session.processId) }
+            synchronized(session.writeLock) {
+                if (!session.fdClosed) {
+                    session.fdClosed = true
+                    runCatching { NativePty.close(session.fileDescriptor) }
+                }
+            }
+            throw RuntimeFailure("PTY_START_FAILED", "无法启动 Ubuntu 终端", error)
+        }
         return session.id
     }
 
@@ -62,6 +76,9 @@ class UbuntuTerminalManager(
         }
         val session = requireSession(sessionId)
         synchronized(session.writeLock) {
+            if (session.fdClosed) {
+                throw RuntimeFailure("SESSION_NOT_FOUND", "终端会话已关闭")
+            }
             TerminalInputWriter.writeAll(data) { NativePty.write(session.fileDescriptor, it) }
         }
     }
@@ -69,7 +86,12 @@ class UbuntuTerminalManager(
     fun resize(sessionId: String, columns: Int, rows: Int) {
         validateSize(columns, rows)
         val session = requireSession(sessionId)
-        NativePty.resize(session.fileDescriptor, columns, rows)
+        synchronized(session.writeLock) {
+            if (session.fdClosed) {
+                throw RuntimeFailure("SESSION_NOT_FOUND", "终端会话已关闭")
+            }
+            NativePty.resize(session.fileDescriptor, columns, rows)
+        }
     }
 
     fun close(sessionId: String) {
@@ -137,10 +159,15 @@ class UbuntuTerminalManager(
                 }
             }
             sessions.remove(session.id, session)
-            try {
-                NativePty.close(session.fileDescriptor)
-            } catch (_: Throwable) {
-                // Descriptor ownership ends with this session.
+            synchronized(session.writeLock) {
+                if (!session.fdClosed) {
+                    session.fdClosed = true
+                    try {
+                        NativePty.close(session.fileDescriptor)
+                    } catch (_: Throwable) {
+                        // Descriptor ownership ends with this session.
+                    }
+                }
             }
             onExit(session.id, exitCode)
         }

@@ -41,6 +41,7 @@ class DeviceShellUserService() : IDeviceShellService.Stub() {
         val callback: IDeviceShellCallback,
         val closing: AtomicBoolean = AtomicBoolean(false),
         val writeLock: Any = Any(),
+        var fdClosed: Boolean = false,
     ) {
         lateinit var deathRecipient: IBinder.DeathRecipient
     }
@@ -120,6 +121,7 @@ class DeviceShellUserService() : IDeviceShellService.Stub() {
         requireNotNull(data) { "Terminal data is required" }
         require(data.isNotEmpty() && data.size <= RuntimeLimits.MAX_TERMINAL_INPUT_BYTES) { "Terminal data length is invalid" }
         synchronized(session.writeLock) {
+            check(!session.fdClosed) { "终端会话已关闭" }
             TerminalInputWriter.writeAll(data) { NativePty.write(session.fileDescriptor, it) }
         }
     }
@@ -127,7 +129,10 @@ class DeviceShellUserService() : IDeviceShellService.Stub() {
     override fun resize(sessionId: String?, columns: Int, rows: Int) {
         UbuntuTerminalManager.validateSize(columns, rows)
         val session = requireSession(sessionId)
-        NativePty.resize(session.fileDescriptor, columns, rows)
+        synchronized(session.writeLock) {
+            check(!session.fdClosed) { "终端会话已关闭" }
+            NativePty.resize(session.fileDescriptor, columns, rows)
+        }
     }
 
     override fun closeSession(sessionId: String?) {
@@ -181,10 +186,15 @@ class DeviceShellUserService() : IDeviceShellService.Stub() {
             } catch (_: Throwable) {
                 // 回调的 binder 可能已经死了（客户端进程先关）。
             }
-            try {
-                NativePty.close(session.fileDescriptor)
-            } catch (_: Throwable) {
-                // 描述符所有权随本会话结束，这里吞掉也不影响外部状态。
+            synchronized(session.writeLock) {
+                if (!session.fdClosed) {
+                    session.fdClosed = true
+                    try {
+                        NativePty.close(session.fileDescriptor)
+                    } catch (_: Throwable) {
+                        // 描述符所有权随本会话结束，这里吞掉也不影响外部状态。
+                    }
+                }
             }
             try {
                 session.callback.onExit(session.id, exitCode)

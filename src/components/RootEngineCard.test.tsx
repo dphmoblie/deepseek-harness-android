@@ -201,4 +201,46 @@ describe('根通道卡片', () => {
     fireEvent.click(await screen.findByRole('button', { name: /关机/ }))
     expect(await screen.findByText(/设备电源操作失败：已取消系统身份确认/)).toBeTruthy()
   })
+
+  it('切换模式期间在途的旧轮询晚到不会覆盖新选择，写失败重读后可继续操作', async () => {
+    const pendingPolls: Array<(value: RootEngineStatus) => void> = []
+    let pollCount = 0
+    const getRootEngineStatus = vi.fn().mockImplementation(() => {
+      pollCount += 1
+      if (pollCount === 1) {
+        return Promise.resolve(status({ enabled: false, mode: 'off', guardProfile: 'strict', reason: 'DISABLED' }))
+      }
+      if (pollCount === 2) {
+        return new Promise<RootEngineStatus>(resolve => { pendingPolls.push(resolve) })
+      }
+      return Promise.resolve(status({ enabled: false, mode: 'off', guardProfile: 'strict', reason: 'DISABLED' }))
+    })
+    const setRootEngineMode = vi.fn()
+      .mockResolvedValueOnce(status({ enabled: true, mode: 'read_write', guardProfile: 'strict', usable: true, kernelSuStatus: 'ready', reason: 'READY' }))
+      .mockRejectedValueOnce(new Error('写入失败'))
+
+    card({ getRootEngineStatus, setRootEngineMode })
+    await screen.findByRole('radio', { name: /读写（严格护栏）/ })
+
+    // 触发一次在途轮询（通过 window focus）
+    fireEvent(window, new Event('focus'))
+    await waitFor(() => { expect(pollCount).toBe(2) })
+
+    // 用户选择「读写（严格护栏）」，完成写入后再让旧轮询晚到
+    fireEvent.click(screen.getByRole('radio', { name: /读写（严格护栏）/ }))
+    await waitFor(() => { expect(setRootEngineMode).toHaveBeenCalledWith('read_write', 'strict') })
+    pendingPolls.shift()?.(status({ enabled: false, mode: 'off', guardProfile: 'strict', reason: 'DISABLED' }))
+
+    // 状态仍保持为读写（严格护栏），不会被晚到的旧轮询回滚
+    await waitFor(() => {
+      expect(screen.getByRole<HTMLInputElement>('radio', { name: /读写（严格护栏）/ }).checked).toBe(true)
+    })
+
+    // 再次切换触发写失败，写失败重读后单选框不应永久卡在 disabled
+    fireEvent.click(screen.getByRole('radio', { name: /^关闭$/ }))
+    expect(await screen.findByText(/写入失败/)).toBeTruthy()
+    await waitFor(() => {
+      expect(screen.getByRole<HTMLInputElement>('radio', { name: /读写（严格护栏）/ }).disabled).toBe(false)
+    })
+  })
 })

@@ -21,6 +21,7 @@ enum publication_result {
 static const int directory_flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
 
 static bool read_string(JNIEnv *env, jbyteArray bytes, char *text, size_t capacity) {
+    if (bytes == NULL) return false;
     const jsize length = (*env)->GetArrayLength(env, bytes);
     if (length <= 0 || (size_t) length >= capacity) return false;
     (*env)->GetByteArrayRegion(env, bytes, 0, length, (jbyte *) text);

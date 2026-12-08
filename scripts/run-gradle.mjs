@@ -25,10 +25,26 @@ if (!existsSync(wrapperJar)) {
   }
 }
 
-const result = spawnSync(gradlewCmd, args, {
-  cwd: androidDir,
-  stdio: 'inherit',
-  shell: isWindows,
-})
+function quoteCmdArg(value) {
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error('[run-gradle] Refusing argument containing control characters.')
+  }
+  return `"${value.replace(/"/g, '""')}"`
+}
+
+const result = isWindows
+  ? spawnSync(
+      process.env.ComSpec || 'cmd.exe',
+      ['/d', '/s', '/c', `"${[gradlewCmd, ...args].map(quoteCmdArg).join(' ')}"`],
+      {
+        cwd: androidDir,
+        stdio: 'inherit',
+        windowsVerbatimArguments: true,
+      },
+    )
+  : spawnSync(gradlewCmd, args, {
+      cwd: androidDir,
+      stdio: 'inherit',
+    })
 
 process.exit(result.status ?? 1)

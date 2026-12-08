@@ -5,6 +5,8 @@ import { chmod, mkdir, open, rename, rm, stat } from 'node:fs/promises'
 import { get } from 'node:https'
 import { BlockList, isIP } from 'node:net'
 import { dirname, resolve } from 'node:path'
+import { Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 
 const MAX_REDIRECTS = 3
@@ -134,7 +136,13 @@ function request(url, allowedHosts, redirectsRemaining) {
           rejectRequest(new Error('Runner download exceeded the redirect limit'))
           return
         }
-        const redirected = new URL(location, url)
+        let redirected
+        try {
+          redirected = new URL(location, url)
+        } catch {
+          rejectRequest(new Error('Runner download returned an invalid redirect URL'))
+          return
+        }
         if (
           redirected.protocol !== 'https:'
           || redirected.username !== ''
@@ -204,19 +212,18 @@ export async function prepareRunner(environment = process.env) {
     }
 
     let receivedBytes = 0
-    await new Promise((resolveWrite, rejectWrite) => {
-      const output = createWriteStream(temporaryPath, { flags: 'wx', mode: 0o700 })
-      response.on('data', chunk => {
+    const limiter = new Transform({
+      transform(chunk, _encoding, callback) {
         receivedBytes += chunk.length
         if (receivedBytes > config.expectedBytes || receivedBytes > MAX_RUNNER_BYTES) {
-          response.destroy(new Error('Runner download exceeded the pinned byte limit'))
+          callback(new Error('Runner download exceeded the pinned byte limit'))
+          return
         }
-      })
-      response.on('error', rejectWrite)
-      output.on('error', rejectWrite)
-      output.on('finish', resolveWrite)
-      response.pipe(output)
+        callback(null, chunk)
+      },
     })
+    const output = createWriteStream(temporaryPath, { flags: 'wx', mode: 0o700 })
+    await pipeline(response, limiter, output)
 
     await verifyArm64Elf(temporaryPath, config.expectedBytes, config.expectedSha256)
     await chmod(temporaryPath, 0o700)

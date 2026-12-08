@@ -152,12 +152,26 @@ internal object LocalDeviceFileStore {
         if (size > maxFileBytes.toLong()) {
             return failureResult("DEVICE_FILE_TOO_LARGE", "文件超过单次传输 $limitLabel 上限。")
         }
-        val bytes = Files.readAllBytes(target)
-        if (bytes.size > maxFileBytes) {
-            return failureResult("DEVICE_FILE_TOO_LARGE", "文件超过单次传输 $limitLabel 上限。")
-        }
+        val bytes = readBoundedBytes(target, maxFileBytes)
+            ?: return failureResult("DEVICE_FILE_TOO_LARGE", "文件超过单次传输 $limitLabel 上限。")
         val encoded = Base64.getEncoder().encodeToString(bytes)
         return DeviceCommandResult(ok = true, exitCode = 0, text = encoded, truncated = false, errorCode = null)
+    }
+
+    private fun readBoundedBytes(target: Path, maxBytes: Int): ByteArray? {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8_192)
+        var total = 0L
+        Files.newInputStream(target).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes.toLong()) return null
+                output.write(buffer, 0, read)
+            }
+        }
+        return output.toByteArray()
     }
 
     private fun executeWrite(

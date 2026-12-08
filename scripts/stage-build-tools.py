@@ -348,7 +348,11 @@ def main() -> int:
     for path in staged:
         result = subprocess.run(("dpkg", "-S", path.as_posix()), check=False, text=True, capture_output=True)
         for line in result.stdout.splitlines():
-            providers.add(line.split(":", 1)[0].strip())
+            package_field = line.split(": ", 1)[0]
+            for package in package_field.split(","):
+                name = package.strip()
+                if name:
+                    providers.add(name)
     args.package_list.write_text("\n".join(sorted(providers)) + "\n", encoding="utf-8")
     print(f"构建工具预置完成: 文件={len(staged)} 包={len(providers)} 目录={args.destination}")
     return 0

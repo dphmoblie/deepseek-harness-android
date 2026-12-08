@@ -79,6 +79,8 @@ export function RootEngineCard({ bridge = runtimeBridge }: { bridge?: RuntimeBri
   const [powerNotice, setPowerNotice] = useState<string | null>(null)
   const [powerError, setPowerError] = useState<string | null>(null)
   const requestId = useRef(0)
+  const mutationId = useRef(0)
+  const mounted = useRef(true)
 
   const refresh = useCallback(async () => {
     const currentRequest = ++requestId.current
@@ -95,6 +97,7 @@ export function RootEngineCard({ bridge = runtimeBridge }: { bridge?: RuntimeBri
   }, [bridge])
 
   useEffect(() => {
+    mounted.current = true
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') void refresh()
     }
@@ -108,30 +111,36 @@ export function RootEngineCard({ bridge = runtimeBridge }: { bridge?: RuntimeBri
     document.addEventListener('visibilitychange', refreshWhenVisible)
     window.addEventListener('focus', refreshWhenVisible)
     return () => {
+      mounted.current = false
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', refreshWhenVisible)
       window.removeEventListener('focus', refreshWhenVisible)
       requestId.current += 1
+      mutationId.current += 1
     }
   }, [refresh])
 
   const value = load.status === 'ready' ? load.value : null
 
   const change = useCallback(async (mode: RootEngineStatus['mode'], guardProfile: RootGuardProfile) => {
+    const mutationRequest = ++requestId.current
+    const currentMutation = ++mutationId.current
     setBusy(true)
     setWriteError(null)
     try {
       /* 原生侧保存后会顺手丢弃两个探测器的缓存，所以这一条返回的就是重测结果，
          不必再补一次查询——补了反而会出现两次状态变化、白渲染一遍。 */
       const next = await bridge.setRootEngineMode(mode, guardProfile)
+      if (mutationRequest !== requestId.current) return
       setLoad({ status: 'ready', value: next })
     } catch (error) {
+      if (mutationRequest !== requestId.current) return
       setWriteError(error instanceof Error ? error.message : String(error))
       /* 写失败也重读一次：界面上的选择必须反映**设备上真实的**取值，
          不能停在我以为它变成了的那个值上。 */
       await refresh()
     } finally {
-      setBusy(false)
+      if (mounted.current && currentMutation === mutationId.current) setBusy(false)
     }
   }, [bridge, refresh])
 

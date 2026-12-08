@@ -55,7 +55,9 @@ def sdk_roots() -> list[Path]:
     if local_properties.is_file():
         for line in local_properties.read_text(encoding='utf-8').splitlines():
             if line.startswith('sdk.dir='):
-                roots.append(Path(line.split('=', 1)[1].replace('\\\\', '\\')))
+                sdk_dir = line.split('=', 1)[1].strip().replace('\\:', ':').replace('\\\\', '\\')
+                if sdk_dir:
+                    roots.append(Path(sdk_dir))
     return roots
 
 

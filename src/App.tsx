@@ -5350,8 +5350,13 @@ export function App() {
       }, watchdogMs)
     })
     try {
-      if (timeout === undefined) await operation(isCurrent)
-      else await Promise.race([operation(isCurrent), timeout])
+      const pending = operation(isCurrent)
+      if (timeout === undefined) {
+        await pending
+      } else {
+        pending.catch(() => {})
+        await Promise.race([pending, timeout])
+      }
       // 超时之后 `busyToken` 已被推进，`isCurrent()` 为假：这种情况按「没跑完」回报。
       if (!isCurrent()) return false
       if (success !== undefined) notify(success, 'success')

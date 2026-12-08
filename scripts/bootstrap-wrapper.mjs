@@ -23,11 +23,16 @@ if (existsSync(bootstrapJar)) {
 
 console.log('[bootstrap-wrapper] Generating gradle-wrapper.jar using system gradle in .wrapper-bootstrap...')
 const isWindows = process.platform === 'win32'
-const gen = spawnSync('gradle', ['wrapper', '--no-daemon'], {
-  cwd: bootstrapDir,
-  stdio: 'inherit',
-  shell: isWindows,
-})
+const gen = isWindows
+  ? spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"gradle wrapper --no-daemon"'], {
+      cwd: bootstrapDir,
+      stdio: 'inherit',
+      windowsVerbatimArguments: true,
+    })
+  : spawnSync('gradle', ['wrapper', '--no-daemon'], {
+      cwd: bootstrapDir,
+      stdio: 'inherit',
+    })
 
 if (gen.status === 0 && existsSync(bootstrapJar)) {
   copyFileSync(bootstrapJar, targetJar)
