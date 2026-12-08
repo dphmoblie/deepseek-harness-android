@@ -45,6 +45,12 @@ aapt2() {
       remote-apk-unreadable) return 1 ;;
     esac
   fi
+  if [[ "$3" = */app-offline-release.apk ]]; then
+    case "$DSH_RELEASE_SCENARIO" in
+      offline-apk-mismatch) version='0.0.1' ;;
+      offline-apk-unreadable) return 1 ;;
+    esac
+  fi
   printf "package: name='io.deepseekharness.mobile' versionCode='54' versionName='%s'\n" "$version"
 }
 git() {
@@ -204,12 +210,15 @@ async function runLifecycle(t, scenario, { releaseType = 'stable', apkVersion = 
   const bashDir = dir.replace(/^([A-Za-z]):[\\/]/u, (_, drive) => `/${drive.toLowerCase()}/`).split('\\').join('/')
   for (const folder of ['apk', 'runtime', 'proot-source', 'git-source', 'uploaded-assets']) await mkdir(join(dir, folder))
   for (const file of [
-    'apk/app-release.apk', 'apk/app-remote-release.apk', 'runtime/rootfs.bundle', 'runtime/runtime-manifest.json',
+    'runtime/rootfs.bundle', 'runtime/runtime-manifest.json',
     'proot-source/proot-corresponding-source.tar.gz',
     'git-source/ubuntu-git-corresponding-source.tar.gz',
   ]) {
     await writeFile(join(dir, file), 'fixture')
   }
+  await writeFile(join(dir, 'apk/app-release.apk'), 'launcher')
+  await writeFile(join(dir, 'apk/app-remote-release.apk'), scenario === 'launcher-alias-mismatch' ? 'Launcher' : 'launcher')
+  await writeFile(join(dir, 'apk/app-offline-release.apk'), 'launcher with runtime')
   const eventsPath = join(dir, 'events')
   const statePath = join(dir, 'state')
   const envPath = join(dir, 'github-env')
@@ -262,7 +271,8 @@ test('release is public only after every draft upload, download and verification
   assert.deepEqual(result.events, [
     'manifest-version:0.0.0',
     'create:{"draft":true}',
-    'upload:app-release.apk', 'upload:app-remote-release.apk', 'upload:rootfs.bundle', 'upload:runtime-manifest.json',
+    'upload:app-release.apk', 'upload:app-remote-release.apk', 'upload:app-offline-release.apk',
+    'upload:rootfs.bundle', 'upload:runtime-manifest.json',
     'upload:corresponding-source.tar.gz',
     'upload:release-manifest.json', 'upload:checksums.txt',
     'download', 'verify', 'create-tag', publishEvent,
@@ -358,14 +368,25 @@ for (const scenario of ['apk-mismatch', 'apk-unreadable']) {
   })
 }
 
-for (const scenario of ['remote-apk-mismatch', 'remote-apk-unreadable']) {
-  test(`the secondary APK must pass the same version check before creating a draft (${scenario})`, async t => {
-    const result = await runLifecycle(t, scenario)
-    assert.equal(result.failed, true)
-    assert.deepEqual(result.events, [])
-    if (scenario === 'remote-apk-mismatch') {
-      assert.match(result.executed[0].output, /app-remote-release\.apk 版本/u)
-    }
-    assert.equal(result.draft, undefined)
-  })
+for (const variant of ['remote', 'offline']) {
+  for (const error of ['mismatch', 'unreadable']) {
+    const scenario = `${variant}-apk-${error}`
+    test(`every APK must pass the version check before creating a draft (${scenario})`, async t => {
+      const result = await runLifecycle(t, scenario)
+      assert.equal(result.failed, true)
+      assert.deepEqual(result.events, [])
+      if (error === 'mismatch') {
+        assert.ok(result.executed[0].output.includes(`app-${variant}-release.apk 版本`))
+      }
+      assert.equal(result.draft, undefined)
+    })
+  }
 }
+
+test('launcher filenames must have identical bytes before creating a draft', async t => {
+  const result = await runLifecycle(t, 'launcher-alias-mismatch')
+  assert.equal(result.failed, true)
+  assert.deepEqual(result.events, [])
+  assert.equal(result.draft, undefined)
+  assert.match(result.executed[0].output, /两个启动器资产须来自同一份已签名 APK/u)
+})

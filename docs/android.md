@@ -15,16 +15,18 @@ The Gradle wrapper JAR and Capacitor-generated files are not committed. Generate
 
 ## 两种发布安装包
 
-同一 GitHub Release 提供两种 APK，两者使用相同的运行时和应用功能。
+新版 GitHub Release 提供两种 APK，两者使用相同的运行时和应用功能。
 
 | 安装包 | 运行时交付方式 |
 | --- | --- |
-| `app-release.apk` | 离线版，包含 `rootfs.bundle`，可离线安装运行环境。默认构建方式。 |
-| `app-remote-release.apk` | 下载版，首次安装运行环境时下载构建配置中指定的清单和镜像。支持断点续传，清单和镜像均校验 SHA-256。 |
+| `app-release.apk` | 启动器版，供下载和默认更新使用。首次安装运行环境时下载构建配置中指定的清单和镜像，支持断点续传和 SHA-256 校验。 |
+| `app-offline-release.apk` | 离线版，包含 `rootfs.bundle`，可离线安装运行环境。 |
 
-两版均使用 `io.deepseekharness.mobile` 和同一团队签名。同版本覆盖安装可切换安装包，并保留已有运行环境、会话、设置和文件。应用内的「应用更新」下载单启动器 APK。运行时可在「Ubuntu 运行时」页独立更新，离线完整版继续随 Release 提供。
+新版的 `app-remote-release.apk` 与 `app-release.apk` 字节完全相同，供 v0.4.8 中的应用内更新使用。v0.4.8 发布页的启动器版为 `app-remote-release.apk`，离线版为 `app-release.apk`。
 
-在本地同步和构建下载版之前，设置以下环境变量。
+两版均使用 `io.deepseekharness.mobile` 和同一团队签名。同版本覆盖安装可切换安装包，并保留已有运行环境、会话、设置和文件。「应用更新」只下载启动器 APK。应用和运行时都需要更新时，先安装应用更新，重新打开应用后再按需前往「设置 → Ubuntu 运行时」选择在线版本。
+
+在本地同步和构建启动器版之前，设置以下环境变量。
 
 ```powershell
 $env:DSH_RUNTIME_DISTRIBUTION = 'remote'
@@ -32,11 +34,11 @@ $env:DSH_RUNTIME_MANIFEST_URL = 'https://你的发布主机/runtime-manifest.jso
 $env:DSH_RUNTIME_MANIFEST_SHA256 = '<清单文件的 64 位 SHA-256>'
 ```
 
-替换示例地址与摘要为实际发布的清单值；URL 必须为 HTTPS。下载版构建前，`android/app/src/main/assets/runtime/` 下不得留有 `rootfs.bundle` 或 `runtime-manifest.json`；若已准备离线资产，先移到该资产目录之外备存，避免混入下载版。构建离线版时使用默认配置（清除 `DSH_RUNTIME_DISTRIBUTION`，或设为 `embedded`），再把这两个资产放回原路径。
+将示例地址和摘要替换为实际发布的清单值，地址使用 HTTPS。构建启动器版前，将 `android/app/src/main/assets/runtime/` 中已有的 `rootfs.bundle` 和 `runtime-manifest.json` 移到资产目录之外备存。构建离线版时使用默认配置（清除 `DSH_RUNTIME_DISTRIBUTION`，或设为 `embedded`），再把两个资产放回原路径。
 
-Gradle 的单次 release 输出仍为 `android/app/build/outputs/apk/release/app-release.apk`。构建下载版后将其另存为 `app-remote-release.apk`，再构建离线版，避免后一次构建覆盖前一份产物。
+Gradle 每次都会输出到 `android/app/build/outputs/apk/release/app-release.apk`。构建启动器版后，把输出复制到发布目录的 `app-release.apk` 和 `app-remote-release.apk`。再构建离线版，将输出复制为 `app-offline-release.apk`。
 
-CI 使用同一份运行时生成离线版并固定下载版的清单 URL 和 SHA-256。两种 APK 校验通过后会上传到同一发布页。
+CI 使用同一份运行时生成离线版并固定启动器版的清单 URL 和 SHA-256。CI 校验两个启动器文件的内容一致，并在 APK 校验通过后将资产上传到同一发布页。
 
 ## 团队统一签名（签名一致性）
 

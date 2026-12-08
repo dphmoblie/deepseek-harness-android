@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """核对已发布 Release 的资产与 checksums.txt 是否一致。
 
-发布作业把四个资产上传到 GitHub Release：APK、rootfs bundle、runtime manifest
-和上传当场生成的 checksums.txt。上传之后这些字节就不再受本仓库控制，因此唯一
-能证明「用户拿到的就是本次构建产物」的办法是把它们重新下载回来重算摘要：
+发布作业把构建资产及其 checksums.txt 上传到 GitHub Release，再重新下载并核对
+资产列表和 SHA-256，确认公开下载的文件与本次构建一致。
 
 - 上传被截断（半截文件）→ 摘要不符；
 - 目录里多出第二份 bundle 或 .bak → 出现未登记文件；
@@ -15,7 +14,7 @@
 
 用法：
   python3 scripts/verify-release-assets.py --dir /tmp/release-verify \
-    --expect app-release.apk,rootfs.bundle,runtime-manifest.json
+    --expect app-release.apk,app-remote-release.apk,app-offline-release.apk,rootfs.bundle,runtime-manifest.json,corresponding-source.tar.gz,release-manifest.json
 """
 from __future__ import annotations
 

@@ -373,8 +373,9 @@ test('受管清单表：插件目录为空时必须直接报错，不能让校�
 test('发布清单：真跑 release-manifest.py 产出的清单必须通过 schema 校验', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-validate-manifests-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  await writeFile(join(dir, 'app-release.apk'), 'apk-bytes')
-  await writeFile(join(dir, 'app-remote-release.apk'), 'remote-apk-bytes')
+  await writeFile(join(dir, 'app-release.apk'), 'launcher-apk-bytes')
+  await writeFile(join(dir, 'app-remote-release.apk'), 'launcher-apk-bytes')
+  await writeFile(join(dir, 'app-offline-release.apk'), 'offline-apk-bytes')
   await writeFile(join(dir, 'rootfs.bundle'), 'bundle-bytes')
   await writeFile(join(dir, 'runtime-manifest.json'), JSON.stringify(realRuntimeManifest()))
   await writeFile(join(dir, 'corresponding-source.tar.gz'), 'source-bytes')
@@ -390,6 +391,7 @@ test('发布清单：真跑 release-manifest.py 产出的清单必须通过 sche
       '--commit', '1B64ABC0D5C2F0D1D0A3B4C5D6E7F8091A2B3C4D',
       '--apk', join(dir, 'app-release.apk'),
       '--remote-apk', join(dir, 'app-remote-release.apk'),
+      '--offline-apk', join(dir, 'app-offline-release.apk'),
       '--bundle', join(dir, 'rootfs.bundle'),
       '--runtime-manifest', join(dir, 'runtime-manifest.json'),
       '--corresponding-source', join(dir, 'corresponding-source.tar.gz'),
@@ -409,11 +411,16 @@ test('发布清单：真跑 release-manifest.py 产出的清单必须通过 sche
     'assets',
   ])
   assert.equal(manifest.commit, '1b64abc0d5c2f0d1d0a3b4c5d6e7f8091a2b3c4d', '提交号应被转成小写')
-  assert.equal(manifest.assets.length, 5)
-  assert.deepEqual(validateManifest(manifest, releaseManifestSchema()), [], '真实生成器的产物必须通过 schema')
+  const schema = releaseManifestSchema()
+  assert.equal(manifest.assets.length, 6)
+  assert.deepEqual(validateManifest(manifest, schema), [], '真实生成器的产物必须通过 schema')
   const legacy = structuredClone(manifest)
+  legacy.assets = legacy.assets.filter(asset => asset.name !== 'app-offline-release.apk')
+  legacy.assets[0].sha256 = 'c'.repeat(64)
+  legacy.assets[0].bytes = 1024
+  assert.deepEqual(validateManifest(legacy, schema), [], '旧版五资产清单中两个 APK 的内容不同')
   legacy.assets = legacy.assets.filter(asset => asset.name !== 'app-remote-release.apk')
-  assert.deepEqual(validateManifest(legacy, releaseManifestSchema()), [], '旧版四资产清单仍使用 schemaVersion 1')
+  assert.deepEqual(validateManifest(legacy, schema), [], '旧版四资产清单仍使用 schemaVersion 1')
 })
 
 test('发布清单坏样本：发布类型、提交号、资产数量与字段名都要报错', () => {
@@ -457,15 +464,16 @@ test('发布清单坏样本：发布类型、提交号、资产数量与字段�
     '资产少了对应源码归档',
   )
 
-  const sixAssets = structuredClone(good)
-  sixAssets.assets.push(
+  const sevenAssets = structuredClone(good)
+  sevenAssets.assets.push(
     { name: 'app-remote-release.apk', sha256: 'e'.repeat(64), bytes: 5 },
-    { name: 'unexpected.apk', sha256: 'f'.repeat(64), bytes: 6 },
+    { name: 'app-offline-release.apk', sha256: 'f'.repeat(64), bytes: 6 },
+    { name: 'unexpected.apk', sha256: '0'.repeat(64), bytes: 7 },
   )
   assertReports(
-    validateManifest(sixAssets, schema),
-    /\$\.assets：数组长度 6 超过最大长度 5/,
-    '资产比双包发布的五项更多',
+    validateManifest(sevenAssets, schema),
+    /\$\.assets：数组长度 7 超过最大长度 6/,
+    '资产超过当前发布的六项',
   )
 
   const badAssetField = structuredClone(good)

@@ -285,11 +285,13 @@ jobs:
             DSH_RUNTIME_MANIFEST_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/runtime-manifest.json" \
             DSH_RUNTIME_MANIFEST_SHA256="$MANIFEST_SHA" \
             ./gradlew assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk /tmp/release-apks/app-remote-release.apk
+          cp app/build/outputs/apk/release/app-release.apk /tmp/release-apks/app-release.apk
+          # 0.4.8 使用 app-remote-release.apk，较早客户端使用 app-release.apk。
+          cp /tmp/release-apks/app-release.apk /tmp/release-apks/app-remote-release.apk
           install -Dm644 /tmp/embedded-runtime/rootfs.bundle app/src/main/assets/runtime/rootfs.bundle
           install -Dm644 "$MANIFEST" app/src/main/assets/runtime/runtime-manifest.json
           DSH_RUNTIME_DISTRIBUTION=embedded ./gradlew assembleRelease lintRelease testDebugUnitTest assembleDebugAndroidTest --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk /tmp/release-apks/app-release.apk
+          cp app/build/outputs/apk/release/app-release.apk /tmp/release-apks/app-offline-release.apk
 
       - name: Build unsigned debug APK + lint + unit tests + instrumented test APK (PR)
         if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
@@ -300,19 +302,19 @@ jobs:
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: |
           python3 scripts/verify-apk-signature.py --apk /tmp/release-apks/app-release.apk
-          python3 scripts/verify-apk-signature.py --apk /tmp/release-apks/app-remote-release.apk
+          python3 scripts/verify-apk-signature.py --apk /tmp/release-apks/app-offline-release.apk
 
       - name: Verify runtime packaging for both APKs
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: |
-          python3 scripts/verify-bundle.py --apk /tmp/release-apks/app-release.apk
-          python3 scripts/verify-bundle.py --apk /tmp/release-apks/app-remote-release.apk --remote
+          python3 scripts/verify-bundle.py --apk /tmp/release-apks/app-release.apk --remote
+          python3 scripts/verify-bundle.py --apk /tmp/release-apks/app-offline-release.apk
 
       - name: Verify the unsigned debug APK bundled runtime integrity (PR)
         if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
         run: python3 scripts/verify-bundle.py --apk android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Upload both release APKs
+      - name: Upload the launcher and offline APKs
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -967,8 +969,9 @@ jobs:
             fi
             APK=/tmp/apk/app-release.apk
             REMOTE_APK=/tmp/apk/app-remote-release.apk
+            OFFLINE_APK=/tmp/apk/app-offline-release.apk
             export PATH="${ANDROID_HOME}/build-tools/35.0.0:${PATH}"
-            for f in "$APK" "$REMOTE_APK"; do
+            for f in "$APK" "$REMOTE_APK" "$OFFLINE_APK"; do
               test -s "$f"
               APK_VERSION="$(aapt2 dump badging "$f" | sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p")"
               if [[ "v${APK_VERSION}" != "$TAG" ]]; then
@@ -976,6 +979,10 @@ jobs:
                 exit 1
               fi
             done
+            if ! cmp -s "$APK" "$REMOTE_APK"; then
+              echo "::error::两个启动器资产须来自同一份已签名 APK。"
+              exit 1
+            fi
             test -f /tmp/runtime/rootfs.bundle
             test -f /tmp/runtime/runtime-manifest.json
             test -s /tmp/proot-source/proot-corresponding-source.tar.gz
@@ -1036,11 +1043,12 @@ jobs:
               --commit "$GITHUB_SHA" \
               --apk "$APK" \
               --remote-apk "$REMOTE_APK" \
+              --offline-apk "$OFFLINE_APK" \
               --bundle /tmp/runtime/rootfs.bundle \
               --runtime-manifest /tmp/runtime/runtime-manifest.json \
               --corresponding-source /tmp/corresponding-source.tar.gz \
               --out /tmp/release-manifest.json
-            for f in "$APK" "$REMOTE_APK" /tmp/runtime/rootfs.bundle /tmp/runtime/runtime-manifest.json /tmp/corresponding-source.tar.gz /tmp/release-manifest.json; do
+            for f in "$APK" "$REMOTE_APK" "$OFFLINE_APK" /tmp/runtime/rootfs.bundle /tmp/runtime/runtime-manifest.json /tmp/corresponding-source.tar.gz /tmp/release-manifest.json; do
               printf '%s  %s\n' "$(sha256sum "$f" | cut -d' ' -f1)" "$(basename "$f")"
             done > /tmp/checksums.txt
             {
@@ -1048,14 +1056,15 @@ jobs:
               printf '%s\n' "${CHANGES}"
               printf '%s\n' '' '## 安装与配置' '' \
                 '两个 APK 选其一安装。包名和签名相同，可覆盖安装，保留已有应用数据和运行时。' \
-                "- 单启动器版 $(basename "$REMOTE_APK")。APK 体积较小，推荐日常安装和应用更新。首次安装运行时支持断点续传和 SHA-256 校验。" \
-                "- 过渡期离线完整版 $(basename "$APK")。已内置 Ubuntu 运行时，首次安装运行时无需联网。" \
-                '应用内的「应用更新」只下载单启动器 APK。更新运行时请在「Ubuntu 运行时」页选择在线版本。' '' '## 其他资产' \
+                "- 单启动器版 $(basename "$APK")。推荐日常安装和应用更新。首次安装运行时支持断点续传和 SHA-256 校验。" \
+                "- 过渡期离线完整版 $(basename "$OFFLINE_APK")。已内置 Ubuntu 运行时，首次安装运行时无需联网。" \
+                '如需更新运行时，先更新启动器，再打开应用，在「Ubuntu 运行时」页手动选择在线版本。' '' '## 其他资产' \
+                "- $(basename "$REMOTE_APK")（与单启动器版相同，供识别此文件名的客户端更新）" \
                 '- rootfs.bundle（Ubuntu 24.04 ARM64 + Node 24.19 + dsh 0.2.2-rc.5 + 官方 Harness 前端 Android 适配）' \
                 '- runtime-manifest.json' \
                 '- corresponding-source.tar.gz（PRoot/Operit 与 Ubuntu git 的对应源码及构建材料）' \
                 '- release-manifest.json（版本、标签、提交与各资产摘要/字节数的机器可读清单）' \
-                '- checksums.txt（以上六项资产的 SHA-256）' '' \
+                '- checksums.txt（以上七项资产的 SHA-256）' '' \
                 "runtime-manifest.json SHA-256：${MANIFEST_SHA}"
             } > /tmp/notes.md
             # 将随源码评审的版本说明一起发布，保留实验状态、升级注意与验证范围。
@@ -1077,7 +1086,7 @@ jobs:
               echo "RELEASE_ID=${RELEASE_ID}"
             } >> "$GITHUB_ENV"
             UPLOAD_BASE="https://uploads.github.com/repos/${{ github.repository }}/releases/${RELEASE_ID}/assets"
-            for f in "$APK" "$REMOTE_APK" /tmp/runtime/rootfs.bundle /tmp/runtime/runtime-manifest.json /tmp/corresponding-source.tar.gz /tmp/release-manifest.json /tmp/checksums.txt; do
+            for f in "$APK" "$REMOTE_APK" "$OFFLINE_APK" /tmp/runtime/rootfs.bundle /tmp/runtime/runtime-manifest.json /tmp/corresponding-source.tar.gz /tmp/release-manifest.json /tmp/checksums.txt; do
               name="$(basename "$f")"
               curl -sS -f -X POST \
                 -H "Authorization: Bearer $GH_TOKEN" \
@@ -1108,7 +1117,7 @@ jobs:
           cmp /tmp/checksums.txt "${VERIFY_DIR}/checksums.txt"
           python3 scripts/verify-release-assets.py \
             --dir "${VERIFY_DIR}" \
-            --expect app-release.apk,app-remote-release.apk,rootfs.bundle,runtime-manifest.json,corresponding-source.tar.gz,release-manifest.json
+            --expect app-release.apk,app-remote-release.apk,app-offline-release.apk,rootfs.bundle,runtime-manifest.json,corresponding-source.tar.gz,release-manifest.json
           python3 scripts/verify-corresponding-source.py \
             --archive "${VERIFY_DIR}/corresponding-source.tar.gz"
 

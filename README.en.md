@@ -47,7 +47,7 @@ No root access required. Ubuntu runs in userspace via [PRoot](https://github.com
 ### Local Runtime and Mobile Experience
 
 - **Full Linux environment without root**: Runs Ubuntu 24.04 locally on your phone via PRoot—no cloud servers, remote desktop, or mandatory app account needed.
-- **Two APKs, the same runtime**: `app-release.apk` bundles a verified `rootfs.bundle` for offline setup. The smaller `app-remote-release.apk` downloads the same runtime during initial setup, with resumable downloads and SHA-256 verification.
+- **Two APK editions with the same runtime.** The launcher downloads the runtime during initial setup, with resumable downloads and SHA-256 verification. The offline edition includes a verified `rootfs.bundle`.
 - **Designed for mobile screens**: Organized around three bottom tabs—Home, Plugins, and Settings—with layouts adapted for narrow screens, landscape orientation, and display cutouts, and session management built into Home.
 - **Built-in terminals and external browser mode**: Open both the Ubuntu terminal and an optional Shizuku device shell right in the app, or launch the full Harness console in an external browser such as Chrome from the Diagnostics screen.
 - **Auto-saved settings and optional prewarm**: General settings save automatically when you leave the screen. You can optionally enable service prewarming on app launch (off by default) so tapping **Open chat** feels nearly instant without switching pages for you.
@@ -86,14 +86,16 @@ For full architectural and security details, see [docs/ARCHITECTURE.md](docs/ARC
    - **Runtime Setup**: Tap **Install runtime**. The offline APK reads its bundled image; the download APK uses the remote manifest and image pinned by that build, so Wi-Fi is recommended. Retrying an interrupted download resumes it; extraction starts only after verification.
 4. Once setup is complete, return to the Home screen and tap **Open chat** to start.
 
-| APK | When to choose it |
+| APK in new releases | When to choose it |
 | --- | --- |
-| `app-release.apk` | Offline edition: includes the runtime image, so runtime installation needs no network. |
-| `app-remote-release.apk` | Recommended launcher APK. Initial runtime setup requires a network connection. |
+| `app-release.apk` | Recommended launcher APK. Initial runtime setup requires a network connection. |
+| `app-offline-release.apk` | Offline edition with a bundled runtime image for offline setup. |
+
+New releases also provide an identical launcher under `app-remote-release.apk` for in-app updates from v0.4.8. The v0.4.8 release uses `app-remote-release.apk` for the launcher and `app-release.apk` for the offline edition. For earlier versions, see the notes for that release.
 
 Both editions use the same runtime, application ID, and signing certificate, with the same features. Existing users can switch by installing one over the other as an Android update. The installed runtime, sessions, settings, and files are preserved; no uninstall or runtime reinstallation is needed.
 
-App Update downloads the launcher APK. To update just the runtime, choose an online version on the Ubuntu Runtime page.
+App Update downloads only the launcher APK. If both components need updates, install the app update first. Reopen the app and choose an online runtime version under **Settings → Ubuntu Runtime** when needed.
 
 You can adjust providers later under **Settings → Models & Keys**, and manage runtime versions under **Settings → Ubuntu Runtime / Version Management**. See the [First-Time Setup Guide](docs/operations/首次配置.md) for troubleshooting tips.
 

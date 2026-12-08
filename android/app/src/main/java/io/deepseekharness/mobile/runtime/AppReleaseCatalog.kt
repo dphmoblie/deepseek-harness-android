@@ -313,7 +313,7 @@ internal class AppReleaseCatalog(
     fun notes(body: String): String = body.trim().take(MAX_NOTES_CHARS)
 
     companion object {
-        /** 应用内只更新外壳；app-release.apk 继续作为旧客户端兼容入口与离线整包。 */
+        /** 本名称自 0.4.8 起始终指向单启动器，适用于该版本及后续发布。 */
         const val APK_ASSET = "app-remote-release.apk"
 
         /** 更新说明上限，与前端 `MAX_APP_UPDATE_NOTES_LENGTH` 同源，改一处要改两处。 */

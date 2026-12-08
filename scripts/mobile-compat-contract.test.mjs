@@ -1395,7 +1395,7 @@ test('release stays a draft until uploaded assets have been downloaded and verif
   // 复核要显式限定资产集合：清单悄悄多一项或少一项时门禁不能形同虚设。
   assert.match(
     workflow,
-    /verify-release-assets\.py[\s\S]{0,200}--expect app-release\.apk,app-remote-release\.apk,rootfs\.bundle,runtime-manifest\.json,corresponding-source\.tar\.gz,release-manifest\.json/u,
+    /verify-release-assets\.py[\s\S]{0,200}--expect app-release\.apk,app-remote-release\.apk,app-offline-release\.apk,rootfs\.bundle,runtime-manifest\.json,corresponding-source\.tar\.gz,release-manifest\.json/u,
   )
   // 下载走带 token 的 gh，私有仓库也不会把 404 误判成坏发布。
   assert.match(workflow, /gh release download "\$\{RELEASE_TAG\}"/u)
@@ -1417,6 +1417,20 @@ test('release stays a draft until uploaded assets have been downloaded and verif
   assert.match(verifier, /RELEASE_VERIFY_FAILED/u, '复核脚本必须打印可检索的失败前缀')
 })
 
+test('release APK asset names keep older updaters on the launcher', async () => {
+  const workflow = (await readFile(resolve(appRoot, '.github/workflows/android-build.yml'), 'utf8')).replaceAll('\r\n', '\n')
+  const build = workflow.split('  build:\n')[1]?.split('  build-runners:\n')[0]
+  assert.ok(build, 'build job is required')
+  assert.match(build, /^\s*cp app\/build\/outputs\/apk\/release\/app-release\.apk \/tmp\/release-apks\/app-release\.apk$/mu)
+  assert.match(build, /^\s*cp \/tmp\/release-apks\/app-release\.apk \/tmp\/release-apks\/app-remote-release\.apk$/mu)
+  assert.match(build, /^\s*cp app\/build\/outputs\/apk\/release\/app-release\.apk \/tmp\/release-apks\/app-offline-release\.apk$/mu)
+  assert.match(build, /verify-bundle\.py --apk \/tmp\/release-apks\/app-release\.apk --remote\n/u)
+  assert.match(build, /verify-bundle\.py --apk \/tmp\/release-apks\/app-offline-release\.apk\n/u)
+  for (const file of ['app-release.apk', 'app-offline-release.apk']) {
+    assert.ok(build.includes(`verify-apk-signature.py --apk /tmp/release-apks/${file}`), `发布前必须核验 ${file} 的签名`)
+  }
+})
+
 test('the published version manifest is written before the checksums and shipped with them', async () => {
   const workflow = await readFile(resolve(appRoot, '.github/workflows/android-build.yml'), 'utf8')
   const generator = await readFile(resolve(appRoot, 'scripts/release-manifest.py'), 'utf8')
@@ -1431,16 +1445,12 @@ test('the published version manifest is written before the checksums and shipped
 
   // 清单要进 checksums.txt（发布前复核要求目录与清单完全一致），并随其它资产一起上传。
   assert.ok(
-    compact.includes('forfin"$APK""$REMOTE_APK"/tmp/runtime/rootfs.bundle/tmp/runtime/runtime-manifest.json/tmp/corresponding-source.tar.gz/tmp/release-manifest.json;do'),
-    '两个 APK 与版本清单必须一起登记进 checksums.txt',
+    compact.includes('forfin"$APK""$REMOTE_APK""$OFFLINE_APK"/tmp/runtime/rootfs.bundle/tmp/runtime/runtime-manifest.json/tmp/corresponding-source.tar.gz/tmp/release-manifest.json;do'),
+    '所有 APK 与版本清单必须一起登记进 checksums.txt',
   )
   assert.ok(
-    compact.includes('forfin"$APK""$REMOTE_APK"/tmp/runtime/rootfs.bundle/tmp/runtime/runtime-manifest.json/tmp/corresponding-source.tar.gz/tmp/release-manifest.json/tmp/checksums.txt;do'),
-    '两个 APK、版本清单和摘要清单必须一起上传',
-  )
-  assert.ok(
-    compact.includes('--expectapp-release.apk,app-remote-release.apk,rootfs.bundle,runtime-manifest.json,corresponding-source.tar.gz,release-manifest.json'),
-    '发布后复核的资产集合必须包含 release-manifest.json',
+    compact.includes('forfin"$APK""$REMOTE_APK""$OFFLINE_APK"/tmp/runtime/rootfs.bundle/tmp/runtime/runtime-manifest.json/tmp/corresponding-source.tar.gz/tmp/release-manifest.json/tmp/checksums.txt;do'),
+    '所有 APK、版本清单和摘要清单必须一起上传',
   )
 
   // 生成逻辑必须来自受测脚本（本地夹具测试真跑它），而不是写得只此一处的 jq 模板。
@@ -1452,6 +1462,7 @@ test('the published version manifest is written before the checksums and shipped
     '--commit"$GITHUB_SHA"',
     '--apk"$APK"',
     '--remote-apk"$REMOTE_APK"',
+    '--offline-apk"$OFFLINE_APK"',
     '--bundle/tmp/runtime/rootfs.bundle',
     '--runtime-manifest/tmp/runtime/runtime-manifest.json',
     '--corresponding-source/tmp/corresponding-source.tar.gz',

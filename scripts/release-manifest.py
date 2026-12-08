@@ -13,6 +13,7 @@
     --version 0.2.13 --tag v0.2.13-mobile-42 --release-type preview \
     --commit <提交号> --apk /tmp/apk/app-release.apk \
     --remote-apk /tmp/apk/app-remote-release.apk \
+    --offline-apk /tmp/apk/app-offline-release.apk \
     --bundle /tmp/runtime/rootfs.bundle \
     --runtime-manifest /tmp/runtime/runtime-manifest.json \
     --corresponding-source /tmp/corresponding-source.tar.gz \
@@ -74,10 +75,15 @@ def build_manifest(
     commit: str,
     apk: Path,
     remote_apk: Path,
+    offline_apk: Path,
     bundle: Path,
     runtime_manifest: Path,
     corresponding_source: Path,
 ) -> dict[str, object]:
+    launcher = asset_entry(apk)
+    launcher_alias = asset_entry(remote_apk)
+    if launcher["sha256"] != launcher_alias["sha256"] or launcher["bytes"] != launcher_alias["bytes"]:
+        fail(f"启动器 APK 与兼容副本内容不一致：{apk.name}、{remote_apk.name}")
     return {
         "schemaVersion": SCHEMA_VERSION,
         "appVersion": version,
@@ -85,8 +91,9 @@ def build_manifest(
         "releaseType": release_type,
         "commit": commit,
         "assets": [
-            asset_entry(apk),
-            asset_entry(remote_apk),
+            launcher,
+            launcher_alias,
+            asset_entry(offline_apk),
             asset_entry(bundle),
             asset_entry(runtime_manifest),
             asset_entry(corresponding_source),
@@ -100,8 +107,9 @@ def main() -> int:
     parser.add_argument("--tag", required=True, help="发布标签，如 v0.2.13-mobile-42")
     parser.add_argument("--release-type", required=True, help="发布类型：preview 或 stable")
     parser.add_argument("--commit", required=True, help="发布对应的提交号")
-    parser.add_argument("--apk", required=True, help="内置运行时 APK 路径")
-    parser.add_argument("--remote-apk", required=True, help="联网运行时 APK 路径")
+    parser.add_argument("--apk", required=True, help="默认启动器 APK 路径")
+    parser.add_argument("--remote-apk", required=True, help="启动器 APK 的兼容副本路径")
+    parser.add_argument("--offline-apk", required=True, help="内置运行时 APK 路径")
     parser.add_argument("--bundle", required=True, help="rootfs.bundle 路径")
     parser.add_argument("--runtime-manifest", required=True, help="runtime-manifest.json 路径")
     parser.add_argument("--corresponding-source", required=True, help="对应源码归档路径")
@@ -125,6 +133,7 @@ def main() -> int:
         commit=args.commit.lower(),
         apk=Path(args.apk),
         remote_apk=Path(args.remote_apk),
+        offline_apk=Path(args.offline_apk),
         bundle=Path(args.bundle),
         runtime_manifest=Path(args.runtime_manifest),
         corresponding_source=Path(args.corresponding_source),
