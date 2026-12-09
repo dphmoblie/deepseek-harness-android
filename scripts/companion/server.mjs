@@ -14,6 +14,8 @@ const MAX_FILE_BYTES = 64 * 1024 * 1024
 const MAX_INLINE_TEXT_BYTES = 64 * 1024
 const MAX_EVENTS_PER_SESSION = 500
 const MAX_SESSION_MEMBERS = 32
+const DEFAULT_SESSION_TASK_LIMIT = 50
+const MAX_SESSION_TASK_LIMIT = 100
 const DEVICE_LEASE_MS = 45_000
 const TASK_TIMEOUT_MS = 120_000
 const DEVICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u
@@ -495,7 +497,7 @@ async function route(request, response, url, store, actor) {
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(publicSession)
       return sendJson(response, 200, { sessions })
     }
-    if (id && action === undefined && method === 'GET') return getSession(response, store, id, actor)
+    if (id && action === undefined && method === 'GET') return getSession(response, store, id, url, actor)
     if (id && action === 'events' && method === 'GET') return sessionEvents(request, response, store, id, url, actor)
     if (id && action === 'members' && method === 'POST') return addSessionMembers(request, response, store, id, actor)
   }
@@ -609,11 +611,33 @@ async function addSessionMembers(request, response, store, id, actor) {
   sendJson(response, 200, { session: publicSession(session) })
 }
 
-function getSession(response, store, id, actor) {
+function getSession(response, store, id, url, actor) {
   const session = store.session(id)
   assertSessionAccess(session, actor.id)
-  const tasks = Object.values(store.state.tasks).filter(task => task.sessionId === session.id && (task.sourceDeviceId === actor.id || task.targetDeviceId === actor.id)).map(publicTaskSummary)
-  sendJson(response, 200, { session: publicSession(session), events: session.events, tasks })
+  const limit = boundedInteger(Number(url.searchParams.get('limit') ?? DEFAULT_SESSION_TASK_LIMIT), 'limit', 1, MAX_SESSION_TASK_LIMIT)
+  const before = url.searchParams.get('before')
+  const taskIds = Object.keys(store.state.tasks)
+  let index = taskIds.length - 1
+  if (before !== null) {
+    assertId(before, 'before')
+    if (store.state.tasks[before]?.sessionId !== session.id) {
+      throw new ApiError('INVALID_INPUT', '会话任务游标无效')
+    }
+    index = taskIds.indexOf(before) - 1
+  }
+  // 任务以创建顺序写入。按任务标识翻页，新增任务不会移动已经读取的页边界。
+  const tasks = []
+  let nextBefore = null
+  for (; index >= 0; index--) {
+    const task = store.state.tasks[taskIds[index]]
+    if (task.sessionId !== session.id || (task.sourceDeviceId !== actor.id && task.targetDeviceId !== actor.id)) continue
+    if (tasks.length === limit) {
+      nextBefore = tasks.at(-1).id
+      break
+    }
+    tasks.push(publicTaskSummary(task))
+  }
+  sendJson(response, 200, { session: publicSession(session), events: session.events, tasks, nextBefore })
 }
 
 function writeEvent(response, event) {

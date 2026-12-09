@@ -3,6 +3,8 @@ package io.deepseekharness.mobile.runtime
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.net.URI
 
@@ -86,14 +88,18 @@ class RuntimeReleaseCatalogTest {
             assertEquals(standalone.version, entries.getJSONObject(0).getString("version"))
         }
         assertEquals(0, catalog.checkUpdate(standalone.manifest()).length())
+
+        val installed = standalone.manifest()
+        val bundled = earlyPreview.manifest()
+        assertFalse(RuntimeUpdatePolicy.isAvailable(
+            installed.runtimeId, installed.version, installed.rootfs.sha256,
+            bundled.runtimeId, bundled.version, bundled.rootfs.sha256,
+        ))
     }
 
     @Test
     fun findsInstalledStableByTagOutsideTheBoundedCatalog() {
-        val previewRows = (1 until GitHubReleases.MAX_RELEASES).map { index ->
-            val build = 1000 + index
-            Release("0.4.8-mobile-$build", "2026-12-08T12:00:00Z", 'c', hasApk = true)
-        }
+        val previewRows = previewRows(GitHubReleases.MAX_RELEASES - 1)
         val catalog = catalog(*(previewRows + standalone).toTypedArray(), tagFallback = listOf(stable))
 
         assertEquals(standalone.version, catalog.checkUpdate(stable.manifest()).getJSONObject(0).getString("version"))
@@ -101,19 +107,57 @@ class RuntimeReleaseCatalogTest {
         assertEquals(listOf(standalone.version), requests)
     }
 
+    @Test
+    fun offersTheStableReleaseWhenItAndTheInstalledPreviewAreOutsideTheBoundedCatalog() {
+        val installed = Release("0.4.8-mobile-750", "2026-12-08T08:00:00Z", 'd', hasApk = true)
+        val catalog = catalog(
+            *previewRows(GitHubReleases.MAX_RELEASES).toTypedArray(),
+            tagFallback = listOf(stable, installed),
+        )
+
+        assertEquals(stable.version, catalog.checkUpdate(installed.manifest()).getJSONObject(0).getString("version"))
+        assertEquals(listOf(stable.version, installed.version), tagLookups)
+        assertEquals(listOf(stable.version), requests)
+    }
+
+    @Test
+    fun failedTagLookupPreservesIndependentlyVerifiedUpdatesAndIsRetryableOtherwise() {
+        val newerRelease = Release("0.4.9", "2026-12-08T13:00:00Z", 'd', hasApk = true)
+        val lookupFailure = RuntimeFailure("DOWNLOAD_HTTP_ERROR", "tag lookup failed")
+        val previewRows = previewRows(GitHubReleases.MAX_RELEASES - 2)
+        val catalog = catalog(*(previewRows + standalone + newerRelease).toTypedArray(), lookupFailure = lookupFailure)
+        assertEquals(newerRelease.version, catalog.checkUpdate(stable.manifest()).getJSONObject(0).getString("version"))
+        assertEquals(listOf(stable.version), tagLookups)
+        assertEquals(listOf(newerRelease.version), requests)
+
+        val withoutNewerRelease = catalog(
+            *(previewRows(GitHubReleases.MAX_RELEASES - 1) + standalone).toTypedArray(),
+            lookupFailure = lookupFailure,
+        )
+        assertEquals(lookupFailure, assertThrows(RuntimeFailure::class.java) {
+            withoutNewerRelease.checkUpdate(stable.manifest())
+        })
+    }
+
+    private fun previewRows(count: Int): List<Release> = List(count) { index ->
+        Release("0.4.8-mobile-${1000 + index}", "2026-12-08T12:00:00Z", 'c', hasApk = true)
+    }
+
     private fun catalog(
         vararg releases: Release,
         tagFallback: List<Release> = emptyList(),
+        lookupFailure: RuntimeFailure? = null,
     ): RuntimeReleaseCatalog = RuntimeReleaseCatalog(
         catalogBytes = { JSONArray(releases.map { it.toJson() }).toString().toByteArray() },
         releaseByVersion = { version ->
             tagLookups += version
+            lookupFailure?.let { throw it }
             tagFallback.firstOrNull { it.version == version }?.let {
                 GitHubReleases.parseSingleRelease(it.toJson().toString().toByteArray())
             }
         },
         fetchManifest = { asset ->
-            val release = releases.single { it.manifestUrl == asset.url }
+            val release = (releases.asList() + tagFallback).first { it.manifestUrl == asset.url }
             requests += release.version
             release.manifest()
         },

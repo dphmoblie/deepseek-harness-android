@@ -16,13 +16,18 @@ internal object RemoteTaskProtocol {
     const val VERSION = 1
     const val MAX_ID_LENGTH = 96
     const val MAX_WORKSPACE_ID_LENGTH = 128
-    const val MAX_RELATIVE_PATH_LENGTH = 240
+    private const val MAX_RELATIVE_PATH_BYTES = 240
     const val MAX_ARGUMENTS = 16
     const val MAX_ARGUMENT_LENGTH = 1024
     const val MAX_PAYLOAD_BYTES = 32 * 1024
 
     private val ID = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
     private val WORKSPACE_ID = Regex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+    private val INVALID_PATH_CHARACTERS = Regex("""[\\:<>"|?*\x00-\x1f\x7f]""")
+    private val RESERVED_PATH_SEGMENT = Regex(
+        "^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\\.|$)",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun requireId(value: String, field: String): String {
         require(value.length in 1..MAX_ID_LENGTH && ID.matches(value)) {
@@ -39,16 +44,19 @@ internal object RemoteTaskProtocol {
     }
 
     fun requireRelativePath(value: String): String {
-        require(value.length in 1..MAX_RELATIVE_PATH_LENGTH) { "相对路径长度无效" }
-        require(!value.contains('\\') && !value.startsWith('/') && !value.startsWith("~")) {
-            "只允许工作区内相对路径"
-        }
-        val parts = value.split('/')
-        require(parts.none { it.isEmpty() || it == "." || it == ".." }) {
-            "相对路径包含非法片段"
-        }
+        require(isRelativePath(value)) { "相对路径包含非法片段或超出长度限制" }
         return value
     }
+
+    /** 与协同服务的 v1 相对路径规则一致，允许两端通过同一名称读回已列出的文件。 */
+    fun isRelativePath(value: String): Boolean =
+        value.length in 1..MAX_RELATIVE_PATH_BYTES && !value.startsWith('~') &&
+            !INVALID_PATH_CHARACTERS.containsMatchIn(value) &&
+            Charsets.UTF_8.newEncoder().canEncode(value) && value.toByteArray(Charsets.UTF_8).size <= MAX_RELATIVE_PATH_BYTES &&
+            value.split('/').none { segment ->
+                segment.isEmpty() || segment.endsWith('.') || segment != segment.trim { it.isWhitespace() || it == '\uFEFF' } ||
+                    RESERVED_PATH_SEGMENT.containsMatchIn(segment)
+            }
 }
 
 /** 目标设备声明的能力。能力名来自固定注册表，不能由请求方自报。 */

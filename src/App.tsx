@@ -94,7 +94,7 @@ import {
   MessageSquare,
 } from 'lucide-react'
 import { Onboarding, ONBOARDING_STORAGE_KEY } from './components/Onboarding'
-import { OnlineRuntimeInstall } from './components/OnlineRuntimeInstall'
+import { OnlineRuntimeInstall, type InstallableRelease } from './components/OnlineRuntimeInstall'
 import { FirstRunPermissions, FIRST_RUN_PERMISSIONS_STORAGE_KEY } from './components/FirstRunPermissions'
 import { hasConfiguredModelCredential, MODEL_PROVIDERS } from './modelProviders'
 import { firstCatalogModelId, isValidModelId } from './platform/modelCatalog'
@@ -1456,6 +1456,7 @@ interface EnvironmentScreenProps {
   harnessVersionBusy: boolean
   settingsRestarting: boolean
   runtime: RuntimeState
+  suggestedRelease?: InstallableRelease
   onBack: () => void
   onInstall: () => void
   onInstallOnline: (source: RuntimeSource, version: string) => void
@@ -1467,7 +1468,12 @@ interface EnvironmentScreenProps {
   pageNetworkAccess?: PageNetworkAccess
 }
 
-function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, settingsRestarting, onBack, onInstall, onInstallOnline, onReset, onRepair, onStart, onStop, onUpdate, pageNetworkAccess }: EnvironmentScreenProps) {
+interface RuntimeUpdateSuggestion {
+  installedVersion: string
+  release: InstallableRelease
+}
+
+function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, suggestedRelease, settingsRestarting, onBack, onInstall, onInstallOnline, onReset, onRepair, onStart, onStop, onUpdate, pageNetworkAccess }: EnvironmentScreenProps) {
   const inProgress = ['preparing', 'downloading', 'verifying', 'extracting'].includes(runtime.phase)
   const installed = runtimeInstalled(runtime)
   const repairUnavailable = ['RUNTIME_VERSION_MISSING', 'RUNTIME_SOURCE_NEEDED', 'RUNTIME_REPAIR_UNAVAILABLE', 'RUNTIME_LIBRARY_VERSION_MISSING', 'ARCHIVE_DIGEST_MISMATCH', 'MANIFEST_INVALID', 'MANIFEST_DIGEST_MISMATCH'].includes(runtime.errorCode ?? '')
@@ -1597,7 +1603,7 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, s
               {t("重置环境")}</button>
           )}
         </div>
-        <OnlineRuntimeInstall mode={installed ? 'update' : 'install'} disabled={busy !== null || inProgress || harnessVersionBusy || settingsRestarting || runtime.phase === 'running' || runtime.phase === 'stopping' || !runtime.runnerAvailable} onInstall={onInstallOnline} />
+        <OnlineRuntimeInstall key={suggestedRelease?.version} mode={installed ? 'update' : 'install'} initialRelease={suggestedRelease} disabled={busy !== null || inProgress || harnessVersionBusy || settingsRestarting || runtime.phase === 'running' || runtime.phase === 'stopping' || !runtime.runnerAvailable} onInstall={onInstallOnline} />
         {harnessVersionBusy && (
           <p className="settings-note" role="status">
             <Loader2 className="spin" size={16} /> {t("版本操作正在进行，完成前不能启动、修复或重置运行环境。")}
@@ -5531,8 +5537,14 @@ export function App() {
     !firstRunPermissionsOpen && runtime.runnerAvailable && !runtime.updateAvailable
     ? runtime.installedVersion
     : undefined
-  const [onlineUpdateForVersion, setOnlineUpdateForVersion] = useState<string | null>(null)
-  const onlineRuntimeUpdateAvailable = onlineUpdateForVersion === runtimeUpdateCheckVersion
+  const [checkedRuntimeUpdate, setCheckedRuntimeUpdate] = useState<RuntimeUpdateSuggestion | null>(null)
+  const [suggestedRuntimeUpdate, setSuggestedRuntimeUpdate] = useState<RuntimeUpdateSuggestion | null>(null)
+  const onlineRuntimeUpdate = checkedRuntimeUpdate?.installedVersion === runtimeUpdateCheckVersion ? checkedRuntimeUpdate : null
+  useEffect(() => {
+    if (suggestedRuntimeUpdate && (activeView !== 'environment' || suggestedRuntimeUpdate.installedVersion !== runtime.installedVersion)) {
+      setSuggestedRuntimeUpdate(null)
+    }
+  }, [activeView, runtime.installedVersion, suggestedRuntimeUpdate])
   useEffect(() => {
     if (runtimeUpdateCheckVersion === undefined) return
     const installedVersion = runtimeUpdateCheckVersion
@@ -5547,8 +5559,9 @@ export function App() {
         const candidate = entries[0]
         nextCheckAt = Date.now() + RUNTIME_UPDATE_RECHECK_MS
         if (active) {
-          setOnlineUpdateForVersion(candidate?.manifestUrl && candidate.manifestSha256 && candidate.version !== installedVersion
-            ? installedVersion : null)
+          setCheckedRuntimeUpdate(candidate?.manifestUrl && candidate.manifestSha256 && candidate.version !== installedVersion
+            ? { installedVersion, release: { ...candidate, manifestUrl: candidate.manifestUrl, manifestSha256: candidate.manifestSha256 } }
+            : null)
         }
       } catch {
         // 失败后恢复联网或再次回到前台即可重试。
@@ -5652,7 +5665,7 @@ export function App() {
       requestRuntimeUpdate()
       return
     }
-    if (!onlineRuntimeUpdateAvailable) return
+    if (!onlineRuntimeUpdate) return
     void run('runtime-update-check', async isCurrent => {
       // 用户主动点更新时也检查启动器。每日提醒开关只影响提醒弹窗。
       const appUpdate = await withBridgeTimeout(loadAppUpdate(), BOOT_STATE_TIMEOUT_MS)
@@ -5661,11 +5674,12 @@ export function App() {
       if (appUpdate?.available) {
         openAppUpdate()
       } else {
+        setSuggestedRuntimeUpdate(onlineRuntimeUpdate)
         setActiveView('settings')
         setActiveView('environment')
       }
     })
-  }, [loadAppUpdate, loadAppUpdateLocal, onlineRuntimeUpdateAvailable, openAppUpdate, requestRuntimeUpdate, run, runtime.updateAvailable, setActiveView])
+  }, [loadAppUpdate, loadAppUpdateLocal, onlineRuntimeUpdate, openAppUpdate, requestRuntimeUpdate, run, runtime.updateAvailable, setActiveView])
 
   /**
    * 真正的打开流程。
@@ -6600,7 +6614,7 @@ export function App() {
   const screen = (() => {
     switch (activeView) {
       case 'conversation':
-        return <ConversationScreen busy={busy} harnessVersionBusy={versionOperationBusy} keepAlive={keepAlive} runtime={runtime} settingsRestarting={settingsRestarting} onInstall={installRuntime} onLaunch={() => launchHarness()} onOpenSession={launchHarness} onStop={stopRuntime} onOpenTerminal={() => setActiveView('terminal')} onlineUpdateAvailable={onlineRuntimeUpdateAvailable} onUpdate={requestLauncherRuntimeUpdate} />
+        return <ConversationScreen busy={busy} harnessVersionBusy={versionOperationBusy} keepAlive={keepAlive} runtime={runtime} settingsRestarting={settingsRestarting} onInstall={installRuntime} onLaunch={() => launchHarness()} onOpenSession={launchHarness} onStop={stopRuntime} onOpenTerminal={() => setActiveView('terminal')} onlineUpdateAvailable={onlineRuntimeUpdate !== null} onUpdate={requestLauncherRuntimeUpdate} />
       case 'sessions':
         return <SessionManager disabled={settingsRestarting} onBack={() => backToView('conversation')} onOpenHarness={launchHarness} />
       case 'companion':
@@ -6619,7 +6633,7 @@ export function App() {
           onGoHome={() => setActiveView('conversation')}
         />
       case 'environment':
-        return <EnvironmentScreen busy={busy} bundledSource={settings === null || settings.manifestUrl.trim() === ''} harnessVersionBusy={versionOperationBusy} runtime={runtime} settingsRestarting={settingsRestarting} onBack={() => backToView('settings')} onInstall={installRuntime} onInstallOnline={installOnlineRuntime} onReset={() => setResetOpen(true)} onRepair={() => setRepairOpen(true)} onStart={() => launchHarness()} onStop={stopRuntime} onUpdate={requestRuntimeUpdate} pageNetworkAccess={settings?.pageNetworkAccess} />
+        return <EnvironmentScreen busy={busy} bundledSource={settings === null || settings.manifestUrl.trim() === ''} harnessVersionBusy={versionOperationBusy} runtime={runtime} suggestedRelease={suggestedRuntimeUpdate?.installedVersion === runtime.installedVersion ? suggestedRuntimeUpdate?.release : undefined} settingsRestarting={settingsRestarting} onBack={() => backToView('settings')} onInstall={installRuntime} onInstallOnline={installOnlineRuntime} onReset={() => setResetOpen(true)} onRepair={() => setRepairOpen(true)} onStart={() => launchHarness()} onStop={stopRuntime} onUpdate={requestRuntimeUpdate} pageNetworkAccess={settings?.pageNetworkAccess} />
       case 'versions':
         return (
           <VersionsPage title={SETTINGS_PAGE_META.versions.title} overview onBack={() => backToView('settings')}>

@@ -10,6 +10,13 @@ interface CompanionPanelProps {
 
 type Operation = 'device.info' | 'files.list' | 'files.read'
 
+interface PendingTransfer {
+  sessionId: string
+  task: CompanionTask
+  targetId: string
+  name: string
+}
+
 const TASK_STATUS: Record<CompanionTaskStatus, string> = {
   waiting: '等待执行',
   queued: '已排队',
@@ -112,22 +119,25 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
   const [devices, setDevices] = useState<CompanionDevice[]>([])
   const [sessions, setSessions] = useState<CompanionSession[]>([])
   const [selectedSession, setSelectedSession] = useState('')
-  const [task, setTask] = useState<CompanionTask | null>(null)
+  const [latestSessionTask, setTask] = useState<CompanionTask | null>(null)
   const [busy, setBusy] = useState(false)
   const [initializing, setInitializing] = useState(true)
   const [error, setError] = useState('')
+  const [connectError, setConnectError] = useState('')
   const [connectionError, setConnectionError] = useState('')
   const [operation, setOperation] = useState<Operation>('device.info')
   const [selectedWorkspace, setSelectedWorkspace] = useState('')
   const [relativePath, setRelativePath] = useState('')
   const [selectedTarget, setSelectedTarget] = useState('')
   const [revision, setRevision] = useState(0)
-  const [copyTarget, setCopyTarget] = useState('')
-  const [copyName, setCopyName] = useState('')
+  const [transfer, setTransfer] = useState<PendingTransfer | null>(null)
   const [newMember, setNewMember] = useState('')
 
   const sourceDeviceId = connection?.deviceId
   const session = sessions.find(item => item.id === selectedSession)
+  const pendingTransfer = transfer?.sessionId === selectedSession ? transfer : null
+  const task = pendingTransfer?.task ?? latestSessionTask
+  const copyName = pendingTransfer?.name ?? ''
   const canAddMembers = Boolean(session && sourceDeviceId && (!session.creatorId || session.creatorId === sourceDeviceId))
   const memberIds = new Set(session?.memberDeviceIds)
   const availableMembers = canAddMembers ? devices.filter(device => device.id !== sourceDeviceId && !memberIds.has(device.id) && device.online) : []
@@ -149,7 +159,14 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
     (device.platform === 'android' || device.platform === 'windows') &&
     device.capabilities.includes('files.write') && device.workspaceIds.includes(inboxWorkspace(device)),
   ) : []
-  const copyDevice = copyDevices.find(device => device.id === copyTarget) ?? (copyDevices.length === 1 ? copyDevices[0] : undefined)
+  const copyDevice = pendingTransfer?.targetId
+    ? copyDevices.find(device => device.id === pendingTransfer.targetId)
+    : copyDevices.length === 1 ? copyDevices[0] : undefined
+
+  const editTransfer = (changes: Partial<Pick<PendingTransfer, 'targetId' | 'name'>> = {}): void => {
+    if (!session || !task || !readResult) return
+    setTransfer({ sessionId: session.id, task, targetId: pendingTransfer?.targetId ?? copyDevice?.id ?? '', name: copyName, ...changes })
+  }
 
   const refresh = useCallback(async (state: CompanionConnection, active: () => boolean = () => true): Promise<void> => {
     await companion.keepAlive()
@@ -208,7 +225,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
     const poll = async (): Promise<void> => {
       let delay = 3_000
       try {
-        const snapshot = await companion.sessionSnapshot(selectedSession)
+        const snapshot = await companion.sessionSnapshot(selectedSession, { limit: 1 })
         const latest = latestTask(snapshot.tasks)
         const detail = latest ? await companion.task(latest.id) : null
         if (!active) return
@@ -231,10 +248,14 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
   const connect = async (): Promise<void> => {
     setBusy(true)
     setError('')
+    setConnectError('')
     setConnectionError('')
+    let registered = false
     try {
       const state = await companion.connect(endpoint, token)
+      registered = true
       const changed = state.deviceId !== sourceDeviceId || state.endpoint !== connection?.endpoint
+      setEndpoint(state.endpoint)
       setToken('')
       if (changed) {
         setDevices([])
@@ -243,12 +264,15 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
         setSelectedTarget('')
         setSelectedWorkspace('')
         setTask(null)
+        setTransfer(null)
       }
       setConnection(state)
       await refresh(state)
     } catch (cause) {
       setConnected(false)
-      setConnectionError(describeError(cause, '连接失败'))
+      const message = describeError(cause, '连接失败')
+      if (registered) setConnectionError(message)
+      else setConnectError(message)
     } finally {
       setBusy(false)
     }
@@ -270,7 +294,9 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
   }
 
   const disconnect = async (): Promise<void> => {
+    if (initializing) return
     setBusy(true)
+    setConnectError('')
     setConnectionError('')
     try {
       await companion.disconnect()
@@ -280,6 +306,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
       setSessions([])
       setSelectedSession('')
       setTask(null)
+      setTransfer(null)
     } catch (cause) {
       setConnectionError(describeError(cause, '断开连接失败'))
     } finally {
@@ -339,8 +366,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
         targetDeviceId: selectedDevice.id,
         ...(operation === 'device.info' ? {} : { payload: { workspaceId, relativePath } }),
       })
-      setCopyName('')
-      setCopyTarget('')
+      setTransfer(null)
       setTask(result)
     } catch (cause) {
       setError(describeError(cause, '创建任务失败'))
@@ -350,7 +376,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
   }
 
   const sendFile = async (): Promise<void> => {
-    if (!session || !sourceDeviceId || !copyDevice || typeof readResult?.content !== 'string' || typeof readResult.sha256 !== 'string') return
+    if (!connected || !session || !sourceDeviceId || !copyDevice || typeof readResult?.content !== 'string' || typeof readResult.sha256 !== 'string') return
     setBusy(true)
     setError('')
     try {
@@ -363,6 +389,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
         targetDeviceId: copyDevice.id,
         payload: { workspaceId: inboxWorkspace(copyDevice), relativePath: copyName || fileName, content: readResult.content, sha256: readResult.sha256 },
       }))
+      setTransfer(null)
     } catch (cause) {
       setError(describeError(cause, '发送文件失败'))
     } finally {
@@ -400,9 +427,10 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
         <div className="button-row">
           <button className="button button-primary" type="button" onClick={() => void connect()} disabled={initializing || busy}>{busy ? <Loader2 className="spin" size={17} /> : <Cable size={17} />}{t('连接并读取设备')}</button>
           <button className="button button-secondary" type="button" onClick={() => void reload()} disabled={initializing || busy || !connection}><RefreshCw size={17} />{t('刷新')}</button>
-          {connection && <button className="button button-secondary" type="button" disabled={busy} onClick={() => void disconnect()}>{t('断开协同连接')}</button>}
+          {connection && <button className="button button-secondary" type="button" disabled={initializing || busy} onClick={() => void disconnect()}>{t('断开协同连接')}</button>}
         </div>
-        {connectionError && <p className="inline-error" role="alert"><CircleAlert size={16} />{connectionError}</p>}
+        {connected && connection && connection.endpoint !== endpoint.trim() && <p className="settings-note">{t('当前连接地址 {0}', connection.endpoint)}</p>}
+        {(connectError || connectionError) && <p className="inline-error" role="alert"><CircleAlert size={16} />{connectError || connectionError}</p>}
       </section>
       <section className="settings-section companion-card">
         <div className="companion-heading"><div><h2>{t('已登记设备')}</h2></div></div>
@@ -425,6 +453,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
         <label className="companion-label" htmlFor="companion-session">{t('会话')}</label>
         <select id="companion-session" className="companion-input" disabled={busy} value={selectedSession} onChange={event => {
           setTask(null)
+          setTransfer(null)
           setSelectedTarget('')
           setNewMember('')
           setSelectedSession(event.target.value)
@@ -488,14 +517,15 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
           <TaskResult task={task} />
           {copyDevices.length > 0 && <div className="companion-transfer">
             <label className="companion-label" htmlFor="companion-copy-device">{t('发送到收件区')}</label>
-            <select id="companion-copy-device" className="companion-input" disabled={busy} value={copyDevice?.id ?? ''} onChange={event => setCopyTarget(event.target.value)}>
+            <select id="companion-copy-device" className="companion-input" disabled={busy} value={copyDevice?.id ?? ''} onFocus={() => editTransfer()} onChange={event => editTransfer({ targetId: event.target.value })}>
               <option value="">{t('选择收件设备')}</option>
               {copyDevices.map(device => <option key={device.id} value={device.id}>{device.name} · {platformLabel(device.platform)}</option>)}
             </select>
             <label className="companion-label" htmlFor="companion-copy-name">{t('收件文件名')}</label>
-            <input id="companion-copy-name" className="companion-input" disabled={busy} value={copyName} placeholder={fileName} maxLength={100} onChange={event => setCopyName(event.target.value)} />
+            <input id="companion-copy-name" className="companion-input" disabled={busy} value={copyName} placeholder={fileName} maxLength={100} onFocus={() => editTransfer()} onChange={event => editTransfer({ name: event.target.value })} />
             <button className="button button-secondary" type="button" disabled={busy || !connected || !copyDevice || !(copyName || fileName)} onClick={() => void sendFile()}><Send size={16} />{t('发送文件')}</button>
           </div>}
+          {pendingTransfer && <button className="button button-secondary" type="button" disabled={busy} onClick={() => setTransfer(null)}>{t('取消')}</button>}
           {companion.isAndroid && inboxFile && <button className="button button-secondary" type="button" disabled={busy} onClick={() => void shareInboxFile()}>{t('分享收件文件')}</button>}
         </>}
       </section>

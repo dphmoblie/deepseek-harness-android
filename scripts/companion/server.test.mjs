@@ -79,6 +79,45 @@ test('相同 requestId 的不同请求被拒绝', async t => {
   assert.equal(conflict.body.error.code, 'REQUEST_ID_REUSED')
 })
 
+test('会话快照只返回近期任务，游标翻页不受新任务影响', async t => {
+  const { app, request, stateDir } = await fixture()
+  t.after(async () => { await app.close(); await rm(stateDir, { recursive: true, force: true }) })
+  const phone = await request('/v1/devices/register', post({ name: '手机', platform: 'android', capabilities: [] }))
+  const sourceDeviceId = phone.body.device.id
+  const token = phone.body.deviceToken
+  const session = await request('/v1/sessions', post({ title: '会话分页', deviceId: sourceDeviceId }), token)
+  const sessionId = session.body.session.id
+  const path = '/v1/sessions/' + sessionId
+
+  async function createTask(requestId, taskSessionId = sessionId) {
+    const result = await request('/v1/tasks', post({ requestId, sourceDeviceId, sessionId: taskSessionId, operation: 'device.info' }), token)
+    assert.equal(result.response.status, 202)
+    return result.body.task.id
+  }
+
+  const tasks = []
+  for (let index = 0; index < 52; index++) tasks.push(await createTask('page-' + index))
+  const latest = await request(path + '?limit=1', {}, token)
+  assert.deepEqual(latest.body.tasks.map(task => task.id), [tasks[51]])
+  assert.equal(latest.body.nextBefore, tasks[51])
+  const added = await createTask('page-new')
+  const older = await request(path + '?limit=2&before=' + latest.body.nextBefore, {}, token)
+  assert.deepEqual(older.body.tasks.map(task => task.id), [tasks[50], tasks[49]])
+  assert.equal(older.body.nextBefore, tasks[49])
+  const last = await request(path + '?limit=2&before=' + tasks[1], {}, token)
+  assert.deepEqual(last.body.tasks.map(task => task.id), [tasks[0]])
+  assert.equal(last.body.nextBefore, null)
+  const defaults = await request(path, {}, token)
+  assert.equal(defaults.body.tasks.length, 50)
+  assert.equal(defaults.body.tasks[0].id, added)
+
+  const otherSession = await request('/v1/sessions', post({ title: '另一个会话', deviceId: sourceDeviceId }), token)
+  const otherTask = await createTask('other-page', otherSession.body.session.id)
+  const wrongCursor = await request(path + '?limit=1&before=' + otherTask, {}, token)
+  assert.equal(wrongCursor.response.status, 400)
+  assert.equal((await request(path + '?limit=101', {}, token)).response.status, 400)
+})
+
 test('文件上传会校验大小和摘要', async t => {
   const { app, request, stateDir } = await fixture()
   t.after(async () => { await app.close(); await rm(stateDir, { recursive: true, force: true }) })

@@ -165,13 +165,19 @@ internal class CompanionWorker(
 
     private fun listFiles(task: JSONObject): JSONObject {
         val payload = task.optJSONObject("payload") ?: JSONObject()
-        val workspaceId = payload.optString("workspaceId")
-        val relative = payload.optString("relativePath")
-        if (relative.isNotEmpty()) throw RuntimeFailure("PATH_INVALID", "当前 Android 工作区支持从根目录列出文件")
-        val snapshot = workspace(workspaceId).list(maxDepth = if (workspaceId == ANDROID_PRIVATE_WORKSPACE_ID) 1 else 6)
+        return listFiles(payload.optString("workspaceId"), payload.optString("relativePath"))
+    }
+
+    internal fun listFiles(workspaceId: String, relative: String): JSONObject {
+        if (relative.isNotEmpty() && !isSharedPath(workspaceId, relative, directory = true)) {
+            throw RuntimeFailure("PATH_INVALID", "请输入工作区内的有效相对路径")
+        }
+        val snapshot = workspace(workspaceId).list(
+            relativeDirectory = relative,
+            maxDepth = if (workspaceId == ANDROID_PRIVATE_WORKSPACE_ID) 1 else 6,
+        ) { path, directory -> isSharedPath(workspaceId, path, directory) }
         val entries = JSONArray()
         for (path in snapshot.files) {
-            if (!isSharedTextPath(workspaceId, path)) continue
             entries.put(JSONObject().put("relativePath", path).put("kind", "file"))
         }
         return JSONObject().put("workspaceId", workspaceId).put("relativePath", relative)
@@ -182,7 +188,7 @@ internal class CompanionWorker(
         val payload = task.optJSONObject("payload") ?: JSONObject()
         val workspaceId = payload.optString("workspaceId")
         val relative = payload.optString("relativePath")
-        if (!isSharedTextPath(workspaceId, relative)) {
+        if (!isSharedPath(workspaceId, relative, directory = false)) {
             throw RuntimeFailure("REMOTE_FILE_TYPE_UNSUPPORTED", "该文件不属于协同文本范围")
         }
         val snapshot = workspace(workspaceId).readText(relative)
@@ -243,10 +249,10 @@ internal class CompanionWorker(
         return inbox.available()
     }
 
-    private fun isSharedTextPath(workspaceId: String, path: String): Boolean {
-        if (workspaceId == ANDROID_PRIVATE_WORKSPACE_ID) return CompanionInbox.validFileName(path)
-        return path.split('/').none { it.isEmpty() || it.startsWith('.') } &&
-            path.substringAfterLast('.', "").lowercase() in TEXT_EXTENSIONS
+    private fun isSharedPath(workspaceId: String, path: String, directory: Boolean): Boolean {
+        if (workspaceId == ANDROID_PRIVATE_WORKSPACE_ID) return !directory && CompanionInbox.validFileName(path)
+        return RemoteTaskProtocol.isRelativePath(path) && path.split('/').none { it.startsWith('.') } &&
+            (directory || path.substringAfterLast('.', "").lowercase() in TEXT_EXTENSIONS)
     }
 
     companion object {

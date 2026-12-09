@@ -41,13 +41,16 @@ describe('companion 浏览器客户端', () => {
       .mockResolvedValueOnce(reply({
         session: { id: 'ses-1', title: '协同任务', creatorId: 'dev-browser', memberDeviceIds: ['dev-browser', 'dev-pc'], updatedAt: '2026-12-02T00:00:00.000Z', eventSeq: 3 },
         tasks: [{ id: 'task-1', requestId: 'ui-1', sourceDeviceId: 'dev-browser', targetDeviceId: 'dev-pc', operation: 'files.read', status: 'running', progress: 50, updatedAt: '2026-12-02T00:00:01.000Z' }],
+        nextBefore: 'task-1',
       }))
     vi.stubGlobal('fetch', fetchMock)
 
     await companion.connect(endpoint, registrationToken)
-    await expect(companion.sessionSnapshot('ses-1')).resolves.toEqual({
+    await expect(companion.sessionSnapshot('ses-1', { limit: 1, before: 'task-2' })).resolves.toEqual({
       session: { id: 'ses-1', title: '协同任务', creatorId: 'dev-browser', memberDeviceIds: ['dev-browser', 'dev-pc'], updatedAt: '2026-12-02T00:00:00.000Z', eventSeq: 3 },
       tasks: [{ id: 'task-1', requestId: 'ui-1', sourceDeviceId: 'dev-browser', targetDeviceId: 'dev-pc', operation: 'files.read', status: 'running', progress: 50, updatedAt: '2026-12-02T00:00:01.000Z', result: null, error: null }],
+      nextBefore: 'task-1',
     })
+    expect(fetchMock.mock.calls[1][0]).toBe(`${endpoint}/v1/sessions/ses-1?limit=1&before=task-2`)
   })
 })

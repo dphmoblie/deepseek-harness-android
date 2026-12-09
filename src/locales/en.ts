@@ -2822,6 +2822,7 @@ export const english: Readonly<Record<string, string>> = {
   "服务地址": "Service address",
   "服务凭据": "Service credential",
   "连接并读取设备": "Connect and read devices",
+  "当前连接地址 {0}": "Connected to {0}",
   "连接后显示手机和电脑。": "Phones and computers appear after connecting.",
   "文件来源由设备、工作区、相对路径和摘要标识。": "File sources are identified by device, workspace, relative path, and digest.",
   "未连接": "Disconnected",

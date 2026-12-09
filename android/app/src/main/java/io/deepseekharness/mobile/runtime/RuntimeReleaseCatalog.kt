@@ -68,19 +68,29 @@ class RuntimeReleaseCatalog internal constructor(
         }.toMap().toMutableMap()
         val installedBase = RuntimeUpdatePolicy.numberedMobileBase(installed.version)
         val base = installedBase ?: installed.version
-        val candidates = releases.mapNotNull { (version, release) ->
-            if (RuntimeUpdatePolicy.numberedMobileBase(version) != null && release.hasApkAssets) return@mapNotNull null
-            val asset = GitHubReleases.asset(release, MANIFEST_ASSET) ?: return@mapNotNull null
-            val rootfs = GitHubReleases.asset(release, ROOTFS_ASSET) ?: return@mapNotNull null
-            if (rootfs.sha256 == installed.rootfs.sha256 || rootfs.bytes !in 1..RuntimeLimits.MAX_COMPRESSED_BYTES) {
-                return@mapNotNull null
+        val candidates = releases.mapNotNull { (version, release) -> candidateOrNull(version, release, installed) }
+            .toMutableList()
+        var lookupFailure: RuntimeFailure? = null
+        fun loadMissingRelease(version: String): GitHubReleases.Release? {
+            if (version in releases) return null
+            val release = try {
+                releaseByVersion(version)
+            } catch (failure: RuntimeFailure) {
+                if (lookupFailure == null) lookupFailure = failure
+                return null
             }
-            Candidate(version, release, asset, rootfs)
+            if (release != null) releases[version] = release
+            return release
         }
-        if (catalog.mayHaveMore && candidates.any { it.version == base || it.mobileBase == base }) {
-            // A bounded releases page can omit the stable anchor or the installed mobile build.
-            for (version in setOf(base, installed.version)) {
-                if (version !in releases) releaseByVersion(version)?.let { releases[version] = it }
+        if (catalog.mayHaveMore) {
+            // The stable release can itself be an update for an installed preview outside the list.
+            if (installedBase != null || candidates.any { it.mobileBase == base }) {
+                loadMissingRelease(base)?.let { release ->
+                    candidateOrNull(base, release, installed)?.let(candidates::add)
+                }
+            }
+            if (installedBase != null && candidates.any { it.version == base || it.mobileBase == base }) {
+                loadMissingRelease(installed.version)
             }
         }
         val installedRelease = releases[installed.version]?.takeIf { release ->
@@ -91,6 +101,7 @@ class RuntimeReleaseCatalog internal constructor(
 
         val newer = candidates.mapNotNull { candidate ->
             val sameBase = candidate.version == base || candidate.mobileBase == base
+            if (sameBase && lookupFailure != null) return@mapNotNull null
             val stable = if (candidate.mobileBase == installed.version) installedRelease else releases[candidate.mobileBase]
             val afterStable = isAfterStable(candidate.release, stable)
             if (sameBase && installedBase != null &&
@@ -113,7 +124,16 @@ class RuntimeReleaseCatalog internal constructor(
             ) continue
             return JSONArray().put(installableEntry(candidate.version, candidate.release, manifest, candidate.asset))
         }
+        lookupFailure?.let { throw it }
         return JSONArray()
+    }
+
+    private fun candidateOrNull(version: String, release: GitHubReleases.Release, installed: RuntimeManifest): Candidate? {
+        if (RuntimeUpdatePolicy.numberedMobileBase(version) != null && release.hasApkAssets) return null
+        val asset = GitHubReleases.asset(release, MANIFEST_ASSET) ?: return null
+        val rootfs = GitHubReleases.asset(release, ROOTFS_ASSET) ?: return null
+        if (rootfs.sha256 == installed.rootfs.sha256 || rootfs.bytes !in 1..RuntimeLimits.MAX_COMPRESSED_BYTES) return null
+        return Candidate(version, release, asset, rootfs)
     }
 
     private data class Candidate(

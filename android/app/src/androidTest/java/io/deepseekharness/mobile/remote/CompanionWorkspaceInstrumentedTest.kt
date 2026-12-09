@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.deepseekharness.mobile.runtime.RuntimeFailure
 import io.deepseekharness.mobile.runtime.RuntimeWorkspaceFiles
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -30,6 +31,44 @@ class CompanionWorkspaceInstrumentedTest {
         assertEquals(digest(content), snapshot.sha256)
         assertEquals(listOf("report.txt"), files.list().files)
         assertThrows(RuntimeFailure::class.java) { files.readText("linked.txt") }
+    }
+
+    @Test
+    fun listsShareableWorkspaceFilesBeforeApplyingTheLimit() = withPrivateDirectory { root ->
+        val runtime = root.resolve("current")
+        val directory = Files.createDirectories(runtime.resolve("root/1"))
+        val reports = Files.createDirectories(directory.resolve("reports"))
+        val hidden = Files.createDirectories(directory.resolve(".git"))
+        repeat(101) { index ->
+            Files.createFile(hidden.resolve("object-$index.txt"))
+            Files.createFile(reports.resolve("image-$index.png"))
+        }
+        Files.createFile(reports.resolve("报告.md"))
+        Files.createFile(reports.resolve("meeting: notes.md"))
+        Files.createFile(reports.resolve("中".repeat(78) + ".md"))
+        Files.createFile(directory.resolve("overview.txt"))
+        Files.createSymbolicLink(directory.resolve("linked"), reports)
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val files = RuntimeWorkspaceFiles.forDefaultWorkspace(runtime.toFile(), root.toFile(), root.toFile())
+        val client = CompanionClient(context)
+        try {
+            val worker = CompanionWorker(context, client) { files }
+            val workspaceId = CompanionWorker.HARNESS_WORKSPACE_ID
+            val all = worker.listFiles(workspaceId, "")
+            val selected = worker.listFiles(workspaceId, "reports")
+            assertEquals(listOf("overview.txt", "reports/报告.md"), listedPaths(all))
+            assertEquals(listOf("reports/报告.md"), listedPaths(selected))
+            assertEquals("reports", selected.getString("relativePath"))
+            assertFalse(all.getBoolean("truncated"))
+            assertFalse(selected.getBoolean("truncated"))
+            assertThrows(RuntimeFailure::class.java) { worker.listFiles(workspaceId, "linked") }
+            assertEquals("PATH_INVALID", assertThrows(RuntimeFailure::class.java) {
+                worker.listFiles(CompanionWorker.ANDROID_PRIVATE_WORKSPACE_ID, "reports")
+            }.code)
+        } finally {
+            client.close()
+        }
     }
 
     @Test
@@ -67,4 +106,9 @@ class CompanionWorkspaceInstrumentedTest {
     private fun digest(content: String): String = MessageDigest.getInstance("SHA-256")
         .digest(content.toByteArray(Charsets.UTF_8))
         .joinToString("") { "%02x".format(it) }
+
+    private fun listedPaths(result: JSONObject): List<String> {
+        val entries = result.getJSONArray("entries")
+        return List(entries.length()) { entries.getJSONObject(it).getString("relativePath") }
+    }
 }

@@ -4,17 +4,18 @@ import { runtimeBridge } from '../platform/native'
 import type { RuntimeReleaseEntry, RuntimeSource } from '../platform/types'
 import { errorMessage } from '../ui/messages'
 
-type InstallableRelease = RuntimeReleaseEntry & RuntimeSource
+export type InstallableRelease = RuntimeReleaseEntry & RuntimeSource
 
 interface OnlineRuntimeInstallProps {
   disabled: boolean
   mode?: 'install' | 'update'
+  initialRelease?: InstallableRelease
   onInstall: (source: RuntimeSource, version: string) => void
 }
 
-export function OnlineRuntimeInstall({ disabled, mode = 'install', onInstall }: OnlineRuntimeInstallProps) {
-  const [releases, setReleases] = useState<InstallableRelease[] | null>(null)
-  const [selectedVersion, setSelectedVersion] = useState('')
+export function OnlineRuntimeInstall({ disabled, mode = 'install', initialRelease, onInstall }: OnlineRuntimeInstallProps) {
+  const [releases, setReleases] = useState<InstallableRelease[] | null>(initialRelease ? [initialRelease] : null)
+  const [selectedVersion, setSelectedVersion] = useState(initialRelease?.version ?? '')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -24,10 +25,11 @@ export function OnlineRuntimeInstall({ disabled, mode = 'install', onInstall }: 
     try {
       const { entries } = await runtimeBridge.listRuntimeReleases()
       const available = entries.filter((entry): entry is InstallableRelease =>
-        entry.manifestUrl !== undefined && entry.manifestSha256 !== undefined,
+        entry.version !== initialRelease?.version && entry.manifestUrl !== undefined && entry.manifestSha256 !== undefined,
       )
+      if (initialRelease) available.unshift(initialRelease)
       setReleases(available)
-      setSelectedVersion(available[0]?.version ?? '')
+      setSelectedVersion(previous => available.some(entry => entry.version === previous) ? previous : available[0]?.version ?? '')
     } catch (failure) {
       setError(errorMessage(failure))
     } finally {

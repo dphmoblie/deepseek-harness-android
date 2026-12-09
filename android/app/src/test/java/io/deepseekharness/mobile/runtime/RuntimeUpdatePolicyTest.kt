@@ -28,13 +28,11 @@ class RuntimeUpdatePolicyTest {
     }
 
     @Test
-    fun previewBuildNumberRolloverOffersOnlyTheNewerRuntime() {
+    fun previewBuildNumbersAreOrderedAcrossADigitBoundary() {
         val earlier = "0.4.6-mobile-999"
         val later = "0.4.6-mobile-1000"
-        val earlierDigest = "a".repeat(64)
-        val laterDigest = "b".repeat(64)
-        assertTrue(RuntimeUpdatePolicy.isAvailable(runtimeId, earlier, earlierDigest, runtimeId, later, laterDigest))
-        assertFalse(RuntimeUpdatePolicy.isAvailable(runtimeId, later, laterDigest, runtimeId, earlier, earlierDigest))
+        assertTrue(RuntimeUpdatePolicy.compareVersions(later, earlier) > 0)
+        assertTrue(RuntimeUpdatePolicy.compareVersions(earlier, later) < 0)
         assertTrue(RuntimeUpdatePolicy.compareVersions("0.4.6", later) > 0)
     }
 
@@ -53,13 +51,15 @@ class RuntimeUpdatePolicyTest {
     }
 
     @Test
-    fun doesNotOfferAnUnorderedSameBaseBundledStableOverAMobileRuntime() {
+    fun doesNotOfferUnorderedSameBaseBundledUpdatesOverAMobileRuntime() {
         val mobile = "0.4.8-mobile-759"
         val installedDigest = "a".repeat(64)
         val bundledDigest = "b".repeat(64)
 
         assertFalse(RuntimeUpdatePolicy.isAvailable(runtimeId, mobile, installedDigest, runtimeId, "0.4.8", bundledDigest))
+        assertFalse(RuntimeUpdatePolicy.isAvailable(runtimeId, mobile, installedDigest, runtimeId, "0.4.8-mobile-760", bundledDigest))
         assertTrue(RuntimeUpdatePolicy.isAvailable(runtimeId, mobile, installedDigest, runtimeId, "0.4.9", bundledDigest))
+        assertTrue(RuntimeUpdatePolicy.isAvailable(runtimeId, mobile, installedDigest, runtimeId, "0.4.9-mobile-761", bundledDigest))
     }
 
     @Test

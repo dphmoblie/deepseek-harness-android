@@ -122,6 +122,7 @@ function parseSessionSnapshot(value: unknown): CompanionSessionSnapshot {
   return {
     session: parseSession(snapshot.session),
     tasks: list(snapshot.tasks ?? [], parseTask),
+    ...(snapshot.nextBefore == null ? {} : { nextBefore: id(snapshot.nextBefore) }),
   }
 }
 
@@ -211,8 +212,10 @@ export const companion = {
   async addSessionMembers(sessionId: string, memberDeviceIds: string[]): Promise<CompanionSession> {
     return parseSession((await request('POST', `/v1/sessions/${id(sessionId)}/members`, { memberDeviceIds })).session)
   },
-  async sessionSnapshot(idValue: string): Promise<CompanionSessionSnapshot> {
-    return parseSessionSnapshot(await request('GET', `/v1/sessions/${id(idValue)}`))
+  async sessionSnapshot(idValue: string, page?: { limit: number; before?: string }): Promise<CompanionSessionSnapshot> {
+    if (page && (!Number.isInteger(page.limit) || page.limit < 1 || page.limit > 100)) throw new Error('COMPANION_REQUEST_INVALID')
+    const query = page ? `?limit=${page.limit}${page.before === undefined ? '' : `&before=${id(page.before)}`}` : ''
+    return parseSessionSnapshot(await request('GET', `/v1/sessions/${id(idValue)}${query}`))
   },
   async task(idValue: string): Promise<CompanionTask> {
     return parseTask((await request('GET', `/v1/tasks/${id(idValue)}`)).task)

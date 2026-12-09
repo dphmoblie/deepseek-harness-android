@@ -189,7 +189,8 @@ internal class CompanionClient(context: Context) {
     fun requestFromUi(method: String, path: String, body: JSONObject? = null): JSONObject {
         val normalized = method.trim().uppercase()
         val allowed = when (normalized) {
-            "GET" -> path == "/v1/devices" || path == "/v1/sessions" || UI_READ_PATH.matches(path)
+            "GET" -> path == "/v1/devices" || path == "/v1/sessions" ||
+                UI_READ_PATH.matches(path) || SESSION_TASK_PAGE_PATH.matches(path)
             "POST" -> path == "/v1/sessions" || path == "/v1/tasks" || UI_WRITE_PATH.matches(path)
             else -> false
         }
@@ -200,7 +201,7 @@ internal class CompanionClient(context: Context) {
     fun request(method: String, path: String, body: JSONObject? = null, expectedDeviceId: String? = null): JSONObject {
         val normalizedMethod = method.trim().uppercase()
         require(normalizedMethod in SUPPORTED_METHODS) { "互联请求方法不受支持" }
-        val normalizedPath = requirePath(path)
+        val normalizedPath = requirePath(normalizedMethod, path)
         val current = requireIdentity()
         if (expectedDeviceId != null && current.deviceId != expectedDeviceId) {
             throw Failure("COMPANION_NOT_CONNECTED", "互联设备已更换")
@@ -224,7 +225,10 @@ internal class CompanionClient(context: Context) {
     }
 
     private fun send(current: Identity, method: String, path: String, body: JSONObject?): JSONObject {
-        val url = current.baseUrl.newBuilder().addEncodedPathSegments(path.removePrefix("/")).build()
+        val url = current.baseUrl.newBuilder()
+            .addEncodedPathSegments(path.substringBefore('?').removePrefix("/"))
+            .encodedQuery(path.substringAfter('?', "").ifEmpty { null })
+            .build()
         val response = try {
             executeRequest(method, url, current.token, body)
         } catch (failure: Failure) {
@@ -336,11 +340,12 @@ internal class CompanionClient(context: Context) {
         return parsed
     }
 
-    private fun requirePath(value: String): String {
+    private fun requirePath(method: String, value: String): String {
         require(value.length in 1..MAX_PATH_LENGTH && value.startsWith("/v1/")) { "互联路径格式无效" }
-        require(!value.contains("..") && !value.contains('\\') && !value.contains('?') && !value.contains('#')) {
+        require(!value.contains("..") && !value.contains('\\') && !value.contains('#')) {
             "互联路径包含非法片段"
         }
+        if (method == "GET" && SESSION_TASK_PAGE_PATH.matches(value)) return value
         val allowed = value == "/v1/devices" || value == "/v1/sessions" || value == "/v1/tasks" ||
             value.matches(Regex("^/v1/devices/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/(heartbeat|tasks/next)$")) ||
             value.matches(Regex("^/v1/(devices|sessions)/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")) ||
@@ -368,6 +373,9 @@ internal class CompanionClient(context: Context) {
         val DEVICE_TOKEN = Regex("^[A-Za-z0-9_-]{43}$")
         val REGISTRATION_TOKEN = Regex("^[\\x21-\\x7e]{16,256}$")
         val UI_READ_PATH = Regex("^/v1/(sessions|tasks)/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+        val SESSION_TASK_PAGE_PATH = Regex(
+            "^/v1/sessions/[A-Za-z0-9][A-Za-z0-9._-]{0,63}\\?limit=([1-9][0-9]?|100)(&before=[A-Za-z0-9][A-Za-z0-9._-]{0,63})?$",
+        )
         val UI_WRITE_PATH = Regex("^/v1/(sessions/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/members|tasks/[A-Za-z0-9][A-Za-z0-9._-]{0,63}/cancel)$")
         val ERROR_CODE = Regex("^[A-Z][A-Z0-9_]{0,63}$")
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

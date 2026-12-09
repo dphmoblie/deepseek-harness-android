@@ -43,6 +43,19 @@ class RemoteTaskProtocolTest {
     }
 
     @Test
+    fun validatesPathsUsingTheCrossPlatformUtf8Contract() {
+        val boundary = "中".repeat(78) + "ab.txt"
+        assertEquals(boundary, RemoteTaskProtocol.requireRelativePath(boundary))
+        assertEquals("docs/📄.txt", RemoteTaskProtocol.requireRelativePath("docs/📄.txt"))
+        for (path in listOf(
+            "x$boundary", "docs/meeting: notes.md", "com¹.txt", "reports/CON/report.md",
+            "docs./notes.md", "docs /notes.md", "docs/\uFEFFnotes.md", "\uD800.txt",
+        )) {
+            assertThrows<IllegalArgumentException> { RemoteTaskProtocol.requireRelativePath(path) }
+        }
+    }
+
+    @Test
     fun `重复 requestId 返回原回执且不同摘要被拒绝`() {
         val registry = RemoteTaskRegistry()
         val first = request()

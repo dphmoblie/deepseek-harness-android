@@ -31,7 +31,39 @@ class RuntimeWorkspaceFiles internal constructor(
     /** 受限工作区文本快照，正文只在调用方明确请求时读取。 */
     data class TextSnapshot(val relativePath: String, val bytes: Int, val sha256: String, val content: String)
 
-    fun list(maxFiles: Int = 100, maxDepth: Int = 6): Snapshot = withWorkspace({ Snapshot(emptyList(), false) }) { root ->
+    fun list(maxFiles: Int = 100, maxDepth: Int = 6): Snapshot =
+        list(relativeDirectory = "", maxFiles = maxFiles, maxDepth = maxDepth) { _, _ -> true }
+
+    /** 一律返回相对于工作区根目录的路径。筛选目录时可跳过整个子树。 */
+    internal fun list(
+        relativeDirectory: String,
+        maxFiles: Int = 100,
+        maxDepth: Int = 6,
+        include: (path: String, directory: Boolean) -> Boolean,
+    ): Snapshot {
+        if (relativeDirectory.isNotEmpty() && !isValidRelativePath(relativeDirectory)) {
+            throw RuntimeFailure("WORKSPACE_PATH_INVALID", "工作区文件路径无效")
+        }
+        return withWorkspace(
+            missing = {
+                if (relativeDirectory.isNotEmpty()) {
+                    throw RuntimeFailure("WORKSPACE_DIRECTORY_UNAVAILABLE", "工作区目录不可用")
+                }
+                Snapshot(emptyList(), false)
+            },
+            relativeDirectory = relativeDirectory,
+        ) { directory ->
+            listDirectory(directory, relativeDirectory, maxFiles, maxDepth, include)
+        }
+    }
+
+    private fun listDirectory(
+        directory: SecureDirectoryStream<Path>,
+        relativeDirectory: String,
+        maxFiles: Int,
+        maxDepth: Int,
+        include: (path: String, directory: Boolean) -> Boolean,
+    ): Snapshot {
         val limit = maxFiles.coerceIn(1, 100)
         val result = ArrayList<String>(limit + 1)
         fun visit(directory: SecureDirectoryStream<Path>, prefix: String, depth: Int) {
@@ -42,9 +74,9 @@ class RuntimeWorkspaceFiles internal constructor(
                 if (!isValidRelativePath(relative)) continue
                 try {
                     val attributes = attributesNoFollow(directory, name) ?: continue
-                    if (attributes.isRegularFile) {
+                    if (attributes.isRegularFile && include(relative, false)) {
                         result += relative
-                    } else if (attributes.isDirectory && depth > 1) {
+                    } else if (attributes.isDirectory && depth > 1 && include(relative, true)) {
                         directory.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS).use {
                             visit(it, "$relative/", depth - 1)
                         }
@@ -54,9 +86,10 @@ class RuntimeWorkspaceFiles internal constructor(
                 }
             }
         }
-        visit(root, "", maxDepth.coerceIn(1, 6))
+        val prefix = if (relativeDirectory.isEmpty()) "" else "$relativeDirectory/"
+        visit(directory, prefix, maxDepth.coerceIn(1, 6))
         val sorted = result.sorted()
-        Snapshot(sorted.take(limit), sorted.size > limit)
+        return Snapshot(sorted.take(limit), sorted.size > limit)
     }
 
     internal fun <T> withFile(relative: String, action: (SecureDirectoryStream<Path>, Path, BasicFileAttributes) -> T): T {
@@ -124,13 +157,18 @@ class RuntimeWorkspaceFiles internal constructor(
             TextSnapshot(relative, bytes.size, digest, content)
         }
 
-    private fun <T> withWorkspace(missing: () -> T, action: (SecureDirectoryStream<Path>) -> T): T {
+    private fun <T> withWorkspace(
+        missing: () -> T,
+        relativeDirectory: String = "",
+        action: (SecureDirectoryStream<Path>) -> T,
+    ): T {
         val trusted = trustedParent.toPath().toAbsolutePath().normalize()
         val root = workspace.toPath().toAbsolutePath().normalize()
         if (root == trusted || !root.startsWith(trusted)) {
             throw RuntimeFailure("WORKSPACE_FILE_UNAVAILABLE", "工作区文件不可用")
         }
-        val names = trusted.relativize(root).toList()
+        val names = trusted.relativize(root).toMutableList()
+        if (relativeDirectory.isNotEmpty()) names.addAll(root.fileSystem.getPath(relativeDirectory).toList())
         fun visit(parent: SecureDirectoryStream<Path>, index: Int): T {
             if (index == names.size) return action(parent)
             return parent.newDirectoryStream(names[index], LinkOption.NOFOLLOW_LINKS).use { visit(it, index + 1) }

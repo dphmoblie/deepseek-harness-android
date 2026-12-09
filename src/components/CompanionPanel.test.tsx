@@ -6,6 +6,7 @@ import { CompanionPanel } from './CompanionPanel'
 const client = vi.hoisted(() => ({
   defaultEndpoint: 'http://127.0.0.1:8787',
   connect: vi.fn(),
+  disconnect: vi.fn(),
   status: vi.fn(),
   keepAlive: vi.fn(),
   devices: vi.fn(),
@@ -36,6 +37,7 @@ describe('设备协同面板', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     client.status.mockResolvedValue(connection)
+    client.disconnect.mockResolvedValue(undefined)
     client.keepAlive.mockResolvedValue(undefined)
     client.devices.mockResolvedValue([
       device('foreign-browser', 'browser', '另一个浏览器', []),
@@ -142,5 +144,76 @@ describe('设备协同面板', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
     expect(screen.getByText('已连接')).toBeVisible()
     expect(screen.getByText('重连后的报告')).toBeVisible()
+  })
+
+  it('切换服务失败后显示恢复连接的实际地址和切换错误', async () => {
+    vi.useFakeTimers()
+    const newEndpoint = 'https://unreachable.example.test'
+    client.connect.mockRejectedValue(new Error('COMPANION_NETWORK_UNAVAILABLE'))
+    render(<CompanionPanel onBack={vi.fn()} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+
+    fireEvent.change(screen.getByLabelText('服务地址'), { target: { value: newEndpoint } })
+    fireEvent.click(screen.getByRole('button', { name: '连接并读取设备' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByText('未连接')).toBeVisible()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+    expect(screen.getByText('已连接')).toBeVisible()
+    expect(screen.getByLabelText('服务地址')).toHaveValue(newEndpoint)
+    expect(screen.getByText(`当前连接地址 ${connection.endpoint}`)).toBeVisible()
+    expect(screen.getByRole('alert')).toHaveTextContent('协同服务暂时不可达')
+  })
+
+  it('设备和会话尚在恢复时禁用断开，恢复后可以正常断开', async () => {
+    const phone = device('phone-local', 'android', '本机手机', [])
+    let finish!: (devices: CompanionDevice[]) => void
+    client.devices.mockReturnValue(new Promise<CompanionDevice[]>(resolve => { finish = resolve }))
+    render(<CompanionPanel onBack={vi.fn()} />)
+
+    const disconnect = await screen.findByRole('button', { name: '断开协同连接' })
+    expect(disconnect).toBeDisabled()
+    fireEvent.click(disconnect)
+    expect(client.disconnect).not.toHaveBeenCalled()
+
+    await act(() => Promise.resolve().then(() => finish([phone])))
+    expect(disconnect).toBeEnabled()
+    fireEvent.click(disconnect)
+    await screen.findByText('未连接')
+    expect(client.disconnect).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(phone.name)).toBeNull()
+  })
+
+  it('轮询得到另一条读取任务时发送草稿仍绑定原来的文件', async () => {
+    vi.useFakeTimers()
+    const shared = { ...session, memberDeviceIds: ['phone-local', 'pc-1'] }
+    const phone = device('phone-local', 'android', '本机手机', ['android-private'])
+    phone.capabilities.push('files.write')
+    const content = '原报告'
+    const sha256 = 'a'.repeat(64)
+    const newer = { ...done, id: 'task-2', createdAt: '2026-12-09T00:00:05.000Z' }
+    client.devices.mockResolvedValue([phone, device('pc-1', 'windows', '我的电脑', ['project'])])
+    client.sessions.mockResolvedValue([shared])
+    client.sessionSnapshot.mockResolvedValue({ session: shared, tasks: [done] })
+    client.task.mockResolvedValue({ ...done, result: { content, sha256, relativePath: 'reports/original.txt' } })
+    render(<CompanionPanel onBack={vi.fn()} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByText(content)).toBeVisible()
+    fireEvent.change(screen.getByLabelText('收件文件名'), { target: { value: 'received.txt' } })
+
+    client.sessionSnapshot.mockResolvedValue({ session: shared, tasks: [newer] })
+    client.task.mockResolvedValue({ ...newer, result: { content: '新报告', sha256: 'b'.repeat(64), relativePath: 'reports/new.txt' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+    expect(client.sessionSnapshot).toHaveBeenLastCalledWith(shared.id, { limit: 1 })
+    expect(client.task).toHaveBeenLastCalledWith(newer.id)
+    expect(screen.getByText(content)).toBeVisible()
+    expect(screen.queryByText('新报告')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '发送文件' }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(client.createTask).toHaveBeenCalledWith(expect.objectContaining({
+      targetDeviceId: phone.id,
+      payload: { workspaceId: 'android-private', relativePath: 'received.txt', content, sha256 },
+    }))
   })
 })

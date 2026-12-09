@@ -19,9 +19,12 @@ internal object RuntimeUpdatePolicy {
             bundledRuntimeId == null || bundledVersion == null || bundledRootfsSha256 == null
         ) return false
         if (installedRuntimeId != bundledRuntimeId || installedRootfsSha256 == bundledRootfsSha256) return false
-        // A standalone mobile build can follow its same-base stable release. The APK has no
-        // publication metadata to prove the reverse; the online catalog can make that decision.
-        if (numberedMobileBase(installedVersion) == bundledVersion) return false
+        // A standalone mobile build can follow both its stable release and a preview with a
+        // higher build number. Same-base updates for installed mobile builds need catalog metadata.
+        val installedMobileBase = numberedMobileBase(installedVersion)
+        if (installedMobileBase != null && installedMobileBase == (numberedMobileBase(bundledVersion) ?: bundledVersion)) {
+            return false
+        }
         return compareVersions(bundledVersion, installedVersion) > 0
     }
 

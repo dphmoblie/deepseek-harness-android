@@ -19,6 +19,7 @@ export interface CompanionSession {
 export interface CompanionSessionSnapshot {
   session: CompanionSession
   tasks: CompanionTask[]
+  nextBefore?: string
 }
 
 export type CompanionTaskStatus = 'waiting' | 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled'
