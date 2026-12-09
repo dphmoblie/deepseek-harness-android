@@ -19,11 +19,22 @@ internal object RuntimeUpdatePolicy {
             bundledRuntimeId == null || bundledVersion == null || bundledRootfsSha256 == null
         ) return false
         if (installedRuntimeId != bundledRuntimeId || installedRootfsSha256 == bundledRootfsSha256) return false
+        // A standalone mobile build can follow its same-base stable release. The APK has no
+        // publication metadata to prove the reverse; the online catalog can make that decision.
+        if (numberedMobileBase(installedVersion) == bundledVersion) return false
         return compareVersions(bundledVersion, installedVersion) > 0
     }
 
+    internal fun numberedMobileBase(version: String): String? =
+        version.substringBefore('-').takeIf { mobileBuildNumber(parseVersion(version)?.prerelease.orEmpty()) != null }
+
     /** Compare the bounded numeric release format used by runtime manifests. */
-    internal fun compareVersions(left: String, right: String): Int {
+    internal fun compareVersions(
+        left: String,
+        right: String,
+        leftAfterStable: Boolean = false,
+        rightAfterStable: Boolean = false,
+    ): Int {
         val leftParsed = parseVersion(left) ?: return 0
         val rightParsed = parseVersion(right) ?: return 0
         for (index in 0 until maxOf(leftParsed.core.size, rightParsed.core.size)) {
@@ -31,6 +42,7 @@ internal object RuntimeUpdatePolicy {
             val rightPart = rightParsed.core.getOrElse(index) { 0L }
             if (leftPart != rightPart) return leftPart.compareTo(rightPart)
         }
+        if (leftAfterStable != rightAfterStable) return leftAfterStable.compareTo(rightAfterStable)
         if (leftParsed.prerelease == null && rightParsed.prerelease != null) return 1
         if (leftParsed.prerelease != null && rightParsed.prerelease == null) return -1
         val leftSuffix = leftParsed.prerelease ?: emptyList()

@@ -2,6 +2,7 @@ package io.deepseekharness.mobile.runtime
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -150,6 +151,48 @@ class RuntimeHttpTest {
             null,
         ).forEach { value ->
             assertFalse(RuntimeHttp.contentRangeMatches(value, 128, 1000))
+        }
+    }
+
+    @Test
+    fun findsAnInstalledVersionByItsExactTag() {
+        val version = "0.4.8-mobile-759"
+        val bytes = """{"tag_name":"v$version","published_at":"2026-12-08T12:23:58Z"}""".toByteArray()
+        val http = http { request ->
+            assertEquals(
+                "https://api.github.com/repos/dphmoblie/deepseek-harness-android/releases/tags/v$version",
+                request.url.toString(),
+            )
+            response(request, bytes, bytes.size.toLong())
+        }
+        val release = http.releaseByVersion(version)
+        assertEquals("v$version", release?.tag)
+        assertEquals("2026-12-08T12:23:58Z", release?.publishedAt?.toString())
+    }
+
+    @Test
+    fun ignoresInvalidVersionsMissingTagsAndMismatchedTags() {
+        assertNull(http { error("invalid version must not make a request") }.releaseByVersion("../0.4.8"))
+        val missing = http { request -> response(request, byteArrayOf(), 0, code = 404) }
+        assertNull(missing.releaseByVersion("0.4.8"))
+        val bytes = """{"tag_name":"v0.4.7"}""".toByteArray()
+        val wrongTag = http { request -> response(request, bytes, bytes.size.toLong()) }
+        assertNull(wrongTag.releaseByVersion("0.4.8"))
+    }
+
+    @Test
+    fun rejectsFailedTagRequestsAndDoesNotFollowRedirects() {
+        for (status in listOf(302, 503)) {
+            var requests = 0
+            val http = http { request ->
+                requests++
+                response(request, byteArrayOf(), 0, code = status).newBuilder()
+                    .header("Location", "https://downloads.example.invalid/release")
+                    .build()
+            }
+            val failure = assertThrows(RuntimeFailure::class.java) { http.releaseByVersion("0.4.8") }
+            assertEquals("DOWNLOAD_HTTP_ERROR", failure.code)
+            assertEquals(1, requests)
         }
     }
 

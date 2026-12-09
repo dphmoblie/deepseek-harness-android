@@ -53,6 +53,16 @@ class RuntimeUpdatePolicyTest {
     }
 
     @Test
+    fun doesNotOfferAnUnorderedSameBaseBundledStableOverAMobileRuntime() {
+        val mobile = "0.4.8-mobile-759"
+        val installedDigest = "a".repeat(64)
+        val bundledDigest = "b".repeat(64)
+
+        assertFalse(RuntimeUpdatePolicy.isAvailable(runtimeId, mobile, installedDigest, runtimeId, "0.4.8", bundledDigest))
+        assertTrue(RuntimeUpdatePolicy.isAvailable(runtimeId, mobile, installedDigest, runtimeId, "0.4.9", bundledDigest))
+    }
+
+    @Test
     fun ignoresDifferentRuntimeIdsEqualVersionsAndUnavailableManifests() {
         assertFalse(RuntimeUpdatePolicy.isAvailable(runtimeId, "0.1.7", "a".repeat(64), "other", "0.1.8", "b".repeat(64)))
         assertFalse(RuntimeUpdatePolicy.isAvailable(runtimeId, "0.1.8", "a".repeat(64), runtimeId, "0.1.8", "b".repeat(64)))

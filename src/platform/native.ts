@@ -325,6 +325,7 @@ interface NativeRuntimePlugin {
   purgePluginData(options?: { packageName?: string }): Promise<unknown>
   /** 列出原生侧已知的运行时可用版本；结果由 TS 侧校验后再交给界面。 */
   listRuntimeReleases(): Promise<unknown>
+  checkRuntimeUpdate(): Promise<unknown>
   downloadRuntimeRelease(options: { manifestUrl: string; manifestSha256: string }): Promise<unknown>
   getAppUpdateLocalState(): Promise<unknown>
   getAppUpdateState(options?: { forceRefresh: boolean }): Promise<unknown>
@@ -820,6 +821,7 @@ function createNativeBridge(): RuntimeBridge {
       .then(validatePreserveDiscardResult),
     // 可用版本列表由原生侧给出：缺清单的条目只可展示，校验侧不允许它混成「可安装」。
     listRuntimeReleases: () => NativeRuntime.listRuntimeReleases().then(validateRuntimeReleaseList),
+    checkRuntimeUpdate: () => NativeRuntime.checkRuntimeUpdate().then(validateRuntimeReleaseList),
     downloadRuntimeRelease: (manifestUrl, manifestSha256) =>
       NativeRuntime.downloadRuntimeRelease({ manifestUrl, manifestSha256 }).then(() => undefined),
     getAppUpdateLocalState: () => NativeRuntime.getAppUpdateLocalState().then(validateAppUpdateState),

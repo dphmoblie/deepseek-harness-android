@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { beforeEachAppTest, bridge, openSettingsPage, readyState, runningState } from './__tests__/appTestHarness'
 import { APP_UPDATE_REMINDER_ENABLED_KEY } from './appUpdateReminder'
 import type { HarnessProgress, HarnessVersionsState } from './platform/harnessVersions'
-import type { RuntimeProgress, RuntimeSessionSnapshotState } from './platform/types'
+import type { RuntimeProgress, RuntimeReleaseList, RuntimeSessionSnapshotState } from './platform/types'
 
 vi.mock('./platform/native', () => ({ runtimeBridge: bridge }))
 vi.mock('./components/TerminalPanel', () => ({
@@ -127,6 +127,123 @@ describe('Ubuntu 运行时：独立在线更新', () => {
     manifestUrl: 'https://github.com/dphmoblie/deepseek-harness-android/releases/download/v0.4.7/runtime-manifest.json',
     manifestSha256: 'a'.repeat(64),
   }
+
+  const onlineRelease = {
+    version: '0.4.8-mobile-759',
+    manifestUrl: 'https://github.com/dphmoblie/deepseek-harness-android/releases/download/v0.4.8-mobile-759/runtime-manifest.json',
+    manifestSha256: 'b'.repeat(64),
+  }
+
+  it('首页发现在线更新后进入 Ubuntu 运行时页，由用户选择版本并确认', async () => {
+    const version = '0.4.8-mobile-800'
+    const onlineSource = {
+      manifestUrl: `https://github.com/dphmoblie/deepseek-harness-android/releases/download/v${version}/runtime-manifest.json`,
+      manifestSha256: 'c'.repeat(64),
+    }
+    bridge.getState.mockResolvedValue({ ...readyState, installedVersion: '0.4.8' })
+    bridge.install.mockResolvedValue({ autoSnapshot: { status: 'created', snapshotId } })
+    bridge.listRuntimeReleases.mockResolvedValue({ entries: [onlineRelease, { version, ...onlineSource }] })
+    let resolveCheck!: (releases: RuntimeReleaseList) => void
+    bridge.checkRuntimeUpdate.mockReturnValueOnce(new Promise<RuntimeReleaseList>(resolve => { resolveCheck = resolve }))
+
+    render(<App />)
+    expect(await screen.findByRole('button', { name: '打开对话' })).toBeEnabled()
+    await waitFor(() => expect(bridge.checkRuntimeUpdate).toHaveBeenCalled())
+    expect(screen.queryByRole('button', { name: '更新运行环境' })).toBeNull()
+
+    act(() => { resolveCheck({ entries: [onlineRelease] }) })
+    const update = await screen.findByRole('button', { name: '更新运行环境' })
+    expect(screen.queryByRole('dialog', { name: '更新 Ubuntu 运行环境' })).toBeNull()
+    expect(bridge.install).not.toHaveBeenCalled()
+    expect(bridge.listRuntimeReleases).not.toHaveBeenCalled()
+    fireEvent.click(update)
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Ubuntu 运行时' })).toBeVisible()
+    expect(bridge.getAppUpdateState).toHaveBeenCalledWith(true)
+    expect(bridge.listRuntimeReleases).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog', { name: '更新 Ubuntu 运行环境' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '仅更新运行环境' }))
+    const versions = await screen.findByRole('combobox', { name: '在线可用版本' })
+    fireEvent.change(versions, { target: { value: version } })
+    fireEvent.click(screen.getByRole('button', { name: '下载并更新运行环境' }))
+
+    const dialog = screen.getByRole('dialog', { name: '更新 Ubuntu 运行环境' })
+    expect(dialog).toHaveTextContent(`即将安装运行时 ${version}`)
+    expect(bridge.install).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认更新' }))
+
+    await waitFor(() => expect(bridge.install).toHaveBeenCalledWith(onlineSource))
+    expect(bridge.install).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText(`运行环境已更新 · 安装前已自动备份数据（${snapshotId}）`)).toBeVisible()
+    expect(bridge.downloadAppUpdate).not.toHaveBeenCalled()
+    expect(bridge.startHarness).not.toHaveBeenCalled()
+  })
+
+  it('关闭每日提醒时也先引导更新启动器', async () => {
+    bridge.getState.mockResolvedValue({ ...readyState, installedVersion: '0.4.8' })
+    bridge.checkRuntimeUpdate.mockResolvedValue({ entries: [onlineRelease] })
+    bridge.getAppUpdateState.mockResolvedValue({
+      installedVersion: '0.4.8',
+      installedVersionCode: 42,
+      channel: 'stable',
+      installAllowed: true,
+      available: { version: '0.4.9', bytes: 4096, sha256: 'b'.repeat(64), notes: '' },
+    })
+    render(<App />)
+
+    const update = await screen.findByRole('button', { name: '更新运行环境' })
+    expect(bridge.getAppUpdateState).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog', { name: '发现应用新版本' })).toBeNull()
+    fireEvent.click(update)
+
+    expect(await screen.findByRole('heading', { level: 1, name: '应用更新' })).toBeVisible()
+    expect(await screen.findByText('0.4.9 · 4.0 KB')).toBeVisible()
+    expect(bridge.getAppUpdateState).toHaveBeenCalledWith(true)
+    expect(bridge.listRuntimeReleases).not.toHaveBeenCalled()
+    expect(bridge.downloadAppUpdate).not.toHaveBeenCalled()
+    expect(bridge.installAppUpdate).not.toHaveBeenCalled()
+    expect(bridge.install).not.toHaveBeenCalled()
+  })
+
+  it('应用更新状态暂时查不到也可以前往运行时版本选择页', async () => {
+    bridge.checkRuntimeUpdate.mockResolvedValue({ entries: [onlineRelease] })
+    bridge.getAppUpdateState.mockRejectedValue(new Error('offline'))
+    bridge.getAppUpdateLocalState.mockRejectedValue(new Error('unavailable'))
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '更新运行环境' }))
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Ubuntu 运行时' })).toBeVisible()
+    expect(bridge.install).not.toHaveBeenCalled()
+  })
+
+  it('首页在线检查失败时仍可打开对话，恢复联网后重试', async () => {
+    bridge.checkRuntimeUpdate.mockRejectedValueOnce(new Error('offline'))
+    bridge.checkRuntimeUpdate.mockResolvedValue({ entries: [onlineRelease] })
+    render(<App />)
+
+    await waitFor(() => expect(bridge.checkRuntimeUpdate).toHaveBeenCalled())
+    expect(screen.getByRole('button', { name: '打开对话' })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: '更新运行环境' })).toBeNull()
+    expect(screen.queryByText('offline')).toBeNull()
+    expect(bridge.install).not.toHaveBeenCalled()
+
+    fireEvent(window, new Event('online'))
+    expect(await screen.findByRole('button', { name: '更新运行环境' })).toBeEnabled()
+    expect(bridge.checkRuntimeUpdate).toHaveBeenCalledTimes(2)
+  })
+
+  it('首页优先保留安装包内置更新入口', async () => {
+    bridge.getState.mockResolvedValue({ ...readyState, updateAvailable: true })
+    render(<App />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '更新运行环境' }))
+
+    expect(await screen.findByRole('dialog', { name: '更新 Ubuntu 运行环境' })).toBeVisible()
+    expect(bridge.checkRuntimeUpdate).not.toHaveBeenCalled()
+    expect(bridge.getAppUpdateState).not.toHaveBeenCalled()
+    expect(bridge.install).not.toHaveBeenCalled()
+  })
 
   async function openRuntimeUpdate(): Promise<void> {
     bridge.listRuntimeReleases.mockResolvedValue({ entries: [

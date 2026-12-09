@@ -224,6 +224,7 @@ export const bridge = {
   listHarnessReleases: vi.fn(),
   manageHarnessVersions: vi.fn(),
   listRuntimeReleases: vi.fn(),
+  checkRuntimeUpdate: vi.fn(),
   downloadRuntimeRelease: vi.fn(),
   getAppUpdateLocalState: vi.fn(),
   getAppUpdateState: vi.fn(),
@@ -773,6 +774,7 @@ export function beforeEachAppTest(): void {
   bridge.listHarnessReleases.mockResolvedValue({ entries: [] })
   bridge.manageHarnessVersions.mockResolvedValue({ active: 'bundled', bundledVersion: '0.2.0-rc.2', installed: [] })
   bridge.listRuntimeReleases.mockResolvedValue({ entries: [] })
+  bridge.checkRuntimeUpdate.mockResolvedValue({ entries: [] })
   bridge.downloadRuntimeRelease.mockResolvedValue(undefined)
   bridge.getAppUpdateLocalState.mockResolvedValue({
     installedVersion: '0.2.0',

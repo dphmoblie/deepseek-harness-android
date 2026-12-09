@@ -1025,6 +1025,16 @@ class MobileRuntimePlugin : Plugin() {
         execute(call) { JSObject().put("entries", RuntimeReleaseCatalog().list()) }
     }
 
+    /** 首页后台查询；只读取已安装清单，运行时切换后丢弃旧查询结果。 */
+    @PluginMethod
+    fun checkRuntimeUpdate(call: PluginCall) {
+        execute(call) {
+            val installed = controller.store.installedManifest()
+            val entries = installed?.let { RuntimeReleaseCatalog().checkUpdate(it) }
+            JSObject().put("entries", if (entries != null && controller.store.installedManifest() === installed) entries else JSONArray())
+        }
+    }
+
     /** 应用内桥权限；目录来自固定 npm registry，只返回版本与受控标签。 */
     @PluginMethod
     fun listHarnessReleases(call: PluginCall) {

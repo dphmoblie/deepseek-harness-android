@@ -2434,6 +2434,8 @@ export interface RuntimeBridge {
    * 界面要按「能不能装」分开渲染，而不是把列表里的每一项都当成可安装。
    */
   listRuntimeReleases: () => Promise<RuntimeReleaseList>
+  /** 检查已安装运行时的在线更新，最多返回一个可安装的候选。 */
+  checkRuntimeUpdate: () => Promise<RuntimeReleaseList>
   /** 应用自身的纯本地更新状态（绝不触网）：立即返回已安装版本、安装权限、已持久化频道与有效缓存。 */
   getAppUpdateLocalState: () => Promise<AppUpdateState>
   /** 应用自身的更新状态：已安装版本、当前频道，以及按频道过滤后是否有可用更新。 */

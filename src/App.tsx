@@ -874,6 +874,7 @@ const ACTION_WATCHDOG_MS = 45_000
 
 // 冷启动串行包含插件恢复（30s）、修复（90s）、预检（30s）与就绪等待（120s），另留清理余量。
 const HARNESS_START_TIMEOUT_MS = 6 * 60_000
+const RUNTIME_UPDATE_RECHECK_MS = 5 * 60_000
 
 /**
  * 安装/更新的看门狗。
@@ -1263,13 +1264,14 @@ interface ConversationScreenProps {
   /** 启动卡片上那一格按需求从「应用设置」换成「停止」：只管停 Harness 服务。 */
   onStop: () => void
   onOpenTerminal: () => void
+  onlineUpdateAvailable: boolean
   onUpdate: () => void
 }
 
-function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, settingsRestarting, onInstall, onLaunch, onOpenSession, onStop, onOpenTerminal, onUpdate }: ConversationScreenProps) {
+function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, settingsRestarting, onInstall, onLaunch, onOpenSession, onStop, onOpenTerminal, onlineUpdateAvailable, onUpdate }: ConversationScreenProps) {
   const installed = runtimeInstalled(runtime)
   const transitioning = runtimeTransitioning(runtime)
-  const updateAvailable = installed && runtime.updateAvailable && !transitioning
+  const updateAvailable = installed && (runtime.updateAvailable || onlineUpdateAvailable) && !transitioning
   const progress = runtime.totalBytes > 0
     ? Math.min(100, Math.round((runtime.downloadedBytes / runtime.totalBytes) * 100))
     : 0
@@ -1382,8 +1384,10 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
             </button>
           )}
           {updateAvailable && (
-            <button className="button button-primary button-cta-glow" type="button" onClick={onUpdate} disabled={busy !== null || versionBusy}>
-              <RefreshCw size={18} />{t("更新运行环境")}</button>
+            <button className="button button-primary button-cta-glow" type="button" onClick={onUpdate} disabled={busy !== null || versionBusy || settingsRestarting || runtime.phase === 'running' || runtime.phase === 'stopping'}>
+              {busy === 'runtime-update-check'
+                ? <><Loader2 className="spin" size={18} />{t("正在检查可用版本…")}</>
+                : <><RefreshCw size={18} />{t("更新运行环境")}</>}</button>
           )}
           {installed && !transitioning && busy !== 'launch' && (
             <button className="button button-primary button-cta-glow" type="button" onClick={() => onLaunch()} disabled={busy !== null || versionBusy || settingsRestarting}>
@@ -5523,6 +5527,49 @@ export function App() {
     requestRuntimeInstall({ manifestUrl: '', manifestSha256: '' }, null)
   }, [requestRuntimeInstall])
 
+  const runtimeUpdateCheckVersion = !booting && language !== null && !appDisclaimerOpen && !onboardingOpen &&
+    !firstRunPermissionsOpen && runtime.runnerAvailable && !runtime.updateAvailable
+    ? runtime.installedVersion
+    : undefined
+  const [onlineUpdateForVersion, setOnlineUpdateForVersion] = useState<string | null>(null)
+  const onlineRuntimeUpdateAvailable = onlineUpdateForVersion === runtimeUpdateCheckVersion
+  useEffect(() => {
+    if (runtimeUpdateCheckVersion === undefined) return
+    const installedVersion = runtimeUpdateCheckVersion
+    let active = true
+    let checking = false
+    let nextCheckAt = 0
+    const check = async (): Promise<void> => {
+      if (!active || checking || document.visibilityState === 'hidden' || Date.now() < nextCheckAt) return
+      checking = true
+      try {
+        const { entries } = await runtimeBridge.checkRuntimeUpdate()
+        const candidate = entries[0]
+        nextCheckAt = Date.now() + RUNTIME_UPDATE_RECHECK_MS
+        if (active) {
+          setOnlineUpdateForVersion(candidate?.manifestUrl && candidate.manifestSha256 && candidate.version !== installedVersion
+            ? installedVersion : null)
+        }
+      } catch {
+        // 失败后恢复联网或再次回到前台即可重试。
+      } finally {
+        checking = false
+      }
+    }
+    const recheck = () => { void check() }
+    // 延后到微任务，让 StrictMode 首次挂载的清理先取消重复检查。
+    void Promise.resolve().then(check)
+    document.addEventListener('visibilitychange', recheck)
+    window.addEventListener('focus', recheck)
+    window.addEventListener('online', recheck)
+    return () => {
+      active = false
+      document.removeEventListener('visibilitychange', recheck)
+      window.removeEventListener('focus', recheck)
+      window.removeEventListener('online', recheck)
+    }
+  }, [runtimeUpdateCheckVersion])
+
   const repairRuntime = useCallback(() => {
     if (versionOperationBusy) {
       notify(t("版本操作正在进行，请等待完成后再修复运行环境。"), 'error')
@@ -5588,9 +5635,37 @@ export function App() {
   const loadAppUpdate = useCallback((forceRefresh = true) => runtimeBridge.getAppUpdateState(forceRefresh), [])
   const loadAppUpdateLocal = useCallback(() => runtimeBridge.getAppUpdateLocalState(), [])
   const appUpdateReminder = useAppUpdateReminder(language !== null && !booting && !appDisclaimerOpen && !onboardingOpen && !firstRunPermissionsOpen, loadAppUpdate)
-  const { changeChannel } = appUpdateReminder
+  const { changeChannel, dismiss: dismissAppUpdateReminder } = appUpdateReminder
   const setAppUpdateChannel = useCallback((channel: AppUpdateChannel) => changeChannel(() => runtimeBridge.setAppUpdateChannel(channel)), [changeChannel])
   const openAppUpdateInstallSettings = useCallback(() => runtimeBridge.openAppUpdateInstallSettings(), [])
+  const openAppUpdate = useCallback(() => {
+    dismissAppUpdateReminder()
+    if (activeViewRef.current === 'versions-update') return
+    if (activeViewRef.current === 'conversation') setActiveView('settings')
+    // 保留父页，让系统返回键先回版本管理。
+    setActiveView('versions')
+    setActiveView('versions-update')
+  }, [dismissAppUpdateReminder, setActiveView])
+
+  const requestLauncherRuntimeUpdate = useCallback(() => {
+    if (runtime.updateAvailable) {
+      requestRuntimeUpdate()
+      return
+    }
+    if (!onlineRuntimeUpdateAvailable) return
+    void run('runtime-update-check', async isCurrent => {
+      // 用户主动点更新时也检查启动器。每日提醒开关只影响提醒弹窗。
+      const appUpdate = await withBridgeTimeout(loadAppUpdate(), BOOT_STATE_TIMEOUT_MS)
+        .catch(() => withBridgeTimeout(loadAppUpdateLocal(), BOOT_STATE_TIMEOUT_MS).catch(() => null))
+      if (!isCurrent() || activeViewRef.current !== 'conversation') return
+      if (appUpdate?.available) {
+        openAppUpdate()
+      } else {
+        setActiveView('settings')
+        setActiveView('environment')
+      }
+    })
+  }, [loadAppUpdate, loadAppUpdateLocal, onlineRuntimeUpdateAvailable, openAppUpdate, requestRuntimeUpdate, run, runtime.updateAvailable, setActiveView])
 
   /**
    * 真正的打开流程。
@@ -6525,7 +6600,7 @@ export function App() {
   const screen = (() => {
     switch (activeView) {
       case 'conversation':
-        return <ConversationScreen busy={busy} harnessVersionBusy={versionOperationBusy} keepAlive={keepAlive} runtime={runtime} settingsRestarting={settingsRestarting} onInstall={installRuntime} onLaunch={() => launchHarness()} onOpenSession={launchHarness} onStop={stopRuntime} onOpenTerminal={() => setActiveView('terminal')} onUpdate={requestRuntimeUpdate} />
+        return <ConversationScreen busy={busy} harnessVersionBusy={versionOperationBusy} keepAlive={keepAlive} runtime={runtime} settingsRestarting={settingsRestarting} onInstall={installRuntime} onLaunch={() => launchHarness()} onOpenSession={launchHarness} onStop={stopRuntime} onOpenTerminal={() => setActiveView('terminal')} onlineUpdateAvailable={onlineRuntimeUpdateAvailable} onUpdate={requestLauncherRuntimeUpdate} />
       case 'sessions':
         return <SessionManager disabled={settingsRestarting} onBack={() => backToView('conversation')} onOpenHarness={launchHarness} />
       case 'companion':
@@ -6702,14 +6777,8 @@ export function App() {
       {appUpdateReminder.available !== null && (
         <AppUpdateReminderDialog
           version={appUpdateReminder.available.version}
-          onDismiss={appUpdateReminder.dismiss}
-          onUpdate={() => {
-            appUpdateReminder.dismiss()
-            if (activeView === 'versions-update') return
-            // 从提醒直达详情时也保留父页，让系统返回键先回版本管理。
-            setActiveView('versions')
-            setActiveView('versions-update')
-          }}
+          onDismiss={dismissAppUpdateReminder}
+          onUpdate={openAppUpdate}
         />
       )}
 

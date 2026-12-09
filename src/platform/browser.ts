@@ -845,6 +845,7 @@ export function createBrowserBridge(): RuntimeBridge {
     listHarnessReleases: () => Promise.reject(new Error('浏览器模式下没有 Harness 版本目录')),
     manageHarnessVersions: () => Promise.reject(new Error('浏览器模式下不能管理 Harness 版本')),
     listRuntimeReleases: (): Promise<RuntimeReleaseList> => Promise.reject(new Error('浏览器模式下没有更新渠道')),
+    checkRuntimeUpdate: (): Promise<RuntimeReleaseList> => Promise.resolve({ entries: [] }),
     downloadRuntimeRelease: (): Promise<void> => Promise.reject(new Error('浏览器模式下不能下载运行时')),
     getAppUpdateLocalState: (): Promise<AppUpdateState> =>
       Promise.reject(new Error('浏览器模式下没有应用更新')),

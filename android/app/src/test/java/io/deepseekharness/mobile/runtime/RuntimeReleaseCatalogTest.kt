@@ -1,0 +1,165 @@
+package io.deepseekharness.mobile.runtime
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import java.net.URI
+
+class RuntimeReleaseCatalogTest {
+    private val stable = Release("0.4.8", "2026-12-08T09:38:44Z", 'a', hasApk = true)
+    private val standalone = Release("0.4.8-mobile-759", "2026-12-08T12:45:03Z", 'b')
+    private val requests = mutableListOf<String>()
+    private val tagLookups = mutableListOf<String>()
+
+    @Test
+    fun offersTheSameBaseStandaloneUpdateRegardlessOfCatalogOrder() {
+        val entries = catalog(stable, standalone).checkUpdate(stable.manifest())
+
+        assertEquals(1, entries.length())
+        val update = entries.getJSONObject(0)
+        assertEquals(standalone.version, update.getString("version"))
+        assertEquals(standalone.manifestUrl, update.getString("manifestUrl"))
+        assertEquals(MANIFEST_DIGEST, update.getString("manifestSha256"))
+        assertEquals(listOf(standalone.version), requests)
+    }
+
+    @Test
+    fun skipsTheOlderStableReleaseAfterInstallingTheStandaloneUpdate() {
+        val entries = catalog(stable, standalone).checkUpdate(standalone.manifest())
+
+        assertEquals(0, entries.length())
+        assertEquals(emptyList<String>(), requests)
+    }
+
+    @Test
+    fun skipsSameBaseApkPreviewsEvenWhenTheyWerePublishedLater() {
+        val apkPreview = standalone.copy(hasApk = true)
+
+        assertEquals(0, catalog(stable, apkPreview).checkUpdate(stable.manifest()).length())
+        assertEquals(emptyList<String>(), requests)
+    }
+
+    @Test
+    fun requiresPublicationDatesForSameBaseStableAndMobileUpdates() {
+        val preview = standalone.copy(publishedAt = "invalid timestamp")
+
+        assertEquals(0, catalog(stable, preview).checkUpdate(stable.manifest()).length())
+        assertEquals(0, catalog(standalone).checkUpdate(stable.manifest()).length())
+        assertEquals(emptyList<String>(), requests)
+    }
+
+    @Test
+    fun prefersNumericMobileRevisionsAndChecksOnlyPotentialUpdates() {
+        val older = Release("0.4.8-mobile-76", "2026-12-08T12:48:03Z", 'c')
+        val next = Release("0.4.8-mobile-1000", "2026-12-08T12:47:03Z", 'd')
+
+        val intermediate = Release("0.4.8-mobile-761", "2026-12-08T12:49:03Z", 'e')
+        val entries = catalog(older, stable, standalone, intermediate, next).checkUpdate(standalone.manifest())
+
+        assertEquals(next.version, entries.getJSONObject(0).getString("version"))
+        assertEquals(listOf(next.version), requests)
+    }
+
+    @Test
+    fun rejectsUnchangedArchivesAndInconsistentManifestsBeforeOfferingAnUpdate() {
+        val unchanged = Release("0.4.12", "2026-12-08T12:49:03Z", 'a')
+        val wrongVersion = Release("0.4.11", "2026-12-08T12:48:03Z", 'c', manifestVersion = "0.4.9")
+        val wrongArchive = Release("0.4.10", "2026-12-08T12:47:03Z", 'd', manifestArchiveSize = 22)
+        val wrongRuntime = Release("0.4.9", "2026-12-08T12:46:03Z", 'e', manifestRuntimeId = "other")
+
+        val entries = catalog(stable, unchanged, wrongVersion, wrongArchive, wrongRuntime, standalone)
+            .checkUpdate(stable.manifest())
+
+        assertEquals(standalone.version, entries.getJSONObject(0).getString("version"))
+        assertEquals(listOf(wrongVersion.version, wrongArchive.version, wrongRuntime.version, standalone.version), requests)
+    }
+
+    @Test
+    fun sameBasePublishedBeforeStableCannotStartAnUpdateCycle() {
+        val earlyPreview = Release("0.4.8-mobile-760", "2026-12-08T08:00:00Z", 'c', hasApk = true)
+        val earlyStandalone = Release("0.4.8-mobile-761", "2026-12-08T08:10:00Z", 'd')
+        val catalog = catalog(earlyPreview, earlyStandalone, stable, standalone)
+
+        for (installed in listOf(earlyPreview, earlyStandalone, stable)) {
+            val entries = catalog.checkUpdate(installed.manifest())
+            assertEquals(standalone.version, entries.getJSONObject(0).getString("version"))
+        }
+        assertEquals(0, catalog.checkUpdate(standalone.manifest()).length())
+    }
+
+    @Test
+    fun findsInstalledStableByTagOutsideTheBoundedCatalog() {
+        val previewRows = (1 until GitHubReleases.MAX_RELEASES).map { index ->
+            val build = 1000 + index
+            Release("0.4.8-mobile-$build", "2026-12-08T12:00:00Z", 'c', hasApk = true)
+        }
+        val catalog = catalog(*(previewRows + standalone).toTypedArray(), tagFallback = listOf(stable))
+
+        assertEquals(standalone.version, catalog.checkUpdate(stable.manifest()).getJSONObject(0).getString("version"))
+        assertEquals(listOf(stable.version), tagLookups)
+        assertEquals(listOf(standalone.version), requests)
+    }
+
+    private fun catalog(
+        vararg releases: Release,
+        tagFallback: List<Release> = emptyList(),
+    ): RuntimeReleaseCatalog = RuntimeReleaseCatalog(
+        catalogBytes = { JSONArray(releases.map { it.toJson() }).toString().toByteArray() },
+        releaseByVersion = { version ->
+            tagLookups += version
+            tagFallback.firstOrNull { it.version == version }?.let {
+                GitHubReleases.parseSingleRelease(it.toJson().toString().toByteArray())
+            }
+        },
+        fetchManifest = { asset ->
+            val release = releases.single { it.manifestUrl == asset.url }
+            requests += release.version
+            release.manifest()
+        },
+    )
+
+    private data class Release(
+        val version: String,
+        val publishedAt: String,
+        val digestChar: Char,
+        val hasApk: Boolean = false,
+        val manifestVersion: String = version,
+        val manifestArchiveSize: Long = 10,
+        val manifestRuntimeId: String = "ubuntu-24.04-arm64-deepseek-harness",
+    ) {
+        private val url = "${GitHubReleases.DOWNLOAD_URL_PREFIX}v$version"
+        private val rootfsUrl = "$url/rootfs.bundle"
+        private val rootfsDigest = digestChar.toString().repeat(64)
+        val manifestUrl = "$url/runtime-manifest.json"
+
+        fun toJson(): JSONObject {
+            val assets = JSONArray()
+                .put(asset("runtime-manifest.json", manifestUrl, MANIFEST_DIGEST, 512))
+                .put(asset("rootfs.bundle", rootfsUrl, rootfsDigest, 10))
+            // Even an APK without a usable download digest is still an APK release.
+            if (hasApk) assets.put(JSONObject().put("name", "app-release.apk"))
+            return JSONObject().put("tag_name", "v$version").put("published_at", publishedAt)
+                .put("assets", assets)
+        }
+
+        fun manifest(): RuntimeManifest = RuntimeManifest(
+            rawBytes = byteArrayOf(),
+            runtimeId = manifestRuntimeId,
+            version = manifestVersion,
+            architecture = "arm64-v8a",
+            rootfs = RootfsArtifact(URI(rootfsUrl), rootfsDigest, manifestArchiveSize, 20, RootfsCompression.GZIP),
+            shellArgv = listOf("/bin/bash", "--login"),
+            harnessArgv = listOf("/usr/local/bin/dsh", "web", "--host", "127.0.0.1", "--port", "3080"),
+            harnessUri = URI("http://127.0.0.1:3080"),
+            harnessPort = 3080,
+        )
+
+        private fun asset(name: String, url: String, hash: String, size: Long): JSONObject = JSONObject()
+            .put("name", name).put("browser_download_url", url).put("digest", "sha256:$hash").put("size", size)
+    }
+
+    private companion object {
+        val MANIFEST_DIGEST = "f".repeat(64)
+    }
+}

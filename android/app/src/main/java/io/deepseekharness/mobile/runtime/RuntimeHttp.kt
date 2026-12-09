@@ -52,10 +52,19 @@ class RuntimeHttp internal constructor(
         return withResponse(URI(source)) { response, input -> readCatalog(response, input, limit) }
     }
 
-    internal fun latestStableRelease(): GitHubReleases.Release? =
-        withResponse(URI(GitHubReleases.LATEST_STABLE_URL)) { response, input ->
+    internal fun latestStableRelease(): GitHubReleases.Release? = readRelease(GitHubReleases.LATEST_STABLE_URL)
+
+    internal fun releaseByVersion(version: String): GitHubReleases.Release? {
+        if (!GitHubReleases.isIdentifier(version)) return null
+        // CI 对正式版、移动预览版和独立运行时均使用 v 前缀。标签出窗时只补查这一个请求。
+        val tag = "v$version"
+        return readRelease(GitHubReleases.TAG_URL_PREFIX + tag, followRedirects = false)?.takeIf { it.tag == tag }
+    }
+
+    private fun readRelease(url: String, followRedirects: Boolean = true): GitHubReleases.Release? =
+        withResponse(URI(url), followRedirects = followRedirects) { response, input ->
             if (response.code == 404) null
-            else GitHubReleases.parseLatestStable(readCatalog(response, input, GITHUB_CATALOG_LIMIT))
+            else GitHubReleases.parseSingleRelease(readCatalog(response, input, GITHUB_CATALOG_LIMIT))
         }
 
     private fun readCatalog(response: Response, input: InputStream, limit: Int): ByteArray {
@@ -354,6 +363,7 @@ class RuntimeHttp internal constructor(
     private fun <T> withResponse(
         source: URI,
         rangeStart: Long? = null,
+        followRedirects: Boolean = true,
         consume: (Response, InputStream) -> T,
     ): T {
         var current = source
@@ -373,7 +383,7 @@ class RuntimeHttp internal constructor(
             }
             try {
                 client.newCall(request).execute().use { response ->
-                    if (response.code in REDIRECT_CODES) {
+                    if (followRedirects && response.code in REDIRECT_CODES) {
                         if (redirectCount == MAX_REDIRECTS) {
                             throw RuntimeFailure("DOWNLOAD_REDIRECT_LIMIT", "下载重定向次数过多")
                         }

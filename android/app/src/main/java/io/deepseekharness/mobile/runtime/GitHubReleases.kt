@@ -3,6 +3,8 @@ package io.deepseekharness.mobile.runtime
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.time.Instant
+import java.time.format.DateTimeParseException
 
 /**
  * GitHub 发布目录的共用解析：运行时镜像与应用自身 APK 走同一套有界校验。
@@ -11,14 +13,17 @@ import org.json.JSONObject
  * 不需要设备，也不会碰真实网络。
  */
 internal object GitHubReleases {
+    private const val RELEASES_API = "https://api.github.com/repos/dphmoblie/deepseek-harness-android/releases"
+
     /**
      * 版本目录地址。
      *
      * 必须与 [RuntimeHttp.catalogBytes] 的白名单**逐字一致**：目录来源只有这一处，
      * 前端不能左右它，实测地址也不进审计或诊断日志。
      */
-    const val URL = "https://api.github.com/repos/dphmoblie/deepseek-harness-android/releases?per_page=30"
-    const val LATEST_STABLE_URL = "https://api.github.com/repos/dphmoblie/deepseek-harness-android/releases/latest"
+    const val URL = "$RELEASES_API?per_page=30"
+    const val LATEST_STABLE_URL = "$RELEASES_API/latest"
+    const val TAG_URL_PREFIX = "$RELEASES_API/tags/"
 
     /** 一次目录请求最多解析的发布数：目录只会越来越长，处理量必须有界。 */
     const val MAX_RELEASES = 20
@@ -36,7 +41,13 @@ internal object GitHubReleases {
     data class Asset(val name: String, val url: String, val sha256: String, val bytes: Long)
 
     /** 一个发布；[notes] 是 release body 原文，截断由调用方按自己的上限处理。 */
-    data class Release(val tag: String, val notes: String, val assets: List<Asset>)
+    data class Release(
+        val tag: String,
+        val notes: String,
+        val assets: List<Asset>,
+        val publishedAt: Instant?,
+        val hasApkAssets: Boolean,
+    )
 
     data class Catalog(val releases: List<Release>, val mayHaveMore: Boolean)
 
@@ -67,7 +78,7 @@ internal object GitHubReleases {
         return Catalog(releases, mayHaveMore = array.length() >= MAX_RELEASES)
     }
 
-    fun parseLatestStable(bytes: ByteArray): Release? {
+    fun parseSingleRelease(bytes: ByteArray): Release? {
         val json = try {
             JSONObject(bytes.toString(Charsets.UTF_8))
         } catch (error: JSONException) {
@@ -79,7 +90,23 @@ internal object GitHubReleases {
     private fun parseRelease(json: JSONObject): Release? {
         val tag = json.optString("tag_name", "").trim()
         if (tag.isEmpty()) return null
-        return Release(tag = tag, notes = json.optString("body", ""), assets = assets(json))
+        val publishedAt = (json.opt("published_at") as? String)?.takeIf { it.length in 20..35 }?.let { date ->
+            try {
+                Instant.parse(date)
+            } catch (_: DateTimeParseException) {
+                null
+            }
+        }
+        val rawAssets = json.optJSONArray("assets") ?: JSONArray()
+        return Release(
+            tag = tag,
+            notes = json.optString("body", ""),
+            assets = assets(rawAssets),
+            publishedAt = publishedAt,
+            hasApkAssets = (0 until rawAssets.length()).any { index ->
+                rawAssets.optJSONObject(index)?.optString("name")?.endsWith(".apk", ignoreCase = true) == true
+            },
+        )
     }
 
     /**
@@ -98,8 +125,7 @@ internal object GitHubReleases {
      * 单条资产不合格只丢它自己：同一个 release 里其它资产仍然可用。
      * `digest` 是 GitHub 现代接口才有的字段，缺失即「没有可校对的摘要」，直接不采信。
      */
-    private fun assets(json: JSONObject): List<Asset> {
-        val array = json.optJSONArray("assets") ?: return emptyList()
+    private fun assets(array: JSONArray): List<Asset> {
         val assets = ArrayList<Asset>(array.length())
         for (index in 0 until array.length()) {
             val item = array.optJSONObject(index) ?: continue

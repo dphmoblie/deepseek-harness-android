@@ -193,7 +193,7 @@ class AppReleaseCatalogTest {
         var latest = release(tag)
         val catalog = AppReleaseCatalog(
             latestStableRelease = {
-                GitHubReleases.parseLatestStable(latest.toString().toByteArray())
+                GitHubReleases.parseSingleRelease(latest.toString().toByteArray())
             },
             catalogBytes = { releases.toString().toByteArray() },
         )
@@ -231,7 +231,7 @@ class AppReleaseCatalogTest {
         val catalog = AppReleaseCatalog(
             latestStableRelease = {
                 latestChecks++
-                GitHubReleases.parseLatestStable(stable)
+                GitHubReleases.parseSingleRelease(stable)
             },
             catalogBytes = { previews.toString().toByteArray() },
         )
@@ -247,7 +247,7 @@ class AppReleaseCatalogTest {
         repeat(GitHubReleases.MAX_RELEASES - 1) { index -> releases.put(release("v0.3.0-mobile-" + (index + 1))) }
         var latestChecks = 0
         val catalog = AppReleaseCatalog(
-            latestStableRelease = { latestChecks++; GitHubReleases.parseLatestStable(release("v0.4.0").toString().toByteArray()) },
+            latestStableRelease = { latestChecks++; GitHubReleases.parseSingleRelease(release("v0.4.0").toString().toByteArray()) },
             catalogBytes = { releases.toString().toByteArray() },
         )
         assertEquals("0.4.0", catalog.availableRelease(installed, AppUpdateChannel.STABLE)?.version)
