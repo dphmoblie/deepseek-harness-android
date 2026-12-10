@@ -6,6 +6,7 @@ import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel
+import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -124,7 +125,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
     internal fun purgePluginData(packageName: String? = null): RuntimeCleanupOutcome? =
         PluginDataPurge(home).purge(packageName)
 
-    fun recoverIfNeeded() {
+    fun recoverIfNeeded(): Boolean {
         // 运行时升级通常不会留下 transaction.json：它会重建 profiles 清单，但保留
         // plugin-manager/state-snapshot.json。只检查事务文件会跳过正常升级后的状态回填，
         // 结果是市场插件本体还在保留区，清单却没有插件名，后续 repair 也无法接回链接。
@@ -151,7 +152,9 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
                 recoveryFailed = 1
                 throw error
             }
+            return true
         }
+        return false
     }
 
     /** 更新或切换前收拢外部市场安装的插件；失败则保留当前环境，不继续覆盖 rootfs。 */
@@ -177,7 +180,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
      *   覆盖而不再取历史最大值（否则重装好插件后再修一次，界面还会停在上一轮的「缺失 N 个」）；
      *   失败也会**抛出**而不是吞掉，让界面能如实回显失败原因。
      */
-    fun repairInstalledIfNeeded(explicit: Boolean = false) {
+    fun repairInstalledIfNeeded(explicit: Boolean = false, checkBundled: Boolean = false) {
         val generation = installedGeneration()
         // 自愈路径读不到清单就直接放弃；用户主动修复继续往下走，由 run() 抛出受控错误码
         // （例如 RUNTIME_NOT_INSTALLED），而不是按钮点下去毫无反应。
@@ -192,6 +195,23 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
             explicit = explicit,
         )
         if (!attempt) return
+        if (checkBundled && !explicit && !lockWriteFailed && recoveryStatus == "none") {
+            val manifest = store.installedManifest() ?: return
+            BundledPluginInventory.verifiedCount(store.currentRoot, manifest) {
+                appContext.assets.open("support/mobile-profile.example.json").bufferedReader().use { reader ->
+                    RuntimeManifest.readBundleNames(JSONObject(reader.readText()))
+                }
+            }?.let { count ->
+                // 下一次仍看磁盘，进程存活期间也能发现新出现的插件版本目录。
+                lockStatus = "ok"
+                lockChecked = count
+                store.diagnostics.record(
+                    DiagnosticLevel.INFO, DiagnosticEvent.REPAIR,
+                    mapOf("result" to "skipped", "reason" to "bundled-verified", "plugins" to count.toString()),
+                )
+                return
+            }
+        }
         try {
             val summary = run("repair", null, null, null)
             if (generation != null) repairedGeneration = generation

@@ -400,6 +400,7 @@ supportedArchitectures:
 # （allowUnusedPatches 默认 false），这正是我们要的信号：升级必须重新生成补丁，而不是静默失效。
 # peer 关系不进键名：peer 只体现在 pnpm-lock.yaml 的 snapshot 键与 .pnpm 虚拟目录名里。
 patchedDependencies:
+  '@deepseek-ai/dsh-app-boot@0.2.2-rc.5': patches/@deepseek-ai__dsh-app-boot@0.2.2-rc.5.patch
   '@earendil-works/pi-ai@1.3.0': patches/@earendil-works__pi-ai@1.3.0.patch
   '@deepseek-ai/dsh-fs-local@0.2.2-rc.5': patches/@deepseek-ai__dsh-fs-local@0.2.2-rc.5.patch
   '@deepseek-ai/dsh-attachment-local@0.2.2-rc.5': patches/@deepseek-ai__dsh-attachment-local@0.2.2-rc.5.patch

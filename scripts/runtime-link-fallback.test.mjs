@@ -10,7 +10,7 @@
 // 仓库用既有的 pnpm 补丁通道（`scripts/runtime-profile/pnpm-workspace.yaml` 的
 // `patchedDependencies`）给这两处加了 rename 回退。本文件是三件事的防线：
 //   1. 补丁在通道里登记正确、且版本键跟着 dsh 版本钉走（升级不改补丁会被立刻发现）；
-//   2. 补丁文件本身只改到回退必需的行（最小化），且带 EACCES / EPERM / EXDEV 判定；
+//   2. 补丁文件本身只改到必需的行（最小化），且写入回退带 EACCES / EPERM / EXDEV 判定；
 //   3. 从 `scripts/runtime-profile/node_modules` 里取出**运行时实际加载的那一份**被修补模块，
 //      把它的 `node:fs/promises` 换成 `link` 抛错的桩，驱动两条写入路径断言行为：
 //      回退生效、目标内容正确、`createIfAbsent` 语义仍在、其它 errno 不被吞掉。
@@ -33,6 +33,7 @@ import { test } from 'node:test'
 import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import { runInNewContext } from 'node:vm'
 
 const runtimeProfile = path.join(import.meta.dirname, 'runtime-profile')
 const virtualStore = path.join(runtimeProfile, 'node_modules', '.pnpm')
@@ -91,6 +92,20 @@ const PATCHED_PACKAGES = [
       'function cacheControlFor(target, distRoot, distIndex) {',
       'if (target === distRoot || target === distIndex) return "no-cache";',
       'return "public, max-age=31536000, immutable";',
+    ],
+  },
+  {
+    name: '@deepseek-ai/dsh-app-boot',
+    kind: 'resolution-cache',
+    key: '@deepseek-ai/dsh-app-boot@0.2.2-rc.5',
+    patchFile: '@deepseek-ai__dsh-app-boot@0.2.2-rc.5.patch',
+    marker: 'installationDirectories.set(resolution, realDirs)',
+    entry: 'compileResolution',
+    addedLines: [
+      'const installationPaths = new Set();',
+      'if (!isPackagedExecutable()) installationDirectories.set(resolution, realDirs);',
+      'const realDir = known?.startsWith("/opt/dsh/node_modules/") ? known : canonicalPath(entry.packageDir, installation);',
+      'for (const prefix of prefixes(entry.packageDir, realDir)) installationPaths.add(prefix);',
     ],
   },
 ]
@@ -216,7 +231,7 @@ async function loadPatchedModule(t, patchedPackage) {
   return { patched, linkControl: stub.linkControl, sourceFile }
 }
 
-test('补丁通道登记了 3 个运行时补丁（2 个写入回退 + 1 个静态缓存头），且键跟着 dsh 版本钉走', () => {
+test('补丁通道登记了 4 个运行时补丁（2 个写入回退、1 个静态缓存头、1 个解析缓存），且键跟着 dsh 版本钉走', () => {
   const workspace = fs.readFileSync(path.join(runtimeProfile, 'pnpm-workspace.yaml'), 'utf8')
   const lockfile = fs.readFileSync(path.join(runtimeProfile, 'pnpm-lock.yaml'), 'utf8')
   const runtimePackage = JSON.parse(fs.readFileSync(path.join(runtimeProfile, 'package.json'), 'utf8'))
@@ -272,6 +287,76 @@ test('补丁通道登记了 3 个运行时补丁（2 个写入回退 + 1 个静�
     assert.equal(lockEntry[1], digest, `pnpm-lock.yaml 里 ${key} 的补丁哈希与补丁文件内容不一致，需要重新 install`)
     assert.ok(lockfile.includes(`patch_hash=${digest}`), `pnpm-lock.yaml 里没有 patch_hash=${digest} 的已打补丁快照`)
   }
+})
+
+test('每次创建解析表都重新检查安装目录；虚拟路径和访客文件系统失败时走原解析', t => {
+  if (!fs.existsSync(virtualStore)) { t.skip('未安装 runtime-profile 依赖'); return }
+  const { name, marker } = patchedPackage('@deepseek-ai/dsh-app-boot')
+  const source = fs.readFileSync(installedSourceFor(name, '0.2.2-rc.5', marker), 'utf8')
+  assert.ok(source.includes(marker), '需要先安装当前锁文件中的解析补丁')
+  const implementation = source.slice(source.indexOf('function canonicalPath('), source.indexOf('function computeProfileLayer'))
+  const root = '/opt/dsh/node_modules/'
+  const packageDir = root + 'linked'
+  let target, nativeResult, packaged
+  const nativeCalls = []
+  const jsCalls = []
+  const realpathSync = value => {
+    jsCalls.push(value)
+    if (value !== packageDir) return value
+    if (target === null) throw Error('ENOENT')
+    return target
+  }
+  realpathSync.native = value => {
+    nativeCalls.push(value)
+    if (nativeResult === null) throw Error('ENOENT')
+    return nativeResult
+  }
+  const { compile, collected } = runInNewContext(implementation + '\n({ compile: compileResolution, collected: installationDirectories })', {
+    resolve: path.posix.resolve, sep: '/', realpathSync, isPackagedExecutable: () => packaged,
+  })
+  const table = {
+    profilesDir: '/profiles', localPackageNames: [], linkedRoots: [],
+    entries: [
+      { name: 'core', packageDir, scope: 'installation' },
+      { name: 'local', packageDir: root + 'local', scope: 'profile' },
+      { name: 'proc', packageDir: '/proc/self/fd/1', scope: 'installation' },
+    ],
+  }
+  // 同一解析器重新生成时链接已改目标；PRoot 也可能返回宿主路径或拒绝 libc 的 realpath。
+  for (const [native, fallback, virtual, wantNative, wantJs] of [
+    [root + 'one', root + 'one', false, 1, 0],
+    [root + 'two', root + 'two', false, 1, 0],
+    ['/data/user/0/app/files/one', root + 'two', false, 1, 1],
+    [null, root + 'two', false, 1, 1],
+    [null, null, false, 1, 1],
+    [null, root + 'three', true, 0, 1],
+  ]) {
+    nativeResult = native
+    target = fallback
+    packaged = virtual
+    nativeCalls.length = 0
+    jsCalls.length = 0
+    const result = compile(table)
+    assert.equal(result.entries.get('core').realDir, target ?? packageDir)
+    assert.ok(result.installationPaths.includes((target ?? packageDir) + '/'))
+    assert.deepEqual(nativeCalls, wantNative ? [packageDir] : [])
+    assert.equal(jsCalls.filter(value => value === packageDir).length, wantJs)
+  }
+  packaged = false
+  nativeResult = root + 'new-target'
+  const previousTarget = root + 'old-target'
+  collected.set(table, new Map([['core', previousTarget], ['local', previousTarget], ['proc', previousTarget]]))
+  nativeCalls.length = 0
+  const reused = compile(table)
+  assert.deepEqual(nativeCalls, [])
+  assert.equal(reused.entries.get('core').realDir, previousTarget)
+  assert.ok(reused.installationPaths.includes(previousTarget + '/'))
+  assert.notEqual(reused.entries.get('local').realDir, previousTarget)
+  assert.notEqual(reused.entries.get('proc').realDir, previousTarget)
+  // 新生成的解析表与传到 worker 的副本都没有上一份对象的关联。
+  assert.equal(compile({ ...table }).entries.get('core').realDir, nativeResult)
+  collected.set(table, new Map([['core', '/data/user/0/app/files/one']]))
+  assert.equal(compile(table).entries.get('core').realDir, nativeResult)
 })
 
 test('dsh-fs-local：link 被拒时回退 rename 新建文件，且 createIfAbsent 语义与其它 errno 不变', async t => {

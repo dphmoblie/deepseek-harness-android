@@ -1296,35 +1296,7 @@ class RuntimeStore(context: Context) {
     }
 
     fun writeInstalledManifest(destination: File, manifest: RuntimeManifest) {
-        val bytes = JSONObject()
-            .put("schemaVersion", 1)
-            .put("runtimeId", manifest.runtimeId)
-            .put("version", manifest.version)
-            .put("architecture", manifest.architecture)
-            .put(
-                "rootfs",
-                JSONObject()
-                    // The signed download URL is deliberately not persisted in guest-visible metadata.
-                    .put("url", "https://installed.invalid/rootfs")
-                    .put("sha256", manifest.rootfs.sha256)
-                    .put("compressedBytes", manifest.rootfs.compressedBytes)
-                    .put("extractedBytes", manifest.rootfs.extractedBytes)
-                    .put("compression", manifest.rootfs.compression.wireValue),
-            )
-            .put(
-                "entrypoints",
-                JSONObject()
-                    .put("shell", JSONArray(manifest.shellArgv))
-                    .put("harness", JSONArray(manifest.harnessArgv)),
-            )
-            .put("harnessUrl", manifest.harnessUri.toASCIIString())
-            // 展示字段：装上的是哪个 dsh 版本，版本列表不必进访客读包内 package.json 就能显示。
-            .apply { manifest.dshVersion?.let { put("dshVersion", it) } }
-            .toString()
-            .toByteArray(Charsets.UTF_8)
-        if (bytes.size > RuntimeLimits.MAX_MANIFEST_BYTES) {
-            throw RuntimeFailure("MANIFEST_SIZE_INVALID", "运行时元数据超过限制")
-        }
+        val bytes = manifest.installedMetadataBytes()
         FileChannel.open(
             destination.toPath(),
             StandardOpenOption.CREATE_NEW,

@@ -126,6 +126,35 @@ def generateAuthPreloadAsset = tasks.register('generateAuthPreloadAsset', Sync) 
     }
 }
 
+// 使用冻结安装的同一份 pnpm 补丁产物，供单启动器更新已安装的旧运行时。
+def dshAppBootPatchSource = new File(
+    appSourceRoot,
+    'scripts/runtime-profile/node_modules/.pnpm/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js',
+)
+def dshAppBootPatchSha256 = '517a58d9470a2d68f5d4af1332554e5f95d8459984455a553ad04a3fae7df4e3'
+if (!dshAppBootPatchSource.isFile() || dshAppBootPatchSource.length() == 0L) {
+    throw new GradleException("Required dsh-app-boot patch source is missing: ${dshAppBootPatchSource}")
+}
+def dshAppBootPatchBytes = dshAppBootPatchSource.bytes
+def dshAppBootPatchDigest = java.security.MessageDigest.getInstance('SHA-256')
+    .digest(dshAppBootPatchBytes)
+    .collect { String.format('%02x', it & 0xff) }
+    .join()
+if (dshAppBootPatchDigest != dshAppBootPatchSha256) {
+    throw new GradleException(
+        "Unexpected dsh-app-boot patch source digest: ${dshAppBootPatchDigest}",
+    )
+}
+def generatedDshAppBootPatchAssetsDirectory = layout.buildDirectory.dir('generated/assets/dshAppBootPatch')
+def generateDshAppBootPatchAsset = tasks.register('generateDshAppBootPatchAsset', Sync) {
+    into(generatedDshAppBootPatchAssetsDirectory)
+    from(new File(appSourceRoot, 'scripts/mobile-profile.example.json')) { into('support') }
+    from(dshAppBootPatchSource) {
+        into('support')
+        rename { 'dsh-app-boot-patched.js' }
+    }
+}
+
 def turnSignalSource = new File(appSourceRoot, 'scripts/runtime-profile/plugins/dsh-mobile-shizuku/lib/turn-signal.js')
 if (!turnSignalSource.isFile() || turnSignalSource.length() == 0L) {
     throw new GradleException("Required mobile turn signal is missing: ${turnSignalSource}")
@@ -235,6 +264,7 @@ android {
         main {
             assets.srcDir(generatedLegalAssetsDirectory)
             assets.srcDir(generatedAuthPreloadAssetsDirectory)
+            assets.srcDir(generatedDshAppBootPatchAssetsDirectory)
             assets.srcDir(generatedTurnSignalAssetsDirectory)
             assets.srcDir(generatedDevicePluginAssetsDirectory)
         }
@@ -321,7 +351,7 @@ kotlin {
 
 tasks.named('preBuild').configure {
     dependsOn(generateLegalAssets, generateAuthPreloadAsset, generateTurnSignalAsset)
-    dependsOn(generateDevicePluginAssets)
+    dependsOn(generateDevicePluginAssets, generateDshAppBootPatchAsset)
 }
 
 // 发布版 lint 也会打包资源。只有生成 APK 或 AAB 的任务需要团队签名。

@@ -1,4 +1,4 @@
-﻿package io.deepseekharness.mobile.runtime
+package io.deepseekharness.mobile.runtime
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -152,6 +152,39 @@ class MobileAuthPreloadTest {
 
         assertArrayEquals("new-pty-guard".toByteArray(), Files.readAllBytes(guardTarget))
         assertArrayEquals("new-index".toByteArray(), Files.readAllBytes(indexTarget))
+    }
+
+    @Test
+    fun patchesOnlyTheOriginalBootFileThroughItsPnpmAlias() {
+        val root = runtimeRoot()
+        val store = root.resolve("opt/dsh/node_modules/.pnpm")
+        val pkg = store.resolve("boot@0.2.2/node_modules/@deepseek-ai/dsh-app-boot")
+        val alias = store.resolve("node_modules/@deepseek-ai/dsh-app-boot")
+        Files.createDirectories(alias.parent)
+        Files.createDirectories(pkg.resolve("lib"))
+        try {
+            Files.createSymbolicLink(alias, alias.parent.relativize(pkg))
+        } catch (error: Exception) {
+            assumeNoException(error)
+        }
+        val target = pkg.resolve("lib/index.js")
+        val metadata = pkg.resolve("package.json")
+        val original = "abc".toByteArray()
+        val digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        Files.write(metadata, """{"name":"@deepseek-ai/dsh-app-boot","version":"0.2.2-rc.5"}""".toByteArray())
+        Files.write(target, original)
+        MobileAuthPreload.installDshAppBootCompat(root.toFile(), original.size, digest) {
+            ByteArrayInputStream("optimized".toByteArray())
+        }
+        assertEquals("optimized", target.toFile().readText())
+        MobileAuthPreload.installDshAppBootCompat(root.toFile(), original.size, digest) { error("already patched") }
+        Files.write(target, "XYZ".toByteArray())
+        MobileAuthPreload.installDshAppBootCompat(root.toFile(), original.size, digest) { error("user modified") }
+        assertEquals("XYZ", target.toFile().readText())
+        Files.write(target, original)
+        Files.write(metadata, """{"name":"@deepseek-ai/dsh-app-boot","version":"0.3.0"}""".toByteArray())
+        MobileAuthPreload.installDshAppBootCompat(root.toFile(), original.size, digest) { error("new version") }
+        assertArrayEquals(original, Files.readAllBytes(target))
     }
 
     private fun runtimeRoot(): Path {

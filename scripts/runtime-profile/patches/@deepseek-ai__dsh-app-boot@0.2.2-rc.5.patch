@@ -1,0 +1,129 @@
+diff --git a/lib/index.js b/lib/index.js
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -1498,6 +1498,7 @@
+ }
+ /** Resolve the installation packages that the runtime resolver supplies to every profile. */
+ function collectInstallationScopePackages(installAnchor, skippedBundles) {
++	const realDirs = new Map();
+ 	const canonicalAnchor = join(realModuleDirectory(dirname(installAnchor)), basename(installAnchor));
+ 	const appManifest = readPackageManifest(canonicalAnchor);
+ 	const links = /* @__PURE__ */ new Map();
+@@ -1506,6 +1507,7 @@
+ 	/* v8 ignore next -- a real app manifest always declares its name */
+ 	if (appManifest.name !== void 0) {
+ 		links.set(appManifest.name, dirname(installAnchor));
++		realDirs.set(appManifest.name, dirname(canonicalAnchor));
+ 		declarers.set(appManifest.name, canonicalAnchor);
+ 		versions.set(appManifest.name, appManifest.version);
+ 	}
+@@ -1519,7 +1521,8 @@
+ 		if (links.has(dep)) continue;
+ 		const dir = packageDirFromAnchor(next.anchor, dep);
+ 		if (dir === void 0) continue;
+-		const manifestPath = join(realModuleDirectory(dir), "package.json");
++		const realDir = realModuleDirectory(dir);
++		const manifestPath = join(realDir, "package.json");
+ 		let manifest;
+ 		try {
+ 			manifest = skippedBundles.has(dep) ? readProfileManifest("dsh", dir) : readPackageManifest(manifestPath);
+@@ -1528,6 +1531,7 @@
+ 			continue;
+ 		}
+ 		links.set(dep, dir);
++		realDirs.set(dep, realDir);
+ 		declarers.set(dep, next.anchor);
+ 		versions.set(dep, manifest.version);
+ 		queue.push({
+@@ -1538,6 +1542,7 @@
+ 	return {
+ 		packageNames: new Set(links.keys()),
+ 		packageDirs: links,
++		realDirs,
+ 		declarers,
+ 		versions
+ 	};
+@@ -1551,13 +1556,13 @@
+ 	const { installAnchor, profile, home = resolveDshHome() } = options;
+ 	const profilesDir = join(home, PROFILES_DIR);
+ 	const manifest = readOptionalProfileManifest(profile);
+-	const { packageNames, packageDirs, declarers, versions } = collectInstallationScopePackages(installAnchor, new Set(profile?.skippedBundles.map((skipped) => skipped.packageName)));
++	const { packageNames, packageDirs, realDirs, declarers, versions } = collectInstallationScopePackages(installAnchor, new Set(profile?.skippedBundles.map((skipped) => skipped.packageName)));
+ 	const profileDeclarers = /* @__PURE__ */ new Map();
+ 	const profileVersions = /* @__PURE__ */ new Map();
+ 	const localPackageNames = profile === void 0 ? [] : installedProfilePackageNames(profile, manifest);
+ 	const profilePackages = profile === void 0 ? /* @__PURE__ */ new Map() : collectProfileScopePackages(profile, packageNames, profileDeclarers, profileVersions);
+ 	const linkedRoots = profile === void 0 ? [] : linkedProfileRoots(profile, profilesDir);
+-	return await Promise.resolve(new ProfileRuntimeResolution({
++	const resolution = new ProfileRuntimeResolution({
+ 		installAnchor,
+ 		profileDir: profile?.dir,
+ 		home
+@@ -1579,7 +1584,9 @@
+ 			declarer: profileDeclarers.get(name),
+ 			scope: "profile"
+ 		}))])
+-	}));
++	});
++	if (!isPackagedExecutable()) installationDirectories.set(resolution, realDirs);
++	return resolution;
+ }
+ /**
+ * A runtime resolution that remembers the inputs it was computed from. Worker environment data carries only its
+@@ -2081,29 +2088,48 @@
+ 		return [];
+ 	}
+ }
+-function canonicalPath(path) {
++function canonicalPath(path, installation = false) {
++	if (installation && path.startsWith("/opt/dsh/node_modules/") && !isPackagedExecutable()) {
++		try {
++			const resolved = realpathSync.native(path);
++			if (resolved.startsWith("/opt/dsh/node_modules/")) return resolved;
++		} catch {
++			// PRoot and virtual filesystems can require Node's component-wise realpath.
++		}
++	}
+ 	try {
+ 		return realpathSync(path);
+ 	} catch {
+ 		return resolve(path);
+ 	}
+ }
+-function prefixes(path) {
++function prefixes(path, realDir = canonicalPath(path)) {
+ 	const configured = resolve(path) + sep;
+-	const canonical = canonicalPath(path) + sep;
++	const canonical = realDir + sep;
+ 	return canonical === configured ? [configured] : [configured, canonical];
+ }
++// Only this resolution owns these physical paths. Worker copies and replacements resolve independently.
++const installationDirectories = new WeakMap();
+ function compileResolution(resolution) {
++	const collected = installationDirectories.get(resolution);
++	const entries = new Map();
++	const installationPaths = new Set();
++	for (const entry of resolution.entries) {
++		const installation = entry.scope === "installation";
++		const known = installation && entry.packageDir.startsWith("/opt/dsh/node_modules/") ? collected?.get(entry.name) : void 0;
++		const realDir = known?.startsWith("/opt/dsh/node_modules/") ? known : canonicalPath(entry.packageDir, installation);
++		entries.set(entry.name, { ...entry, realDir });
++		if (entry.scope === "installation") {
++			for (const prefix of prefixes(entry.packageDir, realDir)) installationPaths.add(prefix);
++		}
++	}
+ 	return {
+-		entries: new Map(resolution.entries.map((entry) => [entry.name, {
+-			...entry,
+-			realDir: canonicalPath(entry.packageDir)
+-		}])),
++		entries,
+ 		profilesDir: resolution.profilesDir,
+ 		profileDir: resolution.profileDir,
+ 		profilePaths: prefixes(resolution.profilesDir),
+ 		profile: resolution.profileDir === void 0 ? [] : prefixes(resolution.profileDir),
+-		installationPaths: [...new Set(resolution.entries.filter((entry) => entry.scope === "installation").flatMap((entry) => prefixes(entry.packageDir)))],
++		installationPaths: [...installationPaths],
+ 		linkedPaths: resolution.linkedRoots.flatMap((root) => prefixes(root.realPath)),
+ 		localPackageNames: new Set(resolution.localPackageNames),
+ 		esmRoutes: /* @__PURE__ */ new Map(),

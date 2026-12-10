@@ -166,13 +166,54 @@ data class RuntimeManifest(
     val harnessUri: URI,
     val harnessPort: Int,
     /**
-     * 归档内的 dsh 版本，仅用于展示（版本列表与自检回执）。
+     * 归档内的 dsh 版本，用于展示与旧格式插件清单的版本比对。
      *
      * 它是清单里的**可选**字段：旧清单没有它，界面就退回「进访客读 package.json」或直接不显示，
      * 因此解析时格式不合规一律按「未声明」处理，绝不因为一个展示字段让整份清单不可用。
      */
     val dshVersion: String? = null,
+    /** null 表示旧清单未携带 mobile，空列表表示该清单没有可核实的内置包。 */
+    val bundledPluginNames: List<String>? = null,
 ) {
+    internal fun installedMetadataBytes(): ByteArray {
+        val bytes = JSONObject()
+            .put("schemaVersion", 1)
+            .put("runtimeId", runtimeId)
+            .put("version", version)
+            .put("architecture", architecture)
+            .put(
+                "rootfs",
+                JSONObject()
+                    // The signed download URL is deliberately not persisted in guest-visible metadata.
+                    .put("url", "https://installed.invalid/rootfs")
+                    .put("sha256", rootfs.sha256)
+                    .put("compressedBytes", rootfs.compressedBytes)
+                    .put("extractedBytes", rootfs.extractedBytes)
+                    .put("compression", rootfs.compression.wireValue),
+            )
+            .put(
+                "entrypoints",
+                JSONObject()
+                    .put("shell", JSONArray(shellArgv))
+                    .put("harness", JSONArray(harnessArgv)),
+            )
+            .put("harnessUrl", harnessUri.toASCIIString())
+            .apply {
+                bundledPluginNames?.let { names ->
+                    val profile = JSONObject().put("bundles", JSONArray(names))
+                    put("mobile", JSONObject().put("dsh", JSONObject().put("profile", profile)))
+                }
+            }
+            // 展示字段：装上的是哪个 dsh 版本，版本列表不必进访客读包内 package.json 就能显示。
+            .apply { dshVersion?.let { put("dshVersion", it) } }
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        if (bytes.size > RuntimeLimits.MAX_MANIFEST_BYTES) {
+            throw RuntimeFailure("MANIFEST_SIZE_INVALID", "运行时元数据超过限制")
+        }
+        return bytes
+    }
+
     companion object {
         private val identifierPattern = Regex("^[A-Za-z0-9._-]{1,96}$")
         private val allowedShells = setOf(
@@ -251,9 +292,22 @@ data class RuntimeManifest(
                 harnessUri = harnessUri,
                 harnessPort = port,
                 dshVersion = dshVersion,
+                bundledPluginNames = installedBundleNames(json),
             )
         }
 
+        internal fun installedBundleNames(manifest: JSONObject): List<String>? =
+            if (manifest.has("mobile")) readBundleNames(manifest.optJSONObject("mobile")).orEmpty() else null
+
+        internal fun readBundleNames(profile: JSONObject?): List<String>? {
+            val rows = profile?.optJSONObject("dsh")?.optJSONObject("profile")?.optJSONArray("bundles") ?: return null
+            if (rows.length() !in 1..64) return null
+            val names = (0 until rows.length()).map { index ->
+                val name = rows.opt(index) as? String ?: return null
+                name.takeIf(PluginInstallLock::isPackageName) ?: return null
+            }
+            return names.takeIf { it.distinct().size == it.size }
+        }
 
         private fun requiredObject(parent: JSONObject, key: String): JSONObject = try {
             parent.getJSONObject(key)

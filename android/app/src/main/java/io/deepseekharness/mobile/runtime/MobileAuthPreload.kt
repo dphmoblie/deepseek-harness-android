@@ -1,10 +1,12 @@
 ﻿package io.deepseekharness.mobile.runtime
 
+import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
 import java.nio.channels.FileChannel
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
@@ -19,7 +21,8 @@ import java.nio.file.attribute.PosixFilePermissions
  * 预载原子替换到当前运行时，保证宿主侧修复不依赖用户先重装/升级运行环境。
  *
  * 同样刷新任务信号模块，使已安装 rootfs 也能向新版 APK 上报轮次开始与结束。
- * 只改两个固定文件：不改 manifest、不动 rootfs 链接，也不触碰运行时摘要。
+ * 常规刷新只改两个固定文件。兼容补丁仅在精确匹配旧版 dsh-app-boot 时原子替换第三个固定文件。
+ * 不改 manifest、不动 rootfs 链接，也不触碰运行时摘要。
  * 目标必须是普通文件；临时文件与目标同目录，写入并 fsync 后再原子替换。
  */
 internal object MobileAuthPreload {
@@ -31,6 +34,41 @@ internal object MobileAuthPreload {
     const val PTY_GUARD_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/pty-guard.js"
     const val DEVICE_PLUGIN_INDEX_ASSET_PATH = "support/mobile-shizuku-index.js"
     const val DEVICE_PLUGIN_INDEX_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/index.js"
+
+    const val DSH_APP_BOOT_COMPAT_ASSET_PATH = "support/dsh-app-boot-patched.js"
+    private const val OLD_BOOT_BYTES = 227100
+    private const val OLD_BOOT_SHA = "a8d2138bb274bd982079df14a615f6c0d5d7589c9faeae81973128a72293b6de"
+
+    /** 旧包通过 pnpm 的固定别名定位，仅接受当前运行时内该版本的原版 index.js。 */
+    fun installDshAppBootCompat(
+        root: File,
+        originalBytes: Int = OLD_BOOT_BYTES,
+        originalSha256: String = OLD_BOOT_SHA,
+        openAsset: () -> InputStream,
+    ) {
+        val current = root.toPath().toRealPath()
+        val store = current.resolve("opt/dsh/node_modules/.pnpm")
+        if (store.toRealPath() != store) return
+        val packageDir = store.resolve("node_modules/@deepseek-ai/dsh-app-boot").toRealPath()
+        if (!packageDir.startsWith(store) || !packageDir.endsWith("node_modules/@deepseek-ai/dsh-app-boot")) return
+        val target = packageDir.resolve("lib/index.js")
+        if (target.toRealPath() != target || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) ||
+            Files.size(target) != originalBytes.toLong()) return
+        val metadata = packageDir.resolve("package.json")
+        if (!Files.isRegularFile(metadata, LinkOption.NOFOLLOW_LINKS) || Files.size(metadata) !in 1..65536L) return
+        val pkg = JSONObject(metadata.toFile().readText())
+        if (pkg.optString("name") != "@deepseek-ai/dsh-app-boot" || pkg.optString("version") != "0.2.2-rc.5") return
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        Files.newInputStream(target, LinkOption.NOFOLLOW_LINKS).use { input ->
+            val bytes = ByteArray(originalBytes)
+            java.io.DataInputStream(input).readFully(bytes)
+            if (input.read() != -1) return
+            digest.update(bytes)
+        }
+        if (digest.digest().joinToString("") { "%02x".format(it) } != originalSha256) return
+        val description = "dsh-app-boot 兼容补丁"
+        replaceAtomically(target, readAssetBytes(description, openAsset), description)
+    }
 
     private const val MAX_BYTES = 256 * 1024
     private const val BUFFER_BYTES = 16 * 1024
@@ -76,8 +114,12 @@ internal object MobileAuthPreload {
             return
         }
 
+        replaceAtomically(targetPath, content, description)
+    }
+
+    private fun replaceAtomically(targetPath: Path, content: ByteArray, description: String) {
         val pending = try {
-            Files.createTempFile(directory.toPath(), ".dsh-mobile-support.", ".tmp")
+            Files.createTempFile(targetPath.parent, ".dsh-mobile-support.", ".tmp")
         } catch (error: Throwable) {
             throw RuntimeFailure("RUNTIME_CONFIG_FAILED", "无法创建运行时${description}临时文件", error)
         }

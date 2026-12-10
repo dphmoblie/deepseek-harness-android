@@ -434,6 +434,16 @@ class MobileRuntimeController(
                 recoverPendingHarnessSwitch("start")
             }
             if (!terminals.hasRuntimeSessions()) {
+                if (selectedHarness == HarnessVersions.BUNDLED || !usable) {
+                    // 可选优化：旧版、布局不符或无法替换时仍可用原包启动。
+                    try {
+                        MobileAuthPreload.installDshAppBootCompat(store.currentRoot) {
+                            appContext.assets.open(MobileAuthPreload.DSH_APP_BOOT_COMPAT_ASSET_PATH)
+                        }
+                    } catch (_: Exception) {
+                        // 安装包中已校验的补丁可在下一次冷启动重试。
+                    }
+                }
                 RuntimeSharedInbox.withLock {
                     val sharedInbox = RuntimeSharedInbox(store)
                     // 访客已停止才创建目录；异常时保留暂存原件，不能阻断 Harness 启动。
@@ -446,9 +456,9 @@ class MobileRuntimeController(
             // 下面两步（先回放未提交事务，再按代次自愈链接）并按版本账本核对包目录，因此这时不再
             // 重复调用 —— recover 虽然幂等，但多调用一次就多起一次访客 Node 进程。
             if (!plugins.migrateIfNeeded(BuildConfig.VERSION_CODE)) {
-                plugins.recoverIfNeeded()
+                val recovered = plugins.recoverIfNeeded()
                 // 启动前自愈：运行时升级后插件目录里的链接可能已悬空，修复必须在插件被加载前完成。
-                plugins.repairInstalledIfNeeded()
+                plugins.repairInstalledIfNeeded(checkBundled = !recovered && selectedHarness == HarnessVersions.BUNDLED)
             }
         }
         val snapshot = supervisor.startHarness(expectedStartEpoch)
