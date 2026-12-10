@@ -131,7 +131,7 @@ def dshAppBootPatchSource = new File(
     appSourceRoot,
     'scripts/runtime-profile/node_modules/.pnpm/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js',
 )
-def dshAppBootPatchSha256 = '517a58d9470a2d68f5d4af1332554e5f95d8459984455a553ad04a3fae7df4e3'
+def dshAppBootPatchSha256 = 'eace2bf5f3ac76da0639cf73dd7db520ad0e8ad6a7b3e6e6084a45ac2651e13f'
 if (!dshAppBootPatchSource.isFile() || dshAppBootPatchSource.length() == 0L) {
     throw new GradleException("Required dsh-app-boot patch source is missing: ${dshAppBootPatchSource}")
 }

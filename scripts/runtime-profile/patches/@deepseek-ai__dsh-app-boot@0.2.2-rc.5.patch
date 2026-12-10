@@ -1,7 +1,7 @@
 diff --git a/lib/index.js b/lib/index.js
 --- a/lib/index.js
 +++ b/lib/index.js
-@@ -1498,6 +1498,7 @@
+@@ -1498,6 +1498,7 @@ function profileDependencyNames(manifest) {
  }
  /** Resolve the installation packages that the runtime resolver supplies to every profile. */
  function collectInstallationScopePackages(installAnchor, skippedBundles) {
@@ -9,7 +9,7 @@ diff --git a/lib/index.js b/lib/index.js
  	const canonicalAnchor = join(realModuleDirectory(dirname(installAnchor)), basename(installAnchor));
  	const appManifest = readPackageManifest(canonicalAnchor);
  	const links = /* @__PURE__ */ new Map();
-@@ -1506,6 +1507,7 @@
+@@ -1506,6 +1507,7 @@ function collectInstallationScopePackages(installAnchor, skippedBundles) {
  	/* v8 ignore next -- a real app manifest always declares its name */
  	if (appManifest.name !== void 0) {
  		links.set(appManifest.name, dirname(installAnchor));
@@ -17,7 +17,7 @@ diff --git a/lib/index.js b/lib/index.js
  		declarers.set(appManifest.name, canonicalAnchor);
  		versions.set(appManifest.name, appManifest.version);
  	}
-@@ -1519,7 +1521,8 @@
+@@ -1519,7 +1521,8 @@ function collectInstallationScopePackages(installAnchor, skippedBundles) {
  		if (links.has(dep)) continue;
  		const dir = packageDirFromAnchor(next.anchor, dep);
  		if (dir === void 0) continue;
@@ -27,7 +27,7 @@ diff --git a/lib/index.js b/lib/index.js
  		let manifest;
  		try {
  			manifest = skippedBundles.has(dep) ? readProfileManifest("dsh", dir) : readPackageManifest(manifestPath);
-@@ -1528,6 +1531,7 @@
+@@ -1528,6 +1531,7 @@ function collectInstallationScopePackages(installAnchor, skippedBundles) {
  			continue;
  		}
  		links.set(dep, dir);
@@ -35,7 +35,7 @@ diff --git a/lib/index.js b/lib/index.js
  		declarers.set(dep, next.anchor);
  		versions.set(dep, manifest.version);
  		queue.push({
-@@ -1538,6 +1542,7 @@
+@@ -1538,6 +1542,7 @@ function collectInstallationScopePackages(installAnchor, skippedBundles) {
  	return {
  		packageNames: new Set(links.keys()),
  		packageDirs: links,
@@ -43,7 +43,7 @@ diff --git a/lib/index.js b/lib/index.js
  		declarers,
  		versions
  	};
-@@ -1551,13 +1556,13 @@
+@@ -1551,13 +1556,13 @@ async function createRuntimeResolution(options) {
  	const { installAnchor, profile, home = resolveDshHome() } = options;
  	const profilesDir = join(home, PROFILES_DIR);
  	const manifest = readOptionalProfileManifest(profile);
@@ -59,7 +59,7 @@ diff --git a/lib/index.js b/lib/index.js
  		installAnchor,
  		profileDir: profile?.dir,
  		home
-@@ -1579,7 +1584,9 @@
+@@ -1579,7 +1584,9 @@ async function createRuntimeResolution(options) {
  			declarer: profileDeclarers.get(name),
  			scope: "profile"
  		}))])
@@ -70,13 +70,24 @@ diff --git a/lib/index.js b/lib/index.js
  }
  /**
  * A runtime resolution that remembers the inputs it was computed from. Worker environment data carries only its
-@@ -2081,29 +2088,48 @@
+@@ -2081,29 +2088,59 @@ function realSpellings(path) {
  		return [];
  	}
  }
 -function canonicalPath(path) {
 +function canonicalPath(path, installation = false) {
 +	if (installation && path.startsWith("/opt/dsh/node_modules/") && !isPackagedExecutable()) {
++		let descriptor = null;
++		try {
++			const flags = (fs.constants.O_PATH ?? 0x200000) | (fs.constants.O_DIRECTORY ?? 0x10000) | (fs.constants.O_CLOEXEC ?? 0x80000);
++			descriptor = fs.openSync(path, flags);
++			const resolved = readlinkSync("/proc/self/fd/" + descriptor);
++			if (resolved.startsWith("/opt/dsh/node_modules/") && !resolved.endsWith(" (deleted)")) return resolved;
++		} catch {
++			// O_PATH is unavailable on some hosts and PRoot may reject this probe.
++		} finally {
++			if (descriptor !== null) try { fs.closeSync(descriptor); } catch {}
++		}
 +		try {
 +			const resolved = realpathSync.native(path);
 +			if (resolved.startsWith("/opt/dsh/node_modules/")) return resolved;
