@@ -62,10 +62,14 @@ async function* packageDirectories(nodeModules) {
       for (const physical of await entries(path)) {
         if (!physical.name.startsWith('.')) yield* packageDirectories(join(path, physical.name, 'node_modules'))
       }
-    } else if (child.name.startsWith('@')) {
-      for (const scoped of await entries(path)) yield join(path, scoped.name)
     } else if (!child.name.startsWith('.')) {
-      yield path
+      const packages = child.name.startsWith('@')
+        ? (await entries(path)).map(scoped => join(path, scoped.name))
+        : [path]
+      for (const pkg of packages) {
+        yield pkg
+        yield* packageDirectories(join(pkg, 'node_modules'))
+      }
     }
   }
 }

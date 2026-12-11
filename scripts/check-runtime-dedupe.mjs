@@ -16,10 +16,10 @@
 //   node scripts/check-runtime-dedupe.mjs /tmp/dsh-root      # 检查已构建的运行时根目录
 //   node scripts/check-runtime-dedupe.mjs --list <root>      # 额外打印全部物理副本清单
 //
-// 退出码：0 = 每个包都恰好一份；1 = 存在重复副本（致命，CI 直接失败）。
+// 退出码：0 = 每个包都恰好一份；1 = 缺包或存在重复副本。
 // 仅使用 Node 内置能力，不引第三方依赖。
 
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
 // 通过 Symbol 在 cordis 注册表里挂服务的包：任何一份多余副本都会让 Symbol 身份失配。
@@ -36,83 +36,49 @@ const GUARDED_PACKAGES = [
   '@deepseek-ai/dsh-jobs',
 ]
 
-/** 把 '@scope/name' 转成 pnpm 虚拟store目录名里使用的 '@scope+name'（仅用于打印提示）。 */
-const encodeName = name => name.replace('/', '+')
+const isDirectory = dir => lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true
+const directories = dir => readdirSync(dir, { withFileTypes: true })
+  .filter(entry => entry.isDirectory())
+  .map(entry => entry.name)
 
-/**
- * 定位 .pnpm 目录。允许传入项目根、node_modules 或 .pnpm 本身。
- * 找不到 .pnpm 时返回 null，由调用方回退到扁平 node_modules 扫描。
- */
-const resolvePnpmStore = input => {
-  const candidates = [
-    path.join(input, 'node_modules', '.pnpm'),
-    path.join(input, '.pnpm'),
-    input,
-  ]
-  for (const candidate of candidates) {
-    if (existsSync(candidate) && statSync(candidate).isDirectory()) {
-      const base = path.basename(candidate)
-      if (base === '.pnpm') return candidate
+/** 只走包目录及其 node_modules。符号链接和 Windows 联接是引用，包本体在其物理位置计数。 */
+function collectCopies(root) {
+  const found = new Map(GUARDED_PACKAGES.map(name => [name, []]))
+
+  function visitPackage(modules, name) {
+    const packageDir = path.join(modules, name)
+    if (found.has(name)) {
+      const manifest = JSON.parse(readFileSync(path.join(packageDir, 'package.json'), 'utf8'))
+      if (typeof manifest.version !== 'string' || !manifest.version) {
+        throw new Error(`服务包缺少版本号：${packageDir}`)
+      }
+      found.get(name).push({ version: manifest.version, packageDir })
+    }
+    visitModules(path.join(packageDir, 'node_modules'))
+  }
+
+  function visitModules(modules) {
+    if (!isDirectory(modules)) return
+    for (const entry of directories(modules)) {
+      if (entry === '.pnpm') {
+        const store = path.join(modules, entry)
+        for (const slot of directories(store)) {
+          // node_modules 用于公共依赖，其余目录存放单个版本与 peer 组合。
+          const target = path.join(store, slot)
+          visitModules(slot === 'node_modules' ? target : path.join(target, 'node_modules'))
+        }
+      } else if (entry.startsWith('@')) {
+        for (const child of directories(path.join(modules, entry))) visitPackage(modules, entry + '/' + child)
+      } else if (!entry.startsWith('.')) {
+        visitPackage(modules, entry)
+      }
     }
   }
-  return null
-}
 
-/** 判断某个条目是否是符号链接/联接（pnpm 用它表示「依赖引用」而不是包本体）。 */
-const isLink = target => {
-  try {
-    return lstatSync(target).isSymbolicLink()
-  } catch {
-    return false
-  }
-}
-
-/** 读取 package.json 里的真实版本；读不到返回 null。 */
-const readVersion = packageJsonPath => {
-  try {
-    const parsed = JSON.parse(readFileSync(packageJsonPath, 'utf8'))
-    return typeof parsed.version === 'string' ? parsed.version : null
-  } catch {
-    return null
-  }
-}
-
-/**
- * 在 .pnpm 布局下收集目标包的物理副本。
- *
- * 每个虚拟store目录 `.pnpm/<条目名>/node_modules/` 下都可能出现目标包，但只有两种含义：
- *   - 真实目录 = 该包自己的包本体（一份物理副本）；
- *   - 符号链接/联接 = 别的包对它的依赖引用，最终仍指向某一份包本体。
- * 因此判定「是不是包本体」只依赖文件系统类型，**不依赖目录名**：pnpm 会截断过长的
- * 目录名（例如 `@deepseek-ai+dsh-system-pro_b3e6c8...` 里包名被砍成 `dsh-system-pro`，
- * `@deepseek-ai+dsh-tools@0.1._4c4a17...` 里版本被砍成 `0.1.`），按目录名匹配既会漏也会错。
- * 版本同样一律以包内 package.json 的 version 字段为准。
- */
-const collectFromPnpmStore = (store, wanted) => {
-  const found = new Map(wanted.map(name => [name, []]))
-  for (const entry of readdirSync(store)) {
-    const modulesDir = path.join(store, entry, 'node_modules')
-    if (!existsSync(modulesDir)) continue
-    for (const name of wanted) {
-      const packageDir = path.join(modulesDir, name)
-      if (!existsSync(packageDir)) continue
-      if (isLink(packageDir)) continue
-      const version = readVersion(path.join(packageDir, 'package.json'))
-      found.get(name).push({ version, location: entry, packageDir })
-    }
-  }
-  return found
-}
-
-/** 没有 .pnpm 时的回退：直接看扁平的 node_modules/<包名>。 */
-const collectFromFlatModules = (root, wanted) => {
-  const found = new Map(wanted.map(name => [name, []]))
-  for (const name of wanted) {
-    const packageDir = path.join(root, 'node_modules', name)
-    if (!existsSync(packageDir)) continue
-    const version = readVersion(path.join(packageDir, 'package.json'))
-    if (version === null) continue
-    found.get(name).push({ version, location: 'node_modules', packageDir })
+  visitModules(path.join(root, 'node_modules'))
+  const plugins = path.join(root, 'plugins')
+  if (isDirectory(plugins)) {
+    for (const plugin of directories(plugins)) visitModules(path.join(plugins, plugin, 'node_modules'))
   }
   return found
 }
@@ -121,26 +87,24 @@ const main = () => {
   const argv = process.argv.slice(2)
   const listAll = argv.includes('--list')
   const positional = argv.filter(arg => !arg.startsWith('--'))
-  const root = path.resolve(positional[0] ?? path.join(import.meta.dirname, 'runtime-profile'))
+  const input = path.resolve(positional[0] ?? path.join(import.meta.dirname, 'runtime-profile'))
+  const modules = path.basename(input) === '.pnpm' ? path.dirname(input) : input
+  const root = path.basename(modules) === 'node_modules' ? path.dirname(modules) : modules
 
-  if (!existsSync(root)) {
-    console.error(`检查根目录不存在：${root}`)
+  if (!existsSync(input)) {
+    console.error(`检查目录不存在：${input}`)
     process.exit(1)
   }
 
-  const store = resolvePnpmStore(root)
-  const found = store
-    ? collectFromPnpmStore(store, GUARDED_PACKAGES)
-    : collectFromFlatModules(root, GUARDED_PACKAGES)
-
+  const found = collectCopies(root)
   console.log(`检查根目录：${root}`)
-  console.log(store ? `虚拟store：${store}` : '未发现 .pnpm，按扁平 node_modules 检查')
 
   const failures = []
   for (const name of GUARDED_PACKAGES) {
     const copies = found.get(name)
     const versions = [...new Set(copies.map(copy => copy.version))]
     if (copies.length === 0) {
+      failures.push({ name, copies, versions })
       console.log(`  缺失  ${name}（不在本依赖树中）`)
       continue
     }
@@ -155,15 +119,13 @@ const main = () => {
 
   if (failures.length > 0) {
     console.error('')
-    console.error('检测到重复的 dsh 服务包副本；这会让 Symbol 身份失配，导致工具调用全部失败：')
+    console.error('运行时要求每个 dsh 服务包恰有一份物理副本。以下包未通过检查。')
     for (const { name, copies, versions } of failures) {
       console.error(`  ${name}：${copies.length} 份物理副本，${versions.length} 个不同版本`)
       for (const copy of copies) {
         console.error(`    - 版本 ${copy.version ?? '<无法读取>'}  ${copy.packageDir}`)
       }
     }
-    console.error('')
-    console.error('修复方向：把整个 @deepseek-ai/dsh 家族钉到同一版本，并在 pnpm-workspace.yaml 用 overrides 兜底。')
     process.exit(1)
   }
 

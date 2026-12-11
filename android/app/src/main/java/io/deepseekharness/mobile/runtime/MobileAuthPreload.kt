@@ -48,8 +48,11 @@ internal object MobileAuthPreload {
     ) {
         val current = root.toPath().toRealPath()
         val store = current.resolve("opt/dsh/node_modules/.pnpm")
+        val alias = store.resolve("node_modules/@deepseek-ai/dsh-app-boot")
+        // 浅层依赖布局已在打包时应用补丁，没有旧版 pnpm 别名。
+        if (!Files.isSymbolicLink(alias)) return
         if (store.toRealPath() != store) return
-        val packageDir = store.resolve("node_modules/@deepseek-ai/dsh-app-boot").toRealPath()
+        val packageDir = alias.toRealPath()
         if (!packageDir.startsWith(store) || !packageDir.endsWith("node_modules/@deepseek-ai/dsh-app-boot")) return
         val target = packageDir.resolve("lib/index.js")
         if (target.toRealPath() != target || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) ||

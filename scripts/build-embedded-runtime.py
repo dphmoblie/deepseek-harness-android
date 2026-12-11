@@ -15,6 +15,7 @@ import os
 import posixpath
 import stat
 import tarfile
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Callable, Iterable, Iterator
@@ -50,6 +51,7 @@ PNPM_ENTRYPOINT = PurePosixPath("node_modules/pnpm/bin/pnpm.cjs")
 NPM_EXECUTABLE_PATHS = (
     PurePosixPath("node_modules/@vscode/ripgrep-linux-arm64/bin/rg"),
     PurePosixPath("node_modules/@deepseek-ai/node-addon-system-linux-arm64/bin/landlock-run"),
+    PurePosixPath("node_modules/node-pty/prebuilds/linux-arm64/spawn-helper"),
 )
 PNPM_WRAPPER = (
     b"#!/bin/sh\n"
@@ -207,20 +209,21 @@ def find_linux_arm64_node_pty(dsh_root: Path) -> Path:
     change without a dsh version change. Requiring one package directory keeps
     selection deterministic and prevents silently validating an unused copy.
     """
-    pnpm_dir = dsh_root / "node_modules" / ".pnpm"
-    package_dirs = sorted(
-        path
-        for path in pnpm_dir.glob("node-pty@*/node_modules/node-pty")
-        if path.is_dir()
-    )
+    # pnpm's isolated linker nests its real package below .pnpm; hoisted
+    # packages can sit at the root or inside another package's node_modules.
+    package_dirs = {path.resolve() for path in dsh_root.rglob("node_modules/node-pty") if path.is_dir()}
     if len(package_dirs) != 1:
         raise BuildError(
             "Harness runtime must contain exactly one pnpm node-pty package; "
             f"found {len(package_dirs)}"
         )
-    module = package_dirs[0] / "prebuilds" / "linux-arm64" / "pty.node"
-    if not module.is_file() or module.stat().st_size <= 0:
+    module = package_dirs.pop() / "prebuilds" / "linux-arm64" / "pty.node"
+    if not module.is_relative_to(dsh_root.resolve()) or not module.is_file():
         raise BuildError("Harness runtime is missing its Linux ARM64 node-pty module")
+    with module.open("rb") as source:
+        header = source.read(20)
+    if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != 183:
+        raise BuildError("Harness runtime node-pty must be a Linux ARM64 ELF")
     return module
 
 
@@ -751,21 +754,23 @@ def inject_bundles_into_dsh_manifest(dsh_root: Path, bundle_names: Iterable[str]
     构建期预置链接仅作兜底。
     """
     bundle_names = tuple(bundle_names)
-    for manifest_path in dsh_root.glob(
-        "node_modules/.pnpm/@deepseek-ai+dsh@*/node_modules/@deepseek-ai/dsh/package.json",
-    ):
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        deps = manifest.setdefault("dependencies", {})
-        changed = False
-        for name in bundle_names:
-            if name not in deps:
-                deps[name] = "*"
-                changed = True
-        if changed:
-            manifest_path.write_text(
-                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
+    manifest_path = (dsh_root / "node_modules/@deepseek-ai/dsh/package.json").resolve(strict=True)
+    if not manifest_path.is_relative_to(dsh_root.resolve()):
+        raise BuildError("Harness package manifest is outside the runtime staging directory")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    deps = manifest.setdefault("dependencies", {})
+    missing = [name for name in bundle_names if name not in deps]
+    if missing:
+        deps.update(dict.fromkeys(missing, "*"))
+        # pnpm may hardlink the manifest to its content-addressed store.
+        with tempfile.NamedTemporaryFile(dir=manifest_path.parent, delete=False) as temporary:
+            pending = Path(temporary.name)
+        try:
+            pending.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            pending.chmod(stat.S_IMODE(manifest_path.stat().st_mode))
+            pending.replace(manifest_path)
+        finally:
+            pending.unlink(missing_ok=True)
 
 
 DEVICE_CLI = """#!/usr/bin/env node

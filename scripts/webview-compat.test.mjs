@@ -314,6 +314,30 @@ function runStartup(code, modern) {
   return elements
 }
 
+test('浅层安装中的嵌套 Web 客户端同样经过兼容转换', t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-nested-web-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const modules = join(root, 'node_modules')
+  const server = join(modules, '@deepseek-ai', 'dsh-host-webserver')
+  mkdirSync(join(server, 'lib'), { recursive: true })
+  writeFileSync(join(server, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-host-webserver' }))
+  writeFileSync(join(server, 'lib/index.js'), [
+    '(globalThis.__DSH_BOOT_READY__ ??= Promise.withResolvers()).resolve()',
+    'out = open === null ? `${head}${out}` : splice(out, open.index + open[0].length, head);',
+  ].join('\n'))
+
+  const client = join(server, 'node_modules', '@deepseek-ai', 'dsh-client-modules')
+  mkdirSync(client, { recursive: true })
+  writeFileSync(join(client, 'package.json'), JSON.stringify({
+    name: '@deepseek-ai/dsh-client-modules', dsh: { client: { platform: 'web' } }, exports: { './client': './client.js' },
+  }))
+  writeFileSync(join(client, 'client.js'), 'window.__ModuleLoader__.load(() => window.settings?.value)')
+  const script = join(appRoot, 'scripts/downlevel-runtime-web-clients.mjs')
+  execFileSync(process.execPath, [script, root])
+  assert.doesNotMatch(readFileSync(join(client, 'client.js'), 'utf8'), /\?\./u)
+  assert.match(execFileSync(process.execPath, [script, '--check', root], { encoding: 'utf8' }), /0 项待更新/u)
+})
+
 test('Harness 服务器在早期补丁执行后插入客户端，并可用旧 Promise 发布启动状态', async () => {
   const source = [
     'const READY_MARKUP = "<script>(globalThis.__DSH_BOOT_READY__ ??= Promise.withResolvers()).resolve()</script>";',

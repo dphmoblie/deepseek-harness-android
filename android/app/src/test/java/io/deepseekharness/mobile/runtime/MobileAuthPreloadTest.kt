@@ -155,6 +155,18 @@ class MobileAuthPreloadTest {
     }
 
     @Test
+    fun leavesTheHoistedBootFileUntouchedWithoutALegacyAlias() {
+        val root = runtimeRoot()
+        val target = root.resolve("opt/dsh/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js")
+        Files.createDirectories(target.parent)
+        Files.write(target, "bundled".toByteArray())
+
+        MobileAuthPreload.installDshAppBootCompat(root.toFile()) { error("already patched in the bundle") }
+
+        assertEquals("bundled", target.toFile().readText())
+    }
+
+    @Test
     fun patchesOnlyTheOriginalBootFileThroughItsPnpmAlias() {
         val root = runtimeRoot()
         val store = root.resolve("opt/dsh/node_modules/.pnpm")

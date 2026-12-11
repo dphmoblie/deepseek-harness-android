@@ -856,8 +856,8 @@ def main() -> int:
             / "pty.node"
         )
         module_path.parent.mkdir(parents=True)
-        module_path.write_bytes(b"synthetic-arm64-module")
-        assert module.find_linux_arm64_node_pty(root) == module_path
+        module_path.write_bytes(arm64_elf())
+        assert module.find_linux_arm64_node_pty(root) == module_path.resolve()
 
         second = (
             root
@@ -871,7 +871,7 @@ def main() -> int:
             / "pty.node"
         )
         second.parent.mkdir(parents=True)
-        second.write_bytes(b"second-synthetic-arm64-module")
+        second.write_bytes(arm64_elf())
         try:
             module.find_linux_arm64_node_pty(root)
         except BuildError:
@@ -887,6 +887,54 @@ def main() -> int:
             pass
         else:
             raise AssertionError("empty node-pty module should fail the build")
+
+    with tempfile.TemporaryDirectory(prefix="dsh-hoisted-layout-") as directory:
+        root = Path(directory).resolve()
+        modules = root / "node_modules"
+        package = modules / "@deepseek-ai/dsh"
+        package.mkdir(parents=True)
+        manifest = package / "package.json"
+        manifest.write_text('{"name":"@deepseek-ai/dsh","dependencies":{"kept":"1"}}', encoding="utf-8")
+        store_copy = root / "store-package.json"
+        os.link(manifest, store_copy)
+        module.inject_bundles_into_dsh_manifest(root, ["added"])
+        assert json.loads(manifest.read_text())["dependencies"] == {"kept": "1", "added": "*"}
+        assert json.loads(store_copy.read_text())["dependencies"] == {"kept": "1"}
+        flat_pty = modules / "node-pty/prebuilds/linux-arm64/pty.node"
+        flat_pty.parent.mkdir(parents=True)
+        flat_pty.write_bytes(arm64_elf())
+        assert module.find_linux_arm64_node_pty(root) == flat_pty
+        duplicate = modules / "@test/consumer/node_modules/node-pty/prebuilds/linux-arm64/pty.node"
+        duplicate.parent.mkdir(parents=True)
+        duplicate.write_bytes(arm64_elf())
+        expect_build_error(module, lambda: module.find_linux_arm64_node_pty(root), "nested duplicate node-pty")
+        shutil.rmtree(duplicate.parents[2])
+        flat_pty.write_bytes(arm64_elf(62))
+        expect_build_error(module, lambda: module.find_linux_arm64_node_pty(root), "wrong architecture node-pty")
+        plugin = root / "plugins/dsh-mobile-shizuku"
+        plugin.mkdir(parents=True)
+        plugin_manifest = {"name": "@deepseek-harness/dsh-mobile-shizuku",
+                           "peerDependencies": {"@deepseek-ai/cordis": "4.1.0"}}
+        (plugin / "package.json").write_text(json.dumps(plugin_manifest), encoding="utf-8")
+        plugin_entry = modules / plugin_manifest["name"]
+        plugin_entry.parent.mkdir()
+        plugin_entry.symlink_to(plugin, target_is_directory=True)
+        core = modules / "@deepseek-ai/cordis"
+        local = plugin / "node_modules/@deepseek-ai/cordis"
+        for target, version in ((core, "4.1.0"), (local, "3.0.0")):
+            target.mkdir(parents=True)
+            (target / "package.json").write_text(json.dumps({"name": "@deepseek-ai/cordis", "version": version}))
+        layout = load_sibling("prepare_hoisted_runtime", "prepare-hoisted-runtime.py")
+        try:
+            layout.prepare_hoisted_runtime(root)
+        except ValueError:
+            assert not local.is_symlink()
+        else:
+            raise AssertionError("mismatched peer should fail normalization")
+        shutil.copyfile(core / "package.json", local / "package.json")
+        for _ in range(2):
+            layout.prepare_hoisted_runtime(root)
+            assert local.resolve() == core
 
     disabled = frozenset({"obsolete-bundle"})
     assert module.skip_runtime_path(module.PurePosixPath("pnpm-lock.yaml"), disabled)

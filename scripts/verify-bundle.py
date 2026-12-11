@@ -48,7 +48,7 @@ OFFICIAL_FRONTEND_MARKER = b'name="dsh-official-frontend" content="android-adapt
 LEGACY_MOBILE_FRONTEND_MARKER = b'dsh-mobile-frontend'
 FRONTEND_DIST_SUFFIX = "/node_modules/@deepseek-ai/dsh-web-frontend/dist/"
 DSH_PACKAGE_PATTERN = re.compile(
-    r"^opt/dsh/node_modules/\.pnpm/@deepseek-ai\+dsh@[^/]+/node_modules/@deepseek-ai/dsh/package\.json$"
+    r"^opt/dsh/node_modules/(?:\.pnpm/@deepseek-ai\+dsh@[^/]+/node_modules/)?@deepseek-ai/dsh/package\.json$"
 )
 LEGACY_FRONTEND_FILES = frozenset({"plugin-workbench-loader.js"})
 LEGACY_FRONTEND_PREFIXES = ("plugin-workbench/",)
@@ -720,11 +720,12 @@ def main() -> int:
     )
     if pnpm_wrapper != expected_pnpm_wrapper:
         fail("pinned pnpm wrapper is missing or invalid")
-    pnpm_package_link = "opt/dsh/node_modules/pnpm"
-    if types.get(pnpm_package_link) != "sym":
-        fail("pinned pnpm package link is missing")
-    pnpm_package_target = next(target for name, target in symlinks if name == pnpm_package_link)
-    pnpm_package_dir = canonical_target(pnpm_package_link, pnpm_package_target).lstrip("/")
+    pnpm_package_dir = "opt/dsh/node_modules/pnpm"
+    if types.get(pnpm_package_dir) == "sym":
+        pnpm_package_target = next(target for name, target in symlinks if name == pnpm_package_dir)
+        pnpm_package_dir = canonical_target(pnpm_package_dir, pnpm_package_target).lstrip("/")
+    elif types.get(pnpm_package_dir) != "dir":
+        fail("pinned pnpm package is missing")
     if types.get(f"{pnpm_package_dir}/bin/pnpm.cjs") != "file":
         fail("pinned pnpm package entrypoint is missing")
 
