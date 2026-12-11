@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Share the mobile workspace plugin's exact peer packages with the hoisted runtime."""
+"""Prepare the hoisted runtime for the mobile plugin and older launchers."""
 
 import argparse
 import json
@@ -7,6 +7,26 @@ import os
 import re
 import shutil
 from pathlib import Path
+
+
+def link_legacy_landlock_launcher(modules: Path) -> None:
+    name = "node-addon-system-linux-arm64"
+    package = modules / "@deepseek-ai" / name
+    launcher = package / "bin/landlock-run"
+    if launcher.resolve(strict=True) != launcher or not launcher.is_file():
+        raise ValueError("hoisted runtime must provide a physical ARM64 landlock-run")
+
+    # The 0.4.8 APK searches its pnpm store glob on every start. Keep one alias
+    # to the package so its bin/landlock-run resolves to the same executable.
+    parent = modules / ".pnpm" / f"@deepseek-ai+{name}@compat" / "node_modules/@deepseek-ai"
+    if parent.resolve() != parent:
+        raise ValueError("unexpected legacy landlock launcher directory")
+    alias = parent / name
+    target = os.path.relpath(package, parent)
+    if alias.is_symlink() and os.readlink(alias) == target:
+        return
+    parent.mkdir(parents=True, exist_ok=True)
+    alias.symlink_to(target, target_is_directory=True)
 
 
 def prepare_hoisted_runtime(root: Path) -> None:
@@ -43,6 +63,7 @@ def prepare_hoisted_runtime(root: Path) -> None:
         # Keep pnpm's nested .bin references working while both importers see the same Symbol instances.
         shutil.rmtree(local)
         local.symlink_to(os.path.relpath(shared, local.parent), target_is_directory=True)
+    link_legacy_landlock_launcher(modules)
 
 
 if __name__ == "__main__":

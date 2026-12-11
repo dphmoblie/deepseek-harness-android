@@ -932,9 +932,23 @@ def main() -> int:
         else:
             raise AssertionError("mismatched peer should fail normalization")
         shutil.copyfile(core / "package.json", local / "package.json")
+        launcher = modules / "@deepseek-ai/node-addon-system-linux-arm64/bin/landlock-run"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_bytes(arm64_elf())
         for _ in range(2):
             layout.prepare_hoisted_runtime(root)
             assert local.resolve() == core
+        legacy = list(modules.glob(".pnpm/@deepseek-ai+node-addon-system-*/node_modules/@deepseek-ai/node-addon-system-*/bin/landlock-run"))
+        assert len(legacy) == 1 and legacy[0].resolve() == launcher
+        assert legacy[0].parents[1].is_symlink()
+        archive_data = io.BytesIO()
+        with tarfile.open(fileobj=archive_data, mode="w") as archive:
+            module.add_windows_tree(module.RootfsWriter(archive, 0), root, "opt/dsh")
+        archive_data.seek(0)
+        with tarfile.open(fileobj=archive_data) as archive:
+            old_package = archive.getmember(f"opt/dsh/{legacy[0].parents[1].relative_to(root).as_posix()}")
+            assert old_package.issym() and old_package.linkname == "../../../../@deepseek-ai/node-addon-system-linux-arm64"
+            assert archive.getmember(f"opt/dsh/{launcher.relative_to(root).as_posix()}").mode == 0o755
 
     disabled = frozenset({"obsolete-bundle"})
     assert module.skip_runtime_path(module.PurePosixPath("pnpm-lock.yaml"), disabled)

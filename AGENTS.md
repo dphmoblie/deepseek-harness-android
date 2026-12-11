@@ -258,6 +258,16 @@ Harness 运行时本身只认 `zh`/`en`，`RuntimeStore.syncHarnessLocale` 集�
 - 回归入口为 `scripts/app-update-contract.test.mjs`、`scripts/mobile-compat-contract.test.mjs`、
   `scripts/release-lifecycle.test.mjs` 和 `src/downloadTelemetry.test.ts`。
 
+## 18. 发布运行时保留 pnpm 浅层依赖布局
+
+- PRoot 下 Node 的模块查找会重复遍历目录、解析链接和读取包清单。2026-12-11 用小米 14 Pro 上的隔离测试包对比，采用 CI 产物中的 `/opt/dsh` 与 profile 链接后，后续五次 `HARNESS_START.elapsed_ms` 的中位数从 **12.46 秒降到 9.16 秒**，缩短 **26.5%**。包含访客自检的首次启动为 **10.35 秒**。测试口径是鉴权就绪并进入 `running`。 [对应的 CI 构建](https://github.com/dphmoblie/deepseek-harness-android/actions/runs/48709079290)
+- Android CI 只在临时运行时构建目录的 `pnpm-workspace.yaml` 写入 `nodeLinker: hoisted`，并用 `--frozen-lockfile` 安装。pnpm 11.19 在实测环境里忽略了 `npm_config_node_linker=hoisted`，所以 CI 同时检查根级 `@deepseek-ai/dsh` 是实体目录。构建和回退仍需兼容旧的 `.pnpm` 隔离布局。
+- `prepare-hoisted-runtime.py` 将移动设备插件的同版本 peer 统一链接到运行时根实例。保留 `check-runtime-dedupe.mjs` 对根级、嵌套 `node_modules` 和工作区插件的物理副本检查。Cordis 通过模块导出的 `Symbol` 查找服务，同一版本出现两份实体也会让工具调度找不到服务。
+- 保留打包时的 profile 链接、`node-pty` 的 ARM64 ELF 检查与 `spawn-helper` 执行位，以及嵌套客户端的旧 WebView 兼容转换。启动器通过旧版 `dsh-app-boot` 的 `.pnpm` 别名刷新对应兼容补丁。浅层运行时的补丁由锁文件在构建时应用。第 13 条的认证预载刷新照常执行。
+- `sandbox-runner.sh` 先找浅层 `landlock-run`，再查旧 `.pnpm`。0.4.8 启动器会随启动刷新只有旧路径的脚本。保留新运行时内指向同一包实体的 `.pnpm` 兼容链接，支持先更新运行时的旧启动器。缺失时 Web 仍能起来，错误会在执行沙箱命令或开启沙箱终端时出现。
+- 保留 `dsh-app-boot` 对同一次包遍历中真实路径的复用。`O_PATH` 加 `/proc/self/fd` 的候选曾在真机验证中出现启动超时，已由 `826d0cbe` 回退。Node 编译缓存、延迟加载 MCP 和复用缺失目录查询在同机对比中没有稳定收益。跨启动重放模块解析曾单次测到 **4.06 秒**，继续试验时需要覆盖运行时替换、Harness 版本切换、插件增删和符号链接变化，避免重用过期结果。
+- 回归入口为 `scripts/build-embedded-runtime.selfcheck.py`、`scripts/check-runtime-dedupe.test.mjs`、`scripts/webview-compat.test.mjs`、`scripts/sandbox-runner.test.mjs`、`MobileAuthPreloadTest.kt`，以及 Android CI 的 ARM64 鉴权和原生终端冒烟。启动提速以同一设备多次测得的 `HARNESS_START.elapsed_ms` 为准，单独记录包含自检的首次启动。
+
 ## 改动前先跑这些
 
 本机 pnpm 不可用时用 node 直调（PATH 前置 `node` 目录）：

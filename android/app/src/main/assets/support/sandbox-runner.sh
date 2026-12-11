@@ -31,8 +31,10 @@ set -u
 
 LAUNCHER="${DSH_MOBILE_LANDLOCK_RUN:-}"
 if [ -z "$LAUNCHER" ]; then
-    # pnpm 隔离布局：目录名带精确版本号，所以用通配而不是写死版本。
-    for candidate in /opt/dsh/node_modules/.pnpm/@deepseek-ai+node-addon-system-*/node_modules/@deepseek-ai/node-addon-system-*/bin/landlock-run; do
+    # 浅层布局使用固定路径，旧 pnpm 隔离布局的目录名含版本号。
+    for candidate in \
+        /opt/dsh/node_modules/@deepseek-ai/node-addon-system-linux-arm64/bin/landlock-run \
+        /opt/dsh/node_modules/.pnpm/@deepseek-ai+node-addon-system-*/node_modules/@deepseek-ai/node-addon-system-*/bin/landlock-run; do
         if [ -x "$candidate" ]; then
             LAUNCHER="$candidate"
             break

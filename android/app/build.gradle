@@ -227,8 +227,8 @@ android {
         applicationId 'io.deepseekharness.mobile'
         minSdk 26
         targetSdk 35
-        versionCode 56
-        versionName '0.4.8'
+        versionCode 57
+        versionName '0.4.9'
         def appVersionSuffix = (System.getenv('DSH_APP_VERSION_SUFFIX') ?: '').trim()
         if (!appVersionSuffix.isEmpty()) {
             if (!(appVersionSuffix ==~ /^-mobile-[0-9]+$/)) {
