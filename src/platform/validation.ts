@@ -22,6 +22,9 @@ import type {
   AppUpdateChannel,
   AppUpdateInstallPermission,
   AppUpdateState,
+  AutomationMatchRequest,
+  AutomationMatchResult,
+  AutomationMatchSample,
   AutomationTaskState,
   AutomationTaskStatus,
   AutomationTaskStepStatus,
@@ -115,6 +118,8 @@ import {
   ACCESSIBILITY_AUTOMATION_SWIPE_DIRECTIONS,
   ACCESSIBILITY_SERVICE_STATUSES,
   AUTOMATION_KEY_CODES,
+  AUTOMATION_MATCH_CODES,
+  AUTOMATION_MATCH_LIMITS,
   AUTOMATION_RULE_LIMITS,
   DIAGNOSTIC_LOG_MAX_CHARS,
   DIAGNOSTIC_LOG_WINDOW_OPTIONS,
@@ -1418,6 +1423,92 @@ export function assertAccessibilityAutomationRuleInput(
     selectors: rule.selectors.map((item, index) => accessibilitySelectorInput(item, index)),
     action: { type, ...accessibilityActionParams(type, action) },
   }
+}
+
+const MATCH_CLASS_NAME = /^\.?[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$/u
+const MATCH_VIEW_ID = /^(?:[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){1,12})?:id\/[A-Za-z_][A-Za-z0-9_]{0,79}$/u
+
+function matchText(value: unknown): string {
+  if (typeof value !== 'string' || value.length > AUTOMATION_RULE_LIMITS.maxStringChars || !value.trim() ||
+      containsControlCharacter(value) || /[\u0080-\u009f\u2028-\u202e\u2066-\u2069]/u.test(value)) {
+    throw new Error('匹配试运行文本无效')
+  }
+  return value
+}
+
+/** 对照已校验的结构拒绝额外键，不让执行选项、原始节点树等随请求或回执过桥。 */
+function checkMatchKeys(raw: Record<string, unknown>, allowed: object): void {
+  const prototype: unknown = Object.getPrototypeOf(raw)
+  if ((prototype !== Object.prototype && prototype !== null) ||
+      Object.keys(raw).some(key => !Object.prototype.hasOwnProperty.call(allowed, key))) {
+    throw new Error('匹配试运行字段无效')
+  }
+}
+
+function matchSample(value: unknown): AutomationMatchSample {
+  const raw = asRecord(value, '模拟节点')
+  const text = (key: string, pattern?: RegExp) => {
+    if (raw[key] === undefined) return undefined
+    const parsed = matchText(raw[key])
+    if (pattern && !pattern.test(parsed)) throw new Error('模拟节点格式无效')
+    return parsed
+  }
+  const sample = {
+    activityName: text('activityName', MATCH_CLASS_NAME),
+    text: text('text'),
+    viewId: text('viewId', MATCH_VIEW_ID),
+    desc: text('desc'),
+    className: text('className', MATCH_CLASS_NAME),
+    clickable: requiredBoolean(raw.clickable, '模拟节点可点击状态'),
+    enabled: requiredBoolean(raw.enabled, '模拟节点启用状态'),
+    editable: requiredBoolean(raw.editable, '模拟节点可编辑状态'),
+    width: accessibilityBound(raw.width, '模拟节点宽度', AUTOMATION_MATCH_LIMITS.size),
+    height: accessibilityBound(raw.height, '模拟节点高度', AUTOMATION_MATCH_LIMITS.size),
+  }
+  checkMatchKeys(raw, sample)
+  // 与原生空树判定一致，只有尺寸或几个默认开关不算用户提供了节点。
+  if (!sample.text && !sample.viewId && !sample.desc && !sample.className) throw new Error('缺少模拟节点')
+  return sample
+}
+
+/** 试运行只收完整草稿。复用保存的校验，额外限制名单容量、嵌套键和文本；不在前端执行正则匹配。 */
+export function assertAutomationMatchRequest(value: unknown): AutomationMatchRequest {
+  const raw = asRecord(value, '匹配试运行请求')
+  const packageName = assertAccessibilityPackageName(raw.packageName)
+  const draft = asRecord(raw.rule, '匹配试运行规则')
+  for (const patterns of [draft.allowActivities, draft.denyActivities]) {
+    if (!Array.isArray(patterns) || patterns.length > AUTOMATION_MATCH_LIMITS.maxPatternsPerList) {
+      throw new Error('匹配试运行名单无效')
+    }
+    for (const pattern of patterns) matchText(pattern)
+  }
+  const rule = assertAccessibilityAutomationRuleInput(draft, packageName)
+  checkMatchKeys(draft, rule)
+  const checkFields = (source: unknown, sanitized: object) => {
+    const fields = asRecord(source, '匹配试运行字段')
+    checkMatchKeys(fields, sanitized)
+    for (const field of Object.values(fields)) {
+      if (typeof field === 'string') matchText(field)
+      if (field === null || (typeof field === 'number' && field > 0x7fffffff)) throw new Error('匹配试运行字段无效')
+    }
+  }
+  checkFields(draft.action, rule.action)
+  const selectors = draft.selectors as unknown[]
+  for (const [index, selector] of rule.selectors.entries()) checkFields(selectors[index], selector)
+  if (new TextEncoder().encode(JSON.stringify(rule)).length > AUTOMATION_RULE_LIMITS.maxPackageJsonBytes) {
+    throw new Error('匹配试运行规则过长')
+  }
+  const request = { packageName, rule, sample: matchSample(raw.sample) }
+  checkMatchKeys(raw, request)
+  return request
+}
+
+export function validateAutomationMatchResult(value: unknown): AutomationMatchResult {
+  const raw = asRecord(value, '匹配试运行结果')
+  if (Object.keys(raw).length !== 1) throw new Error('匹配试运行结果无效')
+  const code = accessibilityEnumeration(raw.code, '匹配试运行判定', AUTOMATION_MATCH_CODES)
+  checkMatchKeys(raw, { code })
+  return { code }
 }
 
 /**

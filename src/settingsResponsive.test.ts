@@ -13,6 +13,15 @@ function ruleBody(selector: string): string {
 }
 
 describe('手机端按钮布局', () => {
+  it('大字号下允许公共顶栏的品牌和状态分行，不依赖当前打开的子页面', () => {
+    expect(ruleBody('.mobile-header')).toContain('flex-wrap: wrap')
+  })
+
+  it('设置长标题不能压缩固定宽度的返回按钮', () => {
+    expect(ruleBody('.icon-button')).toContain('width: 44px')
+    expect(ruleBody('.settings-screen .screen-heading > .icon-button')).toContain('flex: none')
+  })
+
   it('通用动作容器使用可换行的 flex 布局', () => {
     for (const selector of ['.settings-inline-actions', '.button-row']) {
       const body = ruleBody(selector)

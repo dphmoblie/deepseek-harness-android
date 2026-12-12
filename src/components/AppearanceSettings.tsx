@@ -9,6 +9,7 @@ import type { AccentMode, ThemeMode } from '../theme'
 import { applyCard, clearBackground, DEFAULT_CARD, hasBackgroundFlag, readBackground, readCard, saveBackground, saveCard, type CardAppearance } from '../appearance'
 import { triggerHaptic } from '../platform/haptics'
 import { saveVisualEffects, useVisualEffects } from '../visualEffects'
+import { AppearancePreview, HarnessThemePreview } from './AppearancePreview'
 
 // 顺序固定为「跟随系统 / 浅色 / 深色」：默认项排在最前，避免让人以为必须二选一。
 const OPTIONS: readonly { value: ThemeMode; label: string; Icon: typeof Sun }[] = [
@@ -272,20 +273,23 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
     }
   }
 
-  /**
-   * 同步只传固定字段：明暗模式 + 三个颜色 + 三档透明度与控件透明度，外加「要不要带背景」。
-   *
-   * 背景开关作为参数传入而不是读 state：勾选后立刻调用时，state 还没提交到这一帧，
-   * 读到的会是旧值，页面就会少一次重放。
-   */
-  const syncBody = async (includeBackground: boolean, background: HarnessBackgroundRef | null) => {
-    setSyncMessage('')
-    const preset = ACCENT_OPTIONS.find(option => option.value === accent)?.color ?? ACCENT_OPTIONS[0].color
-    const accentColor = effectiveAccentColor() || preset
+  const preset = ACCENT_OPTIONS.find(option => option.value === accent) ?? ACCENT_OPTIONS[0]
+  // 预览和实际同步共用这组受控字段。背景只传是否启用，不把文件或地址交给预览。
+  const buildHarnessTheme = (syncBackground: boolean): Required<SyncedTheme> => {
+    const accentColor = effectiveAccentColor() || preset.color
     // 面板色按「当前明暗模式」现推，不复用自适应结果：那是提取那一刻的明暗算出来的，
     // 用户后来切到浅色再同步，就会把深色面板配浅色文字一起带过去（黑屏就是这么来的）。
-    const surface = deriveSurface(accentColor, resolved)
-    const theme: SyncedTheme = { mode: readThemeMode(), accent: accentColor, background: surface.background, surface: surface.surface, surfaceOpacity: overlayOpacity, controlOpacity: card.controlOpacity, sidebarOpacity, rightPanelOpacity, syncBackground: includeBackground && background !== null }
+    const { background, surface } = deriveSurface(accentColor, resolved)
+    return {
+      mode: readThemeMode(), accent: accentColor, background, surface,
+      surfaceOpacity: overlayOpacity, controlOpacity: card.controlOpacity, sidebarOpacity, rightPanelOpacity, syncBackground,
+    }
+  }
+
+  // 勾选后立刻重放时，必须用本次操作传进来的开关和背景，不能读取上一帧的状态。
+  const syncBody = async (includeBackground: boolean, background: HarnessBackgroundRef | null) => {
+    setSyncMessage('')
+    const theme = buildHarnessTheme(includeBackground && background !== null)
     try {
       await runtimeBridge.applyHarnessTheme(theme)
       let note = t('已将当前主题同步到对话页')
@@ -355,6 +359,11 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
     setFailed(saved ? null : 'accent')
   }
 
+  // 留存的自定义色不一定在用；来源没有可用颜色时，外壳实际使用的是预置色板。
+  const usesPreset = !effectiveAccentColor()
+  const accentLabel = usesPreset ? t(preset.label) : source === 'adaptive' ? t('自适应背景色') : t('自定义颜色')
+  const shellPreview = <AppearancePreview resolved={resolved} accentLabel={accentLabel} />
+
   return (
     <section
       className="settings-section appearance-settings"
@@ -381,7 +390,7 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
               </label>
             ))}
           </div>
-          {mode === 'system' && <p className="appearance-hint">{t('当前显示：{0}', t(resolved === 'dark' ? '深色' : '浅色'))}</p>}
+          {shellPreview}
           {/*
             * 按钮与输入框是同一组：它们都是可直接操作的控件，透明度必须一起调，
             * 否则会出现「按钮半透明、输入框还是实底」的割裂感。选中态的强调色是另一组设置。
@@ -411,12 +420,12 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
             </div>
             <div className="appearance-accent-options" role="radiogroup" aria-label={t('强调色')}>
               {ACCENT_OPTIONS.map(({ value, label, color }) => (
-                <label key={value} className={!customAccent && accent === value ? 'appearance-accent-option active' : 'appearance-accent-option'}>
+                <label key={value} className={usesPreset && accent === value ? 'appearance-accent-option active' : 'appearance-accent-option'}>
                   <input
                     type="radio"
                     name="app-accent"
                     value={value}
-                    checked={!customAccent && accent === value}
+                    checked={usesPreset && accent === value}
                     onChange={() => changeAccent(value)}
                   />
                   <span className="accent-swatch" style={{ backgroundColor: color }} aria-hidden="true" />
@@ -483,6 +492,7 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
             </button>
             {appBackground.error && <p role="alert">{appBackground.error === 'clear' ? t('无法清除背景，请重试')
               : appBackground.error === 'save' ? t('无法保存背景，请检查文件格式和存储空间') : t('读取背景失败，请重试')}</p>}
+            {!showAppearance && shellPreview}
             <div className="appearance-range-grid">
               <label className="range-field"><span><strong>{t('卡片不透明度')}</strong><small>{card.opacity}%</small></span><input type="range" min="30" max="100" step="1" value={card.opacity} onChange={event => { const next = { ...card, opacity: Number(event.target.value) }; updateCard(next) }} /></label>
               <label className="range-field"><span><strong>{t('卡片背景模糊')}</strong><small>{card.blur}px</small></span><input type="range" min="0" max="24" step="1" value={card.blur} onChange={event => { const next = { ...card, blur: Number(event.target.value) }; updateCard(next) }} /></label>
@@ -526,6 +536,7 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
       {showDsh && (
           <div className="appearance-customization appearance-sync">
             <div className="appearance-accent-heading"><strong>{t('同步到 Harness 对话页')}</strong><span>{t('将当前启动器主题与透明度应用到对话页')}</span></div>
+            <HarnessThemePreview theme={buildHarnessTheme(withBackground && backgroundRef !== null)} />
             {/* 这一项与外壳的「按钮与输入框不透明度」是同一个值：改完点同步即可带去 DSH。 */}
             <label className="range-field">
               <span><strong>{t('按钮与输入框不透明度')}</strong><small>{card.controlOpacity}%</small></span>

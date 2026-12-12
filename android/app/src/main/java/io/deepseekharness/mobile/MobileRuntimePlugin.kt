@@ -50,6 +50,7 @@ import io.deepseekharness.mobile.accessibility.AutomationControlStore
 import io.deepseekharness.mobile.accessibility.AutomationRuleEditor
 import io.deepseekharness.mobile.accessibility.AutomationRulePreferences
 import io.deepseekharness.mobile.accessibility.AutomationRuleStore
+import io.deepseekharness.mobile.accessibility.AutomationRuleTrial
 import io.deepseekharness.mobile.accessibility.AutomationRunLogPolicy
 import io.deepseekharness.mobile.accessibility.AutomationSkipMessages
 import io.deepseekharness.mobile.accessibility.AutomationTaskSnapshot
@@ -3677,6 +3678,14 @@ class MobileRuntimePlugin : Plugin() {
                 is AutomationRuleEditor.ReadOutcome.Rejected ->
                     throw configFailure(read.code, read.message)
             }
+        }
+    }
+
+    /** 应用内桥接：仅校验草稿和手填样本，不需要无障碍权限。只返回白名单码，不记录内容。 */
+    @PluginMethod
+    fun testAccessibilityAutomationRule(call: PluginCall) {
+        execute(call) {
+            JSObject().put("code", AutomationRuleTrial.evaluate(call.data))
         }
     }
 

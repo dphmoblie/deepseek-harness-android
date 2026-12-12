@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowUpFromLine, Check, ChevronDown, Copy, ExternalLink, Fil
 import { formatByteCount } from '../downloadTelemetry'
 import { t } from '../i18n'
 import { runtimeBridge } from '../platform/native'
+import { assertManagedPath } from '../platform/validation'
 import type { MailboxDirectoryState, MailboxExportResult, MailboxImportResult, MailboxRoot, MailboxSessionFiles, MailboxState, ManagedDirectory, ManagedFileMutation, ManagedFileRoot, ManagedTextFile, StorageAccessState, StorageDirectoryState, StorageDirsState } from '../platform/types'
 import { errorMessage } from '../ui/messages'
 import { storageDirMessage } from '../ui/storageDir'
@@ -12,12 +13,23 @@ import './FilesScreen.css'
 
 export type FilesRoot = { kind: 'mailbox'; root: MailboxRoot } | { kind: 'storage'; guestPath: string; path: string }
 type Entry = ManagedDirectory['entries'][number]
+type BatchAction = Extract<ManagedFileMutation, 'move' | 'copy' | 'delete'>
+type BatchFailure = { entry: Entry; reason: string; retryable: boolean }
+type FileBatch = {
+  action: BatchAction
+  destination: string
+  total: number
+  succeeded: number
+  failures: BatchFailure[]
+  running: boolean
+  verificationFailed?: boolean
+}
 type Place = 'workspace' | 'mailbox' | 'shared' | 'dsh' | 'usr' | 'etc' | 'sdcard'
 type Sheet = { kind: 'locations' | 'create' | 'import' }
   | { kind: 'edit'; entry: Entry; path: string; root: ManagedFileRoot }
   | { kind: 'replace'; entry: Entry }
   | { kind: 'actions'; entry: Entry }
-  | { kind: 'delete'; entries: Entry[] }
+  | { kind: 'delete'; entries: Entry[]; retry?: boolean }
   | { kind: 'input'; action: 'file' | 'folder' | 'rename' | 'move' | 'copy'; entries: Entry[] }
 
 interface FilesScreenProps {
@@ -52,6 +64,62 @@ const systemRoots = { dsh: '/opt/dsh', usr: '/usr', etc: '/etc' } as const
 const joinPath = (parent: string | undefined, name: string) => parent ? parent + '/' + name : name
 const parentPath = (path: string | undefined) => path?.split('/').slice(0, -1).join('/') || undefined
 
+// 清单中的名称只能是当前目录的直接子项，不能当作相对路径再次展开。
+function validChild(parent: string | undefined, name: string) {
+  if (name.includes('/') || name.startsWith('.dsh-file-tmp-')) return false
+  try {
+    assertManagedPath(joinPath(parent, name))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function insideSelection(path: string | undefined, items: Entry[], destination: string) {
+  return items.some(item => {
+    const source = joinPath(path, item.name)
+    return destination === source || destination.startsWith(source + '/')
+  })
+}
+
+function batchFailure(entry: Entry, error: unknown): BatchFailure {
+  // 只把已知错误码映射为本地文案，不保留桥接异常及其中可能包含的宿主路径。
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : null
+  switch (code) {
+    case 'FILES_TARGET_EXISTS': return { entry, reason: t('目标位置已有同名项目'), retryable: true }
+    case 'FILES_NO_SPACE': return { entry, reason: t('存储空间不足'), retryable: true }
+    case 'FILES_TARGET_INVALID': return { entry, reason: t('文件路径无效'), retryable: false }
+    case 'FILES_CONFLICT':
+    case 'FILES_ENTRY_UNAVAILABLE': return { entry, reason: t('文件或目录已变化，请重新选择。'), retryable: false }
+    default: return { entry, reason: t('操作失败，请稍后重试'), retryable: true }
+  }
+}
+
+async function retrySources(root: ManagedFileRoot, path: string | undefined, items: Entry[], batch: FileBatch, current: () => boolean) {
+  if (batch.action !== 'delete') {
+    const target = batch.destination || undefined
+    const folder = await runtimeBridge.listManagedFiles(root, target)
+    if (!current() || folder.path !== target) return null
+  }
+  // 刷新会回到第一页。只为本次失败项核对源清单，不能把暂未加载的项目当成已删除。
+  const pending = new Set(items.map(item => item.name))
+  const found = new Map<string, Entry>()
+  let cursor: string | undefined
+  while (pending.size) {
+    const page = await runtimeBridge.listManagedFiles(root, path, cursor)
+    if (!current() || page.path !== path) return null
+    for (const entry of page.entries) {
+      if (pending.delete(entry.name)) found.set(entry.name, entry)
+    }
+    if (!pending.size) break
+    // 原生按游标严格递增分页，截断却缺游标、重复页或逆序页都不能证明剩余项目已不存在。
+    if (!page.nextCursor) return page.truncated ? null : found
+    if (cursor && page.nextCursor <= cursor) return null
+    cursor = page.nextCursor
+  }
+  return found
+}
+
 function FileDialog({ title, centered, busy, children, onClose }: { title: string; centered?: boolean; busy?: boolean; children: ReactNode; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -82,6 +150,32 @@ function FileDialog({ title, centered, busy, children, onClose }: { title: strin
       {children}
     </dialog>
   )
+}
+
+function BatchDialog({ batch, rootPath, canRetry, onRetry, onClose }: {
+  batch: FileBatch; rootPath: string; canRetry: boolean; onRetry: () => void; onClose: () => void
+}) {
+  const { action, destination, total, succeeded, failures, running } = batch
+  const processed = succeeded + failures.length
+  const title = action === 'delete' ? t('删除') : action === 'move' ? t('移动') : t('复制')
+  const summary = t('已处理 {0}/{1} 项，成功 {2} 项，失败 {3} 项', processed, total, succeeded, failures.length)
+  return <FileDialog title={title} centered busy={running} onClose={() => { if (!running) onClose() }}>
+    {action !== 'delete' && <p className="fm-note">{t('落到 {0}', destination ? joinPath(rootPath, destination) : rootPath)}</p>}
+    <p className="fm-note" role="status">{running && <Loader2 size={16} className="spin" aria-hidden="true" />}{summary}</p>
+    {running && <div className="progress-track" role="progressbar" aria-label={title} aria-valuemin={0} aria-valuemax={total} aria-valuenow={processed} aria-valuetext={summary}>
+      {processed > 0 && <span style={{ width: `${processed / total * 100}%` }} />}
+    </div>}
+    {batch.verificationFailed && <p role="alert" className="fm-note fm-error">{t('无法读取目录，请重试')}</p>}
+    {!running && failures.length > 0 && <ul className="fm-delete-list fm-batch-failures" aria-label={t('失败')}>
+      {failures.map(({ entry, reason }) => <li key={entry.name}><bdi>{entry.name}</bdi><small className="fm-error">{reason}</small></li>)}
+    </ul>}
+    {!running && <div className="fm-confirm">
+      <button type="button" className="button button-secondary" onClick={onClose}>{t('完成')}</button>
+      {failures.some(item => item.retryable) && <button type="button" className="button button-primary" disabled={!canRetry} onClick={onRetry}>
+        <RefreshCw size={16} aria-hidden="true" />{t('仅重试失败项')}
+      </button>}
+    </div>}
+  </FileDialog>
 }
 
 function TextFileEditor({ entry, root, path, onClose, onSaved }: {
@@ -200,8 +294,10 @@ export function FilesScreen(props: FilesScreenProps) {
   const [operationError, setOperationError] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string> | null>(null)
   const [sheet, setSheet] = useState<Sheet | null>(null)
+  const [batch, setBatch] = useState<FileBatch | null>(null)
+  const batchRun = useRef<symbol | null>(null)
   const [input, setInput] = useState('')
-  const [destinationFolders, setDestinationFolders] = useState<Entry[]>([])
+  const [destination, setDestination] = useState<ManagedDirectory | null>(null)
   const [destinationCursor, setDestinationCursor] = useState<string>()
   const [destinationError, setDestinationError] = useState<string | null>(null)
   const [working, setWorking] = useState(false)
@@ -220,7 +316,7 @@ export function FilesScreen(props: FilesScreenProps) {
   const externalSupported = place === 'mailbox' ? (mailbox?.supported ?? props.storageAccess?.allFilesSupported) : storageDirs?.supported ?? props.storageAccess?.allFilesSupported
   const externalGranted = place === 'mailbox' ? (mailbox?.granted ?? props.storageAccess?.allFilesGranted) : storageDirs?.granted ?? props.storageAccess?.allFilesGranted
   const needsPermission = (place === 'mailbox' || place === 'shared' || place === 'sdcard') && externalSupported === true && !externalGranted
-  const guestPath = sharedEntry?.guestPath ?? ''
+  const guestPath = place === 'shared' ? sharedEntry?.guestPath ?? '' : ''
   const managedRoot: ManagedFileRoot = place === 'mailbox' ? { place: mailboxRoot }
     : place === 'shared' ? { place: 'shared', guestPath }
       : { place }
@@ -243,16 +339,30 @@ export function FilesScreen(props: FilesScreenProps) {
     return sessionFilter.references.some(reference => reference.root === mailboxRoot &&
       (entry.kind === 'directory' ? reference.path.startsWith(relative + '/') : reference.path === relative))
   })
-  const selectedEntries = entries.filter(entry => selected?.has(entry.name))
-  const workingNow = working || moreWorking || props.busy !== null
+  const selectedEntries = selected ? [...new Map(entries.filter(entry => selected.has(entry.name)).map(entry => [entry.name, entry])).values()] : []
+  const workingNow = working || moreWorking || props.busy !== null || Boolean(batch?.running)
   const archiveDisabled = workingNow || archiveTransfer !== null
   const problem = readFailed && !isLocal ? t('无法读取目录，请重试') : isLocal || filteringMailbox ? localError : null
   const permissionReadFailed = (place === 'mailbox' && props.mailboxReadFailed) || ((place === 'shared' || place === 'sdcard') && props.storageDirsReadFailed)
   const canAddDirectory = !workingNow && !permissionReadFailed && storageDirs !== null &&
     storageDirs.supported && storageDirs.granted && storageDirs.count < storageDirs.maxDirectories
-  const canAct = directory !== null && !problem && !workingNow && !needsPermission && !sharedList
+  const rootAvailable = !needsPermission && !permissionReadFailed && !sharedList &&
+    (place === 'shared' ? sharedEntry?.available === true && storageDirs?.granted === true
+      : place === 'mailbox' ? filesRoot.kind === 'mailbox' && mailbox?.available === true
+        : place !== 'sdcard' || externalGranted === true)
+  const canAct = directory !== null && !problem && !workingNow && rootAvailable
   const destinationRequest = useRef(0)
   const managedPlace = managedRoot.place
+  const sharedPath = place === 'shared' ? sharedEntry?.path : undefined
+  useLayoutEffect(() => {
+    // 同一访客挂载号也可能改指另一目录。换根、换目录、授权失效或离页时作废旧批次，
+    // 已发出的单次调用无法撤回，但不得再发下一项、刷新新目录或复用旧确认。
+    setBatch(null)
+    setSelected(null)
+    setSheet(current => current?.kind === 'delete' || current?.kind === 'input' || current?.kind === 'actions' ? null : current)
+    return () => { batchRun.current = null }
+  }, [managedPlace, guestPath, sharedPath, path, rootAvailable, sessionFilter])
+
   useEffect(() => {
     const request = ++listingRequest.current
     setMoreWorking(false)
@@ -291,25 +401,28 @@ export function FilesScreen(props: FilesScreenProps) {
   }
 
   const destinationPicker = sheet?.kind === 'input' && (sheet.action === 'move' || sheet.action === 'copy')
+  const destinationReady = destination !== null && destination.path === (input || undefined) && !destinationError
+  const canTransfer = destinationPicker && canAct && destinationReady && input !== (path ?? '') && !insideSelection(path, sheet.entries, input)
   useEffect(() => {
     const request = ++destinationRequest.current
+    setDestination(null)
     if (!destinationPicker) return
     const root: ManagedFileRoot = managedPlace === 'shared' ? { place: managedPlace, guestPath } : { place: managedPlace }
-    setDestinationFolders([])
     setDestinationCursor(undefined)
     setDestinationError(null)
     void runtimeBridge.listManagedFiles(root, input || undefined).then(result => {
       if (destinationRequest.current !== request) return
-      setDestinationFolders(result.entries.filter(entry => entry.kind === 'directory'))
+      if (result.path !== (input || undefined)) return setDestinationError(t('无法读取目录，请重试'))
+      setDestination(result)
       setDestinationCursor(result.nextCursor)
-    }).catch(error => {
-      if (destinationRequest.current === request) setDestinationError(errorMessage(error))
+    }).catch(() => {
+      if (destinationRequest.current === request) setDestinationError(t('无法读取目录，请重试'))
     })
     return () => { destinationRequest.current += 1 }
   }, [destinationPicker, guestPath, input, managedPlace])
 
   async function loadMoreDestinations() {
-    if (!destinationCursor) return
+    if (!destinationCursor || !destination || destination.path !== (input || undefined)) return
     setDestinationError(null)
     const cursor = destinationCursor
     const request = destinationRequest.current
@@ -317,13 +430,14 @@ export function FilesScreen(props: FilesScreenProps) {
     try {
       const result = await runtimeBridge.listManagedFiles(managedRoot, input || undefined, cursor)
       if (destinationRequest.current !== request) return
+      if (result.path !== destination.path) return setDestinationError(t('无法读取目录，请重试'))
       setDestinationError(null)
-      setDestinationFolders(current => [...current, ...result.entries.filter(entry =>
-        entry.kind === 'directory' && !current.some(folder => folder.name === entry.name))])
+      const known = new Set(destination.entries.map(entry => entry.name))
+      setDestination({ ...result, entries: [...destination.entries, ...result.entries.filter(entry => !known.has(entry.name))] })
       setDestinationCursor(result.nextCursor)
-    } catch (error) {
+    } catch {
       if (destinationRequest.current !== request) return
-      setDestinationError(errorMessage(error))
+      setDestinationError(t('无法读取目录，请重试'))
       setDestinationCursor(cursor)
     }
   }
@@ -381,18 +495,81 @@ export function FilesScreen(props: FilesScreenProps) {
     }
   }
 
-  async function mutate(action: ManagedFileMutation, items: Entry[], value = '') {
-    await perform(async () => {
-      if (action === 'file' || action === 'folder') {
-        await runtimeBridge.mutateManagedFiles(managedRoot, action, joinPath(path, value))
-        return
+  async function runBatch(action: BatchAction, items: Entry[], target: string, previous?: FileBatch) {
+    if (!canAct || batchRun.current || !items.length) return
+    if (action !== 'delete' && (target === (path ?? '') || insideSelection(path, items, target))) return
+    const run = Symbol()
+    batchRun.current = run
+    const current = () => batchRun.current === run
+    let progress: FileBatch = {
+      action, destination: target, total: previous?.total ?? items.length, running: true,
+      succeeded: previous?.succeeded ?? 0, failures: previous?.failures.filter(item => !item.retryable) ?? [],
+    }
+    setBatch(progress)
+    setOperationError(null)
+    setSelected(null)
+    let attempted = false
+    try {
+      // 重新确认删除后再读清单。桥不提供文件身份令牌，只能核对目录、名称、类型和大小。
+      let sources = new Map(entries.map(entry => [entry.name, entry]))
+      if (previous) {
+        const verified = await retrySources(managedRoot, path, items, previous, current).catch(() => null)
+        if (!current()) return
+        if (!verified) {
+          progress = { ...previous, verificationFailed: true }
+          return
+        }
+        sources = verified
       }
-      for (const item of items) {
-        const from = joinPath(path, item.name)
-        const target = action === 'delete' ? undefined : joinPath(value, item.name)
-        await runtimeBridge.mutateManagedFiles(managedRoot, action, from, target)
+      for (const entry of items) {
+        const source = sources.get(entry.name)
+        let failure: BatchFailure | undefined
+        if (!validChild(path, entry.name) || (action !== 'delete' && !validChild(target, entry.name))) {
+          failure = { entry, reason: t('文件路径无效'), retryable: false }
+        } else if (!source || source.kind !== entry.kind || source.bytes !== entry.bytes) {
+          failure = { entry, reason: t('文件或目录已变化，请重新选择。'), retryable: false }
+        } else {
+          const to = action === 'delete' ? undefined : joinPath(target, entry.name)
+          try {
+            attempted = true
+            await runtimeBridge.mutateManagedFiles(managedRoot, action, joinPath(path, entry.name), to)
+          } catch (error) {
+            failure = batchFailure(entry, error)
+          }
+          if (!current()) return
+        }
+        // 每项只结算一次；单项失败不影响同批后续请求，不推算文件内部进度。
+        progress = failure ? { ...progress, failures: [...progress.failures, failure] }
+          : { ...progress, succeeded: progress.succeeded + 1 }
+        setBatch(progress)
       }
-    }, true)
+    } finally {
+      if (current()) {
+        batchRun.current = null
+        setBatch({ ...progress, running: false })
+        if (attempted) refresh()
+      }
+    }
+  }
+
+  function retryBatch() {
+    if (!batch || !canAct || batchRun.current) return
+    const items = batch.failures.filter(item => item.retryable).map(item => item.entry)
+    if (batch.action === 'delete') setSheet({ kind: 'delete', entries: items, retry: true })
+    else void runBatch(batch.action, items, batch.destination, batch)
+  }
+
+  function mutate(action: ManagedFileMutation, items: Entry[], value = '') {
+    if (!canAct || batchRun.current) return
+    if (action === 'file' || action === 'folder') {
+      void perform(() => runtimeBridge.mutateManagedFiles(managedRoot, action, joinPath(path, value)), true)
+    } else if (items.length > 1) {
+      void runBatch(action, items, value)
+    } else if (items.length === 1) {
+      const from = joinPath(path, items[0].name)
+      const target = action === 'delete' ? undefined : joinPath(value, items[0].name)
+      void perform(() => runtimeBridge.mutateManagedFiles(managedRoot, action, from, target), true)
+    }
   }
 
   function external(action: 'share' | 'open', entry: Entry) {
@@ -413,9 +590,9 @@ export function FilesScreen(props: FilesScreenProps) {
     if (sheet?.kind !== 'input') return
     const { action, entries: items } = sheet
     if (action === 'move' || action === 'copy') {
-      if (destinationError || input === (path ?? '')) return
+      if (!canTransfer) return
       setSheet(null)
-      void mutate(action, items, input)
+      mutate(action, items, input)
       return
     }
     const name = input
@@ -425,7 +602,7 @@ export function FilesScreen(props: FilesScreenProps) {
       if (name !== items[0].name) {
         void perform(() => runtimeBridge.mutateManagedFiles(managedRoot, 'move', joinPath(path, items[0].name), joinPath(path, name)), true)
       }
-    } else void mutate(action, items, name)
+    } else mutate(action, items, name)
   }
 
   function toggleSelection(name: string) {
@@ -655,13 +832,19 @@ export function FilesScreen(props: FilesScreenProps) {
         </div>
       </FileDialog>}
 
+      {batch && !sheet && <BatchDialog batch={batch} rootPath={rootPath} canRetry={canAct} onRetry={retryBatch} onClose={() => setBatch(null)} />}
+
       {sheet?.kind === 'delete' && <FileDialog key="delete" title={t('删除 {0} 个项目？', sheet.entries.length)} centered onClose={closeSheet}>
         {sheet.entries.some(entry => entry.kind === 'directory') && <p className="fm-note">{t('文件夹及其中的内容会一起删除。')}</p>}
         <ul className="fm-delete-list">{sheet.entries.map(entry => <li key={entry.name}><code>{joinPath(path, entry.name)}</code><small>{entry.kind === 'directory' ? t('目录') : entry.kind === 'symlink' ? t('符号链接') : formatByteCount(entry.bytes)}</small></li>)}</ul>
         <p className="fm-delete-warning">{place === 'mailbox' || place === 'shared' || place === 'sdcard' ? t('会删除手机上的原文件，无法撤销。') : t('删除不可撤销。引用这些文件的会话会读到缺失。')}</p>
         <div className="fm-confirm">
           <button type="button" className="button button-secondary" onClick={closeSheet}>{t('取消')}</button>
-          <button type="button" className="button fm-delete-button" onClick={() => { void mutate('delete', sheet.entries); closeSheet() }}>{t('删除 {0} 个项目', sheet.entries.length)}</button>
+          <button type="button" className="button fm-delete-button" disabled={!canAct} onClick={() => {
+            if (!sheet.retry) mutate('delete', sheet.entries)
+            else if (batch?.action === 'delete') void runBatch('delete', sheet.entries, '', batch)
+            closeSheet()
+          }}>{t('删除 {0} 个项目', sheet.entries.length)}</button>
         </div>
       </FileDialog>}
 
@@ -671,11 +854,17 @@ export function FilesScreen(props: FilesScreenProps) {
             <p className="fm-note">{t('落到 {0}', input ? joinPath(rootPath, input) : rootPath)}</p>
             {input && <button type="button" className="fm-link" onClick={() => setInput(parentPath(input) ?? '')}>{t('上一级')}</button>}
             {destinationError && <p className="fm-error" role="alert">{destinationError}</p>}
-            {destinationFolders.map(entry => <SheetAction key={entry.name} icon={<Folder size={19} />} label={entry.name} onClick={() => setInput(joinPath(input, entry.name))} />)}
+            {!destinationError && !destinationReady && <p className="fm-note" role="status">{t('正在读取目录…')}</p>}
+            {destinationReady && destination.entries.filter(entry => entry.kind === 'directory').map(entry => {
+              const next = joinPath(input, entry.name)
+              return <SheetAction key={entry.name} icon={<Folder size={19} />} label={entry.name}
+                disabled={!validChild(input, entry.name) || insideSelection(path, sheet.entries, next)}
+                onClick={() => setInput(next)} />
+            })}
             {destinationCursor && <button type="button" className="fm-add-directory" onClick={() => void loadMoreDestinations()}>{t('加载更多')}</button>}
           </> : <label className="fm-name">{t('名称')}<input autoFocus value={input} onChange={event => setInput(event.target.value)} maxLength={255} required /></label>}
           <div className="fm-confirm"><button type="button" className="button button-secondary" onClick={closeSheet}>{t('取消')}</button>
-            <button type="submit" className="button button-primary" disabled={destinationPicker && (Boolean(destinationError) || input === (path ?? ''))}>{t('确定')}</button></div>
+            <button type="submit" className="button button-primary" disabled={destinationPicker && !canTransfer}>{t('确定')}</button></div>
         </form>
       </FileDialog>}
     </main>

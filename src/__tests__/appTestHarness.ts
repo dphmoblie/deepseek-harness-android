@@ -131,6 +131,7 @@ export const bridge = {
   getAccessibilityAutomationRuns: vi.fn(),
   // 无障碍控制台第三批（规则读写）：名单里少一条，用到它的界面同样会在 effect 阶段抛错。
   getAccessibilityAutomationRules: vi.fn(),
+  testAccessibilityAutomationRule: vi.fn(),
   setAccessibilityAutomationRuleEnabled: vi.fn(),
   saveAccessibilityAutomationRule: vi.fn(),
   deleteAccessibilityAutomationRule: vi.fn(),
@@ -484,6 +485,7 @@ export function beforeEachAppTest(): void {
   // 运行记录默认「服务没连上、什么都没读到」：界面必须能在这个状态下如实说明，而不是显示成空列表。
   bridge.getAccessibilityAutomationRuns.mockResolvedValue({ connected: false, limit: 50, dropped: 0, runs: [], blocked: [] })
   // 规则默认「这个包不在白名单、还没有规则」：界面要能在这个状态下说明「规则不会被执行」。
+  bridge.testAccessibilityAutomationRule.mockResolvedValue({ code: 'UNAVAILABLE' })
   bridge.getAccessibilityAutomationRules.mockResolvedValue({
     packageName: 'com.example.target', allowed: false, corrupt: null, rules: [],
   })

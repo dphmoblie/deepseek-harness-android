@@ -1,0 +1,90 @@
+/* 开关和文件按钮按实际文案宽度换行，状态说明仍独占一行。 */
+.appearance-settings .appearance-sync-background {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.appearance-settings .appearance-sync-background > * {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.appearance-settings .appearance-sync-background > small { flex-basis: 100%; }
+
+/* 纹理给透明度和背景模糊提供对照，不复制用户的图片或视频。 */
+.appearance-preview {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background-color: var(--bg);
+  pointer-events: none;
+  user-select: none;
+}
+
+.appearance-preview-pattern {
+  background-image: repeating-linear-gradient(120deg, transparent 0, transparent 18px, var(--blue-line) 18px, var(--blue-line) 30px);
+}
+
+.appearance-options + .appearance-preview { margin-top: 14px; }
+
+.appearance-preview .appearance-preview-card {
+  margin: 8px;
+  padding: 10px;
+  border-radius: var(--radius-control);
+}
+
+.appearance-preview-heading,
+.appearance-preview-heading > * {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.appearance-preview-heading {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  font-size: 0.9375rem;
+}
+
+.appearance-preview-heading small { font-size: 0.75rem; }
+.appearance-preview-heading .accent-swatch { background: var(--blue); }
+.appearance-preview svg { flex: none; }
+
+.appearance-preview-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.appearance-preview-controls .search-control {
+  padding: 8px;
+  min-height: 2.75rem;
+  font-size: 0.8125rem;
+  border-radius: var(--radius-control);
+}
+
+.appearance-preview-dsh {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 1fr);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.appearance-preview-dsh > span {
+  display: grid;
+  grid-template-rows: 24px auto;
+  justify-items: center;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 0;
+}
+
+.appearance-preview-dsh > span + span { border-left: 1px solid var(--line); }
+.appearance-preview-dsh .appearance-preview-send {
+  padding: 3px;
+  border-radius: var(--radius-chip);
+}

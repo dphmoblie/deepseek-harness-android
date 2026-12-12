@@ -1,0 +1,54 @@
+import { ArrowUp, Moon, PanelLeft, PanelRight, Search, Sun } from 'lucide-react'
+import { pickOnColor, relativeLuminance, type SyncedTheme } from '../adaptiveAccent'
+import { t } from '../i18n'
+import { withAlpha } from '../ui/cssColor'
+import './AppearancePreview.css'
+
+/** 直接复用外壳样式和根字号。只展示排版样张，不创建可点击、可输入的控件。 */
+export function AppearancePreview({ resolved, accentLabel }: { resolved: 'light' | 'dark'; accentLabel: string }) {
+  const Icon = resolved === 'dark' ? Moon : Sun
+  const display = t('当前显示：{0}', t(resolved === 'dark' ? '深色' : '浅色'))
+  return (
+    <div className="appearance-preview appearance-preview-pattern" role="img" aria-label={`${display} · ${accentLabel}`}>
+      <div className="settings-subsection appearance-preview-card" aria-hidden="true">
+        <div className="appearance-preview-heading">
+          <strong><Icon size={16} />{display}</strong>
+          <small><span className="accent-swatch" />{accentLabel}</small>
+        </div>
+        <div className="appearance-preview-controls">
+          <span className="search-control"><Search size={16} />{t('搜索会话')}</span>
+          <span className="button button-primary">Aa</span>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** 只接收同步载荷，不访问背景媒体。三栏按对话页的左栏、一级面板和右栏分别取色。 */
+export function HarnessThemePreview({ theme }: { theme: Required<SyncedTheme> }) {
+  const { accent, surface, background, syncBackground, surfaceOpacity, sidebarOpacity, rightPanelOpacity, controlOpacity } = theme
+  // 和 HarnessThemeBridge.pagePalette 一样，只由实际面板亮度决定文字，不继承外壳自定义文字色。
+  const color = relativeLuminance(surface) > 0.179 ? '#0f1115' : '#f9fafb'
+  // 对应 harness-web/android.css：有媒体时一级面板更透，独立的右栏底色也只在此时启用。
+  const main = withAlpha(surface, surfaceOpacity / 100 * (syncBackground ? 0.62 : 0.92))
+  const right = syncBackground ? withAlpha(surface, rightPanelOpacity / 100) : background
+  return (
+    <div
+      className={`appearance-preview appearance-preview-dsh${syncBackground ? ' appearance-preview-pattern' : ''}`}
+      role="img"
+      aria-label={t('DSH 主题')}
+      style={{ backgroundColor: background, color }}
+    >
+      <span style={{ backgroundColor: withAlpha(surface, sidebarOpacity / 100) }}>
+        <PanelLeft size={18} />{sidebarOpacity}%
+      </span>
+      <span style={{ backgroundColor: main }}>
+        <ArrowUp className="appearance-preview-send" size={24} style={{ backgroundColor: withAlpha(accent, controlOpacity / 100), color: pickOnColor(accent) }} />
+        {surfaceOpacity}%
+      </span>
+      <span style={{ backgroundColor: right }}>
+        <PanelRight size={18} />{rightPanelOpacity}%
+      </span>
+    </div>
+  )
+}

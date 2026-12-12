@@ -574,6 +574,17 @@
   overflow-wrap:anywhere;
 }
 
+.fm-batch-failures {
+  max-height:40vh;
+  overflow:auto;
+}
+
+.fm-batch-failures li {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:2px;
+}
+
 .fm-delete-warning {
   border:1px solid currentColor;
   border-radius:10px;
