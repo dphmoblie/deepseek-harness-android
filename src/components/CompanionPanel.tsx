@@ -13,9 +13,10 @@ type Operation = 'device.info' | 'files.list' | 'files.read'
 interface PendingTransfer {
   sessionId: string
   task: CompanionTask
-  targetId: string
   name: string
 }
+
+type PanelDevice = CompanionDevice & { shortId: string }
 
 const TASK_STATUS: Record<CompanionTaskStatus, string> = {
   waiting: '等待执行',
@@ -30,6 +31,49 @@ function platformLabel(platform: string): string {
   if (platform === 'android') return t('手机')
   if (platform === 'windows') return t('电脑')
   return t('浏览器')
+}
+
+function panelDevices(devices: CompanionDevice[]): PanelDevice[] {
+  // 短码仅供界面核对，不截取原标识；按标识排序处理散列重码，不依赖服务返回顺序。
+  const codes = new Map<string, string>()
+  const counts = new Map<string, number>()
+  for (const id of devices.map(device => device.id).sort()) {
+    let hash = 0x811c9dc5
+    for (const char of id) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193)
+    const code = (hash >>> 0).toString(16).padStart(8, '0').toUpperCase()
+    const count = (counts.get(code) ?? 0) + 1
+    counts.set(code, count)
+    codes.set(id, count === 1 ? `#${code}` : `#${code}-${count}`)
+  }
+  return devices.map(device => ({ ...device, shortId: codes.get(device.id)! }))
+}
+
+function deviceName(device: PanelDevice): string {
+  // 登记名称来自远端，疑似路径、凭据、原始标识或方向控制字符时只显示短码。
+  const name = device.name.trim()
+  if (!name || name.includes(device.id) || /[\\/:=@#\u202a-\u202e\u2066-\u2069]|[\w-]{32,}|\bbearer\s/i.test(name)) return device.shortId
+  return `${device.shortId} · ${name}`
+}
+
+function deviceLabel(device: PanelDevice, inbox = false): string {
+  const destination = inbox ? (device.platform === 'android' ? t('手机收件区') : t('电脑收件区')) : platformLabel(device.platform)
+  return `${deviceName(device)} · ${destination}${device.online ? '' : ` · ${t('离线')}`}`
+}
+
+function useDeviceChoice(scope: string, devices: PanelDevice[], preferred?: PanelDevice) {
+  const [choice, setChoice] = useState<{ scope: string; id: string }>()
+  const id = choice?.scope === scope ? choice.id : preferred?.id ?? ''
+  const device = devices.find(candidate => candidate.id === id)
+  // 首次显示的默认目标也要按完整标识锁定；同一任务刷新后不能改用剩余的唯一设备。
+  useEffect(() => {
+    if (choice?.scope !== scope) setChoice(devices.length ? { scope, id } : undefined)
+  }, [choice?.scope, scope, devices.length, id])
+  return {
+    device,
+    missing: Boolean(id && !device),
+    select: (shortId: string) => setChoice({ scope, id: devices.find(candidate => candidate.shortId === shortId)?.id ?? '' }),
+    reset: () => setChoice(undefined),
+  }
 }
 
 function taskLabel(operation: string): string {
@@ -116,7 +160,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
   const [token, setToken] = useState('')
   const [connection, setConnection] = useState<CompanionConnection | null>(null)
   const [connected, setConnected] = useState(false)
-  const [devices, setDevices] = useState<CompanionDevice[]>([])
+  const [devices, setDevices] = useState<PanelDevice[]>([])
   const [sessions, setSessions] = useState<CompanionSession[]>([])
   const [selectedSession, setSelectedSession] = useState('')
   const [latestSessionTask, setTask] = useState<CompanionTask | null>(null)
@@ -128,19 +172,20 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
   const [operation, setOperation] = useState<Operation>('device.info')
   const [selectedWorkspace, setSelectedWorkspace] = useState('')
   const [relativePath, setRelativePath] = useState('')
-  const [selectedTarget, setSelectedTarget] = useState('')
   const [revision, setRevision] = useState(0)
   const [transfer, setTransfer] = useState<PendingTransfer | null>(null)
-  const [newMember, setNewMember] = useState('')
 
   const sourceDeviceId = connection?.deviceId
   const session = sessions.find(item => item.id === selectedSession)
+  const activeSessionId = session?.id
   const pendingTransfer = transfer?.sessionId === selectedSession ? transfer : null
   const task = pendingTransfer?.task ?? latestSessionTask
+  const taskDevice = devices.find(device => device.id === task?.targetDeviceId)
   const copyName = pendingTransfer?.name ?? ''
   const canAddMembers = Boolean(session && sourceDeviceId && (!session.creatorId || session.creatorId === sourceDeviceId))
   const memberIds = new Set(session?.memberDeviceIds)
   const availableMembers = canAddMembers ? devices.filter(device => device.id !== sourceDeviceId && !memberIds.has(device.id) && device.online) : []
+  const newMember = useDeviceChoice(selectedSession, availableMembers)
   const executionDevices = devices.filter(device =>
     (device.platform === 'windows' || device.platform === 'android')
     && (session && (canAddMembers || memberIds.has(device.id)))
@@ -151,7 +196,9 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
   const workspaceId = workspaceIds.includes(selectedWorkspace) ? selectedWorkspace : workspaceIds.length === 1 ? workspaceIds[0] : ''
   const candidates = executionDevices.filter(device => operation === 'device.info' || device.workspaceIds.includes(workspaceId))
   const members = candidates.filter(device => memberIds.has(device.id))
-  const selectedDevice = candidates.find(device => device.id === selectedTarget) ?? (candidates.length === 1 ? candidates[0] : members.length === 1 ? members[0] : undefined)
+  const execution = useDeviceChoice(`${selectedSession}|${operation}|${selectedWorkspace}`, candidates,
+    candidates.length === 1 ? candidates[0] : members.length === 1 ? members[0] : undefined)
+  const selectedDevice = execution.device
   const readResult = task?.operation === 'files.read' && task.status === 'succeeded' ? task.result : undefined
   const fileName = typeof readResult?.relativePath === 'string' ? readResult.relativePath.split('/').pop() ?? '' : ''
   const copyDevices = readResult ? devices.filter(device =>
@@ -159,13 +206,12 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
     (device.platform === 'android' || device.platform === 'windows') &&
     device.capabilities.includes('files.write') && device.workspaceIds.includes(inboxWorkspace(device)),
   ) : []
-  const copyDevice = pendingTransfer?.targetId
-    ? copyDevices.find(device => device.id === pendingTransfer.targetId)
-    : copyDevices.length === 1 ? copyDevices[0] : undefined
+  const recipient = useDeviceChoice(`${selectedSession}|${task?.id ?? ''}`, copyDevices, copyDevices.length === 1 ? copyDevices[0] : undefined)
+  const copyDevice = recipient.device
 
-  const editTransfer = (changes: Partial<Pick<PendingTransfer, 'targetId' | 'name'>> = {}): void => {
+  const editTransfer = (name = copyName): void => {
     if (!session || !task || !readResult) return
-    setTransfer({ sessionId: session.id, task, targetId: pendingTransfer?.targetId ?? copyDevice?.id ?? '', name: copyName, ...changes })
+    setTransfer({ sessionId: session.id, task, name })
   }
 
   const refresh = useCallback(async (state: CompanionConnection, active: () => boolean = () => true): Promise<void> => {
@@ -174,9 +220,10 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
     if (!active()) return
     const nextSessions = listedSessions.length > 0 ? listedSessions : [await companion.createSession('本地协同任务', state.deviceId)]
     if (!active()) return
-    setDevices(nextDevices)
+    setDevices(panelDevices(nextDevices))
     setSessions(nextSessions)
-    setSelectedSession(previous => nextSessions.some(item => item.id === previous) ? previous : nextSessions[0].id)
+    // 仅首次进入时默认选择。刷新丢失原会话时，旧文件不能沿用另一会话的收件设备。
+    setSelectedSession(previous => previous || nextSessions[0].id)
     setConnected(true)
     setConnectionError('')
   }, [])
@@ -219,13 +266,13 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
   }, [busy, connected, connection, initializing, refresh])
 
   useEffect(() => {
-    if (!connection || !selectedSession || busy || !connected) return
+    if (!connection || !activeSessionId || busy || !connected) return
     let active = true
     let timer: number | undefined
     const poll = async (): Promise<void> => {
       let delay = 3_000
       try {
-        const snapshot = await companion.sessionSnapshot(selectedSession, { limit: 1 })
+        const snapshot = await companion.sessionSnapshot(activeSessionId, { limit: 1 })
         const latest = latestTask(snapshot.tasks)
         const detail = latest ? await companion.task(latest.id) : null
         if (!active) return
@@ -243,7 +290,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
       active = false
       window.clearTimeout(timer)
     }
-  }, [busy, connected, connection, selectedSession, revision])
+  }, [busy, connected, connection, activeSessionId, revision])
 
   const connect = async (): Promise<void> => {
     setBusy(true)
@@ -261,7 +308,6 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
         setDevices([])
         setSessions([])
         setSelectedSession('')
-        setSelectedTarget('')
         setSelectedWorkspace('')
         setTask(null)
         setTransfer(null)
@@ -338,13 +384,13 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
   }
 
   const addMember = async (): Promise<void> => {
-    const device = availableMembers.find(candidate => candidate.id === newMember)
+    const device = newMember.device
     if (!session || !device) return
     setBusy(true)
     setError('')
     try {
       await includeDevice(device, session)
-      setNewMember('')
+      newMember.reset()
     } catch (cause) {
       setError(describeError(cause, '无法添加会话设备'))
     } finally {
@@ -442,7 +488,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
           {devices.length === 0 ? <p className="companion-empty">{t('连接后显示手机和电脑。')}</p> : devices.map(device => (
             <div className="companion-device" key={device.id}>
               <span className="device-icon">{device.platform === 'android' ? <Smartphone size={17} /> : <Laptop size={17} />}</span>
-              <div><strong>{device.name}</strong><span>{platformLabel(device.platform)}{device.id === sourceDeviceId ? ` · ${t('此设备')}` : ''}</span></div>
+              <div><strong>{deviceName(device)}</strong><span>{platformLabel(device.platform)}{device.id === sourceDeviceId ? ` · ${t('此设备')}` : ''}</span></div>
               <span className={connected && device.online ? 'status-dot online' : 'status-dot'}>{connected && device.online ? t('在线') : t('离线')}</span>
             </div>
           ))}
@@ -451,39 +497,32 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
       <section className="settings-section companion-card">
         <div className="companion-heading"><div><h2>{t('协同任务')}</h2></div></div>
         <label className="companion-label" htmlFor="companion-session">{t('会话')}</label>
-        <select id="companion-session" className="companion-input" disabled={busy} value={selectedSession} onChange={event => {
+        <select id="companion-session" className="companion-input" disabled={busy} value={activeSessionId ?? ''} onChange={event => {
           setTask(null)
           setTransfer(null)
-          setSelectedTarget('')
-          setNewMember('')
           setSelectedSession(event.target.value)
         }}>
           <option value="">{t('选择会话')}</option>
           {sessions.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
         </select>
-        {session && <p>{t('会话设备')} · {devices.filter(device => memberIds.has(device.id) || device.id === sourceDeviceId).map(device => device.name).join('、')}</p>}
+        {selectedSession && !session && <p className="inline-error" role="alert">{t('原会话已不可用，请重新选择。')}</p>}
+        {session && <p>{t('会话设备')} · {devices.filter(device => memberIds.has(device.id) || device.id === sourceDeviceId).map(deviceName).join('、')}</p>}
         {availableMembers.length > 0 && <div className="button-row">
-          <select className="companion-input" aria-label={t('选择要加入会话的设备')} disabled={busy} value={newMember} onChange={event => setNewMember(event.target.value)}>
+          <select className="companion-input" aria-label={t('选择要加入会话的设备')} disabled={busy} value={newMember.device?.shortId ?? ''} onChange={event => newMember.select(event.target.value)}>
             <option value="">{t('选择要加入会话的设备')}</option>
-            {availableMembers.map(device => <option key={device.id} value={device.id}>{device.name} · {platformLabel(device.platform)}</option>)}
+            {availableMembers.map(device => <option key={device.id} value={device.shortId}>{deviceLabel(device)}</option>)}
           </select>
-          <button className="button button-secondary" type="button" disabled={busy || !connected || !newMember} onClick={() => void addMember()}>{t('添加会话设备')}</button>
+          <button className="button button-secondary" type="button" disabled={busy || !connected || !newMember.device} onClick={() => void addMember()}>{t('添加会话设备')}</button>
         </div>}
         <label className="companion-label" htmlFor="companion-operation">{t('操作')}</label>
-        <select id="companion-operation" className="companion-input" disabled={busy} value={operation} onChange={event => {
-          setOperation(event.target.value as Operation)
-          setSelectedTarget('')
-        }}>
+        <select id="companion-operation" className="companion-input" disabled={busy} value={operation} onChange={event => setOperation(event.target.value as Operation)}>
           <option value="device.info">{t('读取设备状态')}</option>
           <option value="files.list">{t('列出工作区文件')}</option>
           <option value="files.read">{t('读取工作区文件')}</option>
         </select>
         {operation !== 'device.info' && <>
           <label className="companion-label" htmlFor="companion-workspace">{t('工作区')}</label>
-          <select id="companion-workspace" className="companion-input" disabled={busy} value={workspaceId} onChange={event => {
-            setSelectedWorkspace(event.target.value)
-            setSelectedTarget('')
-          }}>
+          <select id="companion-workspace" className="companion-input" disabled={busy} value={workspaceId} onChange={event => setSelectedWorkspace(event.target.value)}>
             <option value="">{t('请选择工作区')}</option>
             {workspaceIds.map(id => <option key={id} value={id}>{id === 'android-private' ? t('手机收件区') : id === 'windows-inbox' ? t('电脑收件区') : id === 'harness-default' ? t('手机 DSH 工作区') : id}</option>)}
           </select>
@@ -492,12 +531,11 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
         </>}
         {candidates.length > 0 && <>
           <label className="companion-label" htmlFor="companion-target">{t('执行设备')}</label>
-          <select id="companion-target" className="companion-input" disabled={busy || candidates.length === 1} value={selectedDevice?.id ?? ''} onChange={event => setSelectedTarget(event.target.value)}>
+          <select id="companion-target" className="companion-input" disabled={busy || (candidates.length === 1 && !!selectedDevice)} value={selectedDevice?.shortId ?? ''} onChange={event => execution.select(event.target.value)}>
             <option value="">{t('请选择执行设备')}</option>
-            {candidates.map((device, index) => <option key={device.id} value={device.id}>
-              {device.name} · {platformLabel(device.platform)}{candidates.some(other => other !== device && other.name === device.name && other.platform === device.platform) ? ` (${index + 1})` : ''}{device.online ? '' : ` · ${t('离线')}`}
-            </option>)}
+            {candidates.map(device => <option key={device.id} value={device.shortId}>{deviceLabel(device)}</option>)}
           </select>
+          {execution.missing && <p className="inline-error" role="alert">{t('原执行设备已不可用，请重新选择。')}</p>}
         </>}
         {connected && session && candidates.length === 0 && (operation === 'device.info' || workspaceId) && <p>{t('当前会话没有可用的执行设备。')}</p>}
         {selectedDevice && selectedDevice.id !== sourceDeviceId && !memberIds.has(selectedDevice.id) && <p>{t('执行时会将此设备加入会话。')}</p>}
@@ -505,27 +543,32 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
           <button className="button button-primary" type="button" onClick={() => void createTask()} disabled={busy || !connected || !session || !selectedDevice || (operation === 'files.read' && !relativePath)}><Send size={17} />{t('运行协同任务')}</button>
         </div>
         {error && <p className="inline-error" role="alert"><CircleAlert size={16} />{error}</p>}
-        {task && <>
+        {session && task && <>
           <div className="task-summary">
             <div>
               <strong>{taskLabel(task.operation)}</strong>
-              <span>{devices.find(device => device.id === task.targetDeviceId)?.name ?? t('等待设备')} · {t(TASK_STATUS[task.status])}{task.status === 'running' && task.progress !== undefined ? ` · ${task.progress}%` : ''}</span>
+              <span>{taskDevice ? deviceName(taskDevice) : t('等待设备')} · {t(TASK_STATUS[task.status])}{task.status === 'running' && task.progress !== undefined ? ` · ${task.progress}%` : ''}</span>
             </div>
             {task.status === 'succeeded' ? <CheckCircle2 className="task-success" size={20} /> : task.status === 'failed' || task.status === 'canceled' ? <XCircle className="task-failed" size={20} /> : <Loader2 className="spin" size={20} />}
           </div>
           {task.status === 'failed' && <p className="inline-error">{describeError(task.error, '任务执行失败')}</p>}
           <TaskResult task={task} />
-          {copyDevices.length > 0 && <div className="companion-transfer">
+          {readResult && (copyDevices.length > 0 || recipient.missing) && <div className="companion-transfer">
             <label className="companion-label" htmlFor="companion-copy-device">{t('发送到收件区')}</label>
-            <select id="companion-copy-device" className="companion-input" disabled={busy} value={copyDevice?.id ?? ''} onFocus={() => editTransfer()} onChange={event => editTransfer({ targetId: event.target.value })}>
+            <select id="companion-copy-device" className="companion-input" disabled={busy || !copyDevices.length} value={copyDevice?.shortId ?? ''} onFocus={() => editTransfer()} onChange={event => {
+              recipient.select(event.target.value)
+              editTransfer()
+            }}>
               <option value="">{t('选择收件设备')}</option>
-              {copyDevices.map(device => <option key={device.id} value={device.id}>{device.name} · {platformLabel(device.platform)}</option>)}
+              {copyDevices.map(device => <option key={device.id} value={device.shortId}>{deviceLabel(device)}</option>)}
             </select>
             <label className="companion-label" htmlFor="companion-copy-name">{t('收件文件名')}</label>
-            <input id="companion-copy-name" className="companion-input" disabled={busy} value={copyName} placeholder={fileName} maxLength={100} onFocus={() => editTransfer()} onChange={event => editTransfer({ name: event.target.value })} />
-            <button className="button button-secondary" type="button" disabled={busy || !connected || !copyDevice || !(copyName || fileName)} onClick={() => void sendFile()}><Send size={16} />{t('发送文件')}</button>
+            <input id="companion-copy-name" className="companion-input" disabled={busy} value={copyName} placeholder={fileName} maxLength={100} onFocus={() => editTransfer()} onChange={event => editTransfer(event.target.value)} />
+            {recipient.missing && <p className="inline-error" role="alert">{t('原收件设备已不可用，请重新选择。')}</p>}
+            {copyDevice && <p id="companion-copy-preview" role="status">{t('请确认收件设备：{0}', deviceLabel(copyDevice, true))}</p>}
+            <button className="button button-secondary" type="button" aria-describedby={copyDevice ? 'companion-copy-preview' : undefined} disabled={busy || !connected || !copyDevice || !(copyName || fileName)} onClick={() => void sendFile()}><Send size={16} />{t('发送文件')}</button>
           </div>}
-          {pendingTransfer && <button className="button button-secondary" type="button" disabled={busy} onClick={() => setTransfer(null)}>{t('取消')}</button>}
+          {pendingTransfer && <button className="button button-secondary" type="button" disabled={busy} onClick={() => { setTransfer(null); recipient.reset() }}>{t('取消')}</button>}
           {companion.isAndroid && inboxFile && <button className="button button-secondary" type="button" disabled={busy} onClick={() => void shareInboxFile()}>{t('分享收件文件')}</button>}
         </>}
       </section>

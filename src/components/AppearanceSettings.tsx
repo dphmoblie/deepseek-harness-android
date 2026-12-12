@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Moon, Palette, Sun, SunMoon, RotateCcw } from 'lucide-react'
+import { Moon, Palette, Sun, SunMoon, RotateCcw, Trash2 } from 'lucide-react'
 import { t } from '../i18n'
 import { applyTextColor, applyTheme, clearCustomAccentColor, clearCustomTextColor, effectiveAccentColor, readCustomAccentColor, readCustomTextColor, readThemeMode, saveAccentMode, saveAccentSource, saveCustomAccentColor, saveCustomTextColor, saveThemeMode, useAccentMode, useAccentSource, useResolvedTheme, useThemeMode } from '../theme'
 import { clearAdaptiveAccent, deriveSurface, extractAccentFromBackground, readAccentSync, readAdaptiveAccent, saveAccentSync, saveAdaptiveAccent, clearAccentSync, type AccentSource, type AdaptiveAccent, type SyncedTheme } from '../adaptiveAccent'
@@ -30,6 +30,70 @@ const ACCENT_OPTIONS: readonly { value: AccentMode; label: string; color: string
   { value: 'rose', label: '玫瑰红', color: '#b33a61' },
 ]
 
+type BackgroundAction = 'save' | 'clear'
+type BackgroundResult = { present?: boolean; error?: BackgroundAction | 'read' }
+type BackgroundWrite = { action: BackgroundAction; result: Promise<BackgroundResult> }
+
+// 本机只有一份背景。切页会卸载设置组件，但不能让新页面的清除抢在旧页面的加密写入之前。
+let pendingBackgroundWrite: BackgroundWrite | undefined
+
+function enqueueBackgroundWrite(file: File | null): BackgroundWrite {
+  const previous = pendingBackgroundWrite?.result
+  const action = file ? 'save' : 'clear'
+  const run = async (): Promise<BackgroundResult> => {
+    const last = await previous
+    try {
+      // 文件大小、格式与签名仍由存储层校验；只有事务成功后才能改变已选状态。
+      if (file) await saveBackground(file)
+      else await clearBackground()
+      return { present: file !== null }
+    } catch {
+      // 失败不阻断后续操作；若最后一步失败，界面仍应反映队列中上一次成功的结果。
+      return { present: last?.present, error: action }
+    }
+  }
+  const write: BackgroundWrite = { action, result: run() }
+  pendingBackgroundWrite = write
+  void write.result.then(() => {
+    if (pendingBackgroundWrite === write) pendingBackgroundWrite = undefined
+  })
+  return write
+}
+
+type BackgroundStatus = { present: boolean; pending?: 'read' | BackgroundWrite; error?: BackgroundResult['error'] }
+
+function useAppBackground(enabled: boolean, loadBackground: () => Promise<Blob | null>) {
+  // 文件输入框仅用于唤起系统选择器。首屏先用轻量标记，读取失败时也保留它。
+  const [status, setStatus] = useState<BackgroundStatus>(() => ({
+    present: hasBackgroundFlag(), pending: pendingBackgroundWrite ?? 'read',
+  }))
+  const { pending } = status
+  useEffect(() => {
+    if (!enabled || !pending) return
+    let active = true
+    const finish = ({ present, error }: BackgroundResult) => {
+      if (!active) return
+      // 只接收当前意图的结果，进页回读和前一次操作都不能改写新操作的状态或提示。
+      setStatus(current => current.pending === pending ? { present: present ?? current.present, error } : current)
+    }
+    if (pending === 'read') {
+      void loadBackground().then(blob => finish({ present: blob !== null }), () => finish({ error: 'read' }))
+    } else {
+      void pending.result.then(finish)
+    }
+    return () => { active = false }
+  }, [enabled, loadBackground, pending])
+
+  const update = (file: File | null) => {
+    const write = enqueueBackgroundWrite(file)
+    setStatus(current => ({ present: current.present, pending: write }))
+  }
+  const action = pending === 'read' ? undefined : pending?.action
+  // 首次保存还未完成、或读不到原背景时，也要允许用户明确清除。
+  const canClear = action !== 'clear' && (status.present || !!pending || !!status.error)
+  return { present: status.present, error: status.error, action, canClear, update }
+}
+
 /** 一个页面里只显示其中一段：字号与配色、背景、或同步到 DSH。默认全显示（组件单独测试时用）。 */
 export type AppearanceScope = 'all' | 'appearance' | 'background' | 'dsh'
 
@@ -52,29 +116,11 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
   const visualEffects = useVisualEffects()
   const [failed, setFailed] = useState<'theme' | 'accent' | null>(null)
   const [card, setCard] = useState<CardAppearance>(() => readCard())
-  const [backgroundError, setBackgroundError] = useState('')
-  const [backgroundSaving, setBackgroundSaving] = useState(false)
-  const backgroundSaveGeneration = useRef(0)
-  const backgroundSaveQueue = useRef(Promise.resolve())
+  const [cardSaveFailed, setCardSaveFailed] = useState(false)
+  const appBackground = useAppBackground(showBackground, loadBackground)
   const backgroundMutationGeneration = useRef(0)
   const themeWriteQueue = useRef(Promise.resolve())
   const pendingThemeWrites = useRef(0)
-  /**
-   * 本地是否已经存过一份背景。
-   *
-   * 原生 `<input type="file">` 永远显示「未选择文件」，即使背景已经加密存进 IndexedDB ——
-   * 用户重进这一页会以为选择丢了。用这个状态替它显示真实结论，输入框本身只当触发按钮。
-   */
-  const [hasAppBackground, setHasAppBackground] = useState(() => hasBackgroundFlag())
-  useEffect(() => {
-    let active = true
-    void loadBackground()
-      .then(blob => { if (active) setHasAppBackground(blob !== null) })
-      // 解密/存储读取失败时保留已有标记：背景可能真的还在（画面由 AppBackground 负责），
-      // 不能因为一次读取失败就把「已选择」改口成「未选择」。
-      .catch(() => undefined)
-    return () => { active = false }
-  }, [loadBackground])
   const [customAccent, setCustomAccent] = useState(() => readCustomAccentColor())
   const [customTextColor, setCustomTextColor] = useState(() => readCustomTextColor())
   const source = useAccentSource()
@@ -287,9 +333,10 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
     }
   }
   const updateCard = (next: CardAppearance) => {
-    try { saveCard(next); setCard(next); setBackgroundError('') }
-    catch { setBackgroundError(t('无法保存外观，请检查本地存储空间')) }
+    try { saveCard(next); setCard(next); setCardSaveFailed(false) }
+    catch { setCardSaveFailed(true) }
   }
+  const cardError = cardSaveFailed && <p role="alert">{t('无法保存外观，请检查本地存储空间')}</p>
 
   // index.html 的首帧脚本已经落过一次主题。这里再落一次，是为了覆盖「宿主页面
   // 没有那段脚本」或「脚本被 CSP 拦下」的情形：否则用户存过深色、界面却是浅色，
@@ -355,6 +402,7 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
                 onChange={event => { updateCard({ ...card, controlOpacity: Number(event.target.value) }) }}
               />
             </label>
+            {!showBackground && cardError}
           </div>
           <div className="appearance-accent-block">
             <div className="appearance-accent-heading">
@@ -411,48 +459,40 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
                 <input
                   className="background-picker-input"
                   type="file"
-                  disabled={backgroundSaving}
                   accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm"
                   onChange={event => {
-                    const file = event.target.files?.[0]
+                    const file = event.currentTarget.files?.[0]
                     if (!file) return
-                    const generation = ++backgroundSaveGeneration.current
-                    setBackgroundSaving(true)
-                    setBackgroundError('')
-                    // Keep writes ordered: IndexedDB transactions from an older selection
-                    // must not finish after a newer selection and overwrite it.
-                    const task = backgroundSaveQueue.current
-                      .catch(() => undefined)
-                      .then(() => saveBackground(file))
-                    backgroundSaveQueue.current = task
-                    void task
-                      .then(() => {
-                        if (generation !== backgroundSaveGeneration.current) return
-                        setHasAppBackground(true)
-                      })
-                      .catch(() => {
-                        if (generation === backgroundSaveGeneration.current) {
-                          setBackgroundError(t('无法保存背景，请检查文件格式和存储空间'))
-                        }
-                      })
-                      .finally(() => {
-                        if (generation === backgroundSaveGeneration.current) setBackgroundSaving(false)
-                      })
-                    // React 异步回调不保留输入节点；下一次选择由系统选择器处理。
+                    // 旧 WebView 仍用原生文件控件；同步取出文件后复位，失败也能重选同一文件。
+                    event.currentTarget.value = ''
+                    appBackground.update(file)
                   }}
                 />
               </span>
-              <small>{hasAppBackground
-                ? t('已选背景，重选将替换')
-                : t('支持图片/视频，最大 50 MB')}</small>
+              <small role="status">{appBackground.action === 'save' ? t('正在保存背景…')
+                : appBackground.action === 'clear' ? t('正在清除背景…')
+                : appBackground.present ? t('已选背景，重选将替换') : t('支持图片/视频，最大 50 MB')}</small>
             </label>
+            <button
+              type="button"
+              className="compact-button"
+              disabled={!appBackground.canClear}
+              onClick={() => appBackground.update(null)}
+            >
+              <Trash2 size={16} aria-hidden="true" />{t('清除背景')}
+            </button>
+            {appBackground.error && <p role="alert">{appBackground.error === 'clear' ? t('无法清除背景，请重试')
+              : appBackground.error === 'save' ? t('无法保存背景，请检查文件格式和存储空间') : t('读取背景失败，请重试')}</p>}
             <div className="appearance-range-grid">
               <label className="range-field"><span><strong>{t('卡片不透明度')}</strong><small>{card.opacity}%</small></span><input type="range" min="30" max="100" step="1" value={card.opacity} onChange={event => { const next = { ...card, opacity: Number(event.target.value) }; updateCard(next) }} /></label>
               <label className="range-field"><span><strong>{t('卡片背景模糊')}</strong><small>{card.blur}px</small></span><input type="range" min="0" max="24" step="1" value={card.blur} onChange={event => { const next = { ...card, blur: Number(event.target.value) }; updateCard(next) }} /></label>
             </div>
-            <label className="field"><span>{t('卡片背景色')}</span><input type="color" value={card.color || (resolved === 'dark' ? '#171d24' : '#ffffff')} onChange={event => { const next = { ...card, color: event.target.value }; updateCard(next) }} /><button type="button" className="compact-button" onClick={() => { updateCard({ ...DEFAULT_CARD }); void clearBackground().then(() => setHasAppBackground(false)).catch(() => setBackgroundError(t('无法清除背景，请重试'))) }}><RotateCcw size={16} />{t('恢复默认')}</button></label>
+            <label className="field"><span>{t('卡片背景色')}</span><input type="color" value={card.color || (resolved === 'dark' ? '#171d24' : '#ffffff')} onChange={event => updateCard({ ...card, color: event.target.value })} /></label>
+            <button type="button" className="compact-button" onClick={() => updateCard({ ...DEFAULT_CARD, controlOpacity: card.controlOpacity })}>
+              <RotateCcw size={16} aria-hidden="true" />{t('恢复卡片默认外观')}
+            </button>
+            {cardError}
             <label className="field"><span>{t('文字颜色')}</span><input aria-label={t('文字颜色')} type="color" value={customTextColor || (resolved === 'dark' ? '#e8eef5' : '#17202b')} onChange={event => { const value = event.target.value; if (saveCustomTextColor(value)) setCustomTextColor(value) }} /><button type="button" className="compact-button" onClick={() => { clearCustomTextColor(); setCustomTextColor('') }}>{t('使用默认')}</button></label>
-            {backgroundError && <p role="alert">{t(backgroundError)}</p>}
           </div>
           <div className="appearance-customization appearance-adaptive">
             <div className="appearance-accent-heading"><strong>{t('自适应主题色')}</strong><span>{t('从背景首帧提取配色，仅作用于启动器界面')}</span></div>
@@ -465,7 +505,7 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
               ))}
             </div>
             <p>{adaptive ? `${t('当前提取色')} ${adaptive.accent} · ${new Date(adaptive.extractedAt).toLocaleString()}` : t('还没有从背景提取过主题色')}</p>
-            <button type="button" className="compact-button" onClick={() => void extract()} disabled={extracting}>
+            <button type="button" className="compact-button" onClick={() => void extract()} disabled={extracting || !!appBackground.action}>
               {extracting ? t('正在提取…') : adaptive ? t('重新提取') : t('从背景提取主题色')}
             </button>
             {adaptive && <button type="button" className="compact-button" onClick={() => { clearAdaptiveAccent(); setAdaptive(null); if (source === 'adaptive') changeSource('default') }}>{t('清除提取结果')}</button>}
@@ -498,6 +538,7 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
                 onChange={event => updateCard({ ...card, controlOpacity: Number(event.target.value) })}
               />
             </label>
+            {!showBackground && cardError}
             {/*
               * 遮住背景的面板、左侧栏与右侧面板分开调：正文面板要够实才读得清，
               * 左右两栏可以更透，且各调各的——左栏是导航，右栏承载正文。

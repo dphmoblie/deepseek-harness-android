@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { saveLanguage } from '../i18n'
 import { createBrowserBridge } from '../platform/browser'
@@ -514,7 +514,34 @@ describe('目标应用副屏设置页', () => {
     await waitFor(() => expect(button).toBeEnabled())
     fireEvent.click(button)
     await waitFor(() => expect(stop).toHaveBeenCalledOnce())
-    expect(await screen.findByText('已请求停止副屏')).toBeInTheDocument()
+    expect(await screen.findByText('副屏已停止')).toBeInTheDocument()
+    expect(reading('运行状态')).toBe('未运行')
+    expect(screen.queryByText('virtual-9')).toBeNull()
+  })
+
+  it('停止成功即清除旧会话，迟到的刷新不能恢复运行状态或旧读数', async () => {
+    let finish!: (value: VirtualScreenState) => void
+    const pending = new Promise<VirtualScreenState>(resolve => { finish = resolve })
+    const running = state({ active: true, sessionId: 'virtual-8', targetPackage: 'com.example.target', frameFps: 42 })
+    const getState = vi.fn().mockResolvedValueOnce(running).mockReturnValueOnce(pending)
+    const bridge = bridgeWith({
+      getVirtualScreenSettings: vi.fn().mockResolvedValue(settings()),
+      getVirtualScreenState: getState,
+      stopVirtualScreen: vi.fn().mockResolvedValue(undefined),
+    })
+    render(<VirtualScreenSettings bridge={bridge} />)
+    await screen.findByText('virtual-8')
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    fireEvent.click(screen.getByRole('button', { name: '停止副屏' }))
+    await screen.findByText('副屏已停止')
+    expect(reading('运行状态')).toBe('未运行')
+    expect(screen.getByRole('button', { name: '启动副屏' })).toBeEnabled()
+    await act(async () => { finish(running); await pending })
+    expect(reading('运行状态')).toBe('未运行')
+    expect(screen.queryByText('virtual-8')).toBeNull()
+    expect(screen.queryByText('42 FPS')).toBeNull()
+    expect(screen.queryByText(/副屏正在运行；/)).toBeNull()
+    expect(getState).toHaveBeenCalledTimes(2)
   })
 
   it('重启先等旧显示释放再启动，两步都真的发出去', async () => {
@@ -537,14 +564,71 @@ describe('目标应用副屏设置页', () => {
     expect(await screen.findByText('已请求重启副屏；画面与帧率以状态区读数为准')).toBeInTheDocument()
   })
 
+  it('重启释放旧会话后立即显示未运行，启动失败时保留错误并按新查询恢复真实状态', async () => {
+    let rejectStart!: (error: Error) => void
+    const starting = new Promise<void>((_, reject) => { rejectStart = reject })
+    const getState = vi.fn()
+      .mockResolvedValueOnce(state({ active: true, sessionId: 'virtual-old', targetPackage: 'com.example.target' }))
+      .mockResolvedValueOnce(state({ active: true, sessionId: 'virtual-new', targetPackage: 'com.example.target' }))
+    const bridge = bridgeWith({
+      getVirtualScreenSettings: vi.fn().mockResolvedValue(settings()),
+      getVirtualScreenState: getState,
+      stopVirtualScreen: vi.fn().mockResolvedValue(undefined),
+      startVirtualScreen: () => starting,
+    })
+    render(<VirtualScreenSettings bridge={bridge} />)
+    await screen.findByText('virtual-old')
+    fireEvent.click(screen.getByRole('button', { name: '重启副屏' }))
+    await screen.findByText('未运行')
+    expect(screen.queryByText('virtual-old')).toBeNull()
+    expect(getState).toHaveBeenCalledTimes(1)
+    rejectStart(new Error('新会话启动失败'))
+    await screen.findByText('virtual-new')
+    expect(screen.getByRole('alert')).toHaveTextContent('新会话启动失败')
+    expect(reading('运行状态')).toBe('运行中')
+    expect(screen.getByRole('button', { name: '启动副屏' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '重启副屏' })).toBeEnabled()
+    expect(getState).toHaveBeenCalledTimes(2)
+  })
+
+  it('重启与后续查询都失败时分开报错，重试只查询状态，不重复启动', async () => {
+    const start = vi.fn().mockRejectedValue(new Error('新副屏启动被拒绝'))
+    const getState = vi.fn()
+      .mockResolvedValueOnce(state({ active: true, sessionId: 'virtual-old', targetPackage: 'com.example.target' }))
+      .mockRejectedValueOnce(new Error('状态查询超时'))
+      .mockResolvedValueOnce(state())
+    const bridge = bridgeWith({
+      getVirtualScreenSettings: vi.fn().mockResolvedValue(settings()),
+      getVirtualScreenState: getState,
+      stopVirtualScreen: vi.fn().mockResolvedValue(undefined),
+      startVirtualScreen: start,
+    })
+    render(<VirtualScreenSettings bridge={bridge} />)
+    await screen.findByText('virtual-old')
+    fireEvent.click(screen.getByRole('button', { name: '重启副屏' }))
+    await screen.findByText(/暂时无法确认副屏是否正在运行：状态查询超时/)
+    expect(screen.getByText('新副屏启动被拒绝')).toBeInTheDocument()
+    expect(screen.queryByText('virtual-old')).toBeNull()
+    expect(screen.queryByText('未运行')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await screen.findByText('未运行')
+    expect(screen.getByRole('alert')).toHaveTextContent('新副屏启动被拒绝')
+    expect(start).toHaveBeenCalledOnce()
+    expect(getState).toHaveBeenCalledTimes(3)
+  })
+
   it('重启等待原生停止完成，停止失败时不启动新副屏', async () => {
     let rejectStop!: (error: Error) => void
     const stopping = new Promise<void>((_, reject) => { rejectStop = reject })
     const stop = vi.fn(() => stopping)
     const start = vi.fn().mockResolvedValue(undefined)
+    const getState = vi.fn()
+      .mockResolvedValueOnce(state({ active: true, targetPackage: 'com.example.target' }))
+      .mockResolvedValueOnce(state())
     const bridge = bridgeWith({
       getVirtualScreenSettings: vi.fn().mockResolvedValue(settings()),
-      getVirtualScreenState: vi.fn().mockResolvedValue(state({ targetPackage: 'com.example.target' })),
+      getVirtualScreenState: getState,
       stopVirtualScreen: stop,
       startVirtualScreen: start,
     })
@@ -553,7 +637,9 @@ describe('目标应用副屏设置页', () => {
     await waitFor(() => expect(stop).toHaveBeenCalledOnce())
     expect(start).not.toHaveBeenCalled()
     rejectStop(new Error('旧副屏尚未释放'))
-    await screen.findByRole('alert')
+    expect(await screen.findByRole('alert')).toHaveTextContent('旧副屏尚未释放')
+    expect(await screen.findByText('未运行')).toBeInTheDocument()
+    expect(getState).toHaveBeenCalledTimes(2)
     expect(start).not.toHaveBeenCalled()
   })
 

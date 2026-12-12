@@ -59,10 +59,11 @@ type SettingsLoadState =
   | { status: 'ready' }
   | { status: 'unavailable'; reason: string }
 
-/** 状态读取的三态。失败落 unavailable，不静默成「未运行」。 */
+/** 只有原生确认释放后才进入 stopped；读取失败仍是 unavailable，不推断是否在运行。 */
 type DeviceLoadState =
   | { status: 'loading' }
   | { status: 'ready'; state: VirtualScreenState }
+  | { status: 'stopped' }
   | { status: 'unavailable'; reason: string }
 
 /**
@@ -384,6 +385,7 @@ export function VirtualScreenSettings({
       }
     } catch (error) {
       if (!active.current || ticket !== stateTicket.current) return
+      stateRef.current = null
       setDeviceState({ status: 'unavailable', reason: failureReason(error) })
     }
   }, [bridge])
@@ -547,73 +549,59 @@ export function VirtualScreenSettings({
     }
   }
 
-  async function start(): Promise<void> {
-    if (draft === null || busy !== '') return
-    if (deviceState.status === 'ready' && deviceState.state.active) {
-      setActionNotice('')
-      setActionFailure(t('副屏正在运行，请使用重启副屏'))
-      return
-    }
-    if (target === '') {
-      setActionNotice('')
-      setActionFailure(t('请先选择要放到副屏运行的目标应用'))
-      return
-    }
-    setBusy('start')
-    setActionFailure('')
-    setActionNotice('')
-    try {
-      await bridge.startVirtualScreen(startRequest(target, draft))
-      if (!active.current) return
-      setActionNotice(t('已请求启动副屏；画面与帧率以状态区读数为准'))
-      await readState()
-    } catch (error) {
-      if (!active.current) return
-      setActionFailure(failureReason(error) || t('启动副屏失败，请确认已连接 Shizuku 后重试'))
-    } finally {
-      if (active.current) setBusy('')
-    }
-  }
-
-  /** 停止不依赖草稿：设置读不出来的时候也要能停掉正在跑的副屏。 */
-  async function stop(): Promise<void> {
+  async function control(action: 'start' | 'stop' | 'restart'): Promise<void> {
     if (busy !== '') return
-    setBusy('stop')
-    setActionFailure('')
-    setActionNotice('')
-    try {
-      await bridge.stopVirtualScreen()
-      if (!active.current) return
-      setActionNotice(t('已请求停止副屏'))
-      await readState()
-    } catch (error) {
-      if (!active.current) return
-      setActionFailure(failureReason(error) || t('停止副屏失败，请稍后重试'))
-    } finally {
-      if (active.current) setBusy('')
+    // 停止不依赖草稿。重启则先校验启动条件，避免无目标时停掉现有会话。
+    let request: VirtualScreenStartRequest | null = null
+    if (action !== 'stop') {
+      if (draft === null) return
+      if (action === 'start' && screenActive) {
+        setActionNotice('')
+        setActionFailure(t('副屏正在运行，请使用重启副屏'))
+        return
+      }
+      if (target === '') {
+        setActionNotice('')
+        setActionFailure(t('请先选择要放到副屏运行的目标应用'))
+        return
+      }
+      request = startRequest(target, draft)
     }
-  }
 
-  /** 重启 = 先停再起：两条桥方法之间没有原子性，哪一步失败都如实报出来。 */
-  async function restart(): Promise<void> {
-    if (draft === null || busy !== '') return
-    if (target === '') {
-      setActionNotice('')
-      setActionFailure(t('请先选择要放到副屏运行的目标应用'))
-      return
-    }
-    setBusy('restart')
+    // 操作开始即作废旧查询，包括它对目标应用和规格的预填。
+    const ticket = ++stateTicket.current
+    const isCurrent = () => active.current && ticket === stateTicket.current
+    setBusy(action)
     setActionFailure('')
     setActionNotice('')
     try {
-      await bridge.stopVirtualScreen()
-      await bridge.startVirtualScreen(startRequest(target, draft))
-      if (!active.current) return
-      setActionNotice(t('已请求重启副屏；画面与帧率以状态区读数为准'))
+      if (action !== 'start') {
+        await bridge.stopVirtualScreen()
+        if (!isCurrent()) return
+        // 原生等显示释放才返回。即使重启的第二步还没结束，也不能再展示旧会话。
+        stateRef.current = null
+        setDeviceState({ status: 'stopped' })
+      }
+      if (request === null) {
+        setActionNotice(t('副屏已停止'))
+        return
+      }
+      await bridge.startVirtualScreen(request)
+      if (!isCurrent()) return
+      setActionNotice(action === 'restart'
+        ? t('已请求重启副屏；画面与帧率以状态区读数为准')
+        : t('已请求启动副屏；画面与帧率以状态区读数为准'))
       await readState()
     } catch (error) {
-      if (!active.current) return
-      setActionFailure(failureReason(error) || t('重启副屏失败，请稍后重试'))
+      if (!isCurrent()) return
+      const fallback = {
+        start: t('启动副屏失败，请确认已连接 Shizuku 后重试'),
+        stop: t('停止副屏失败，请稍后重试'),
+        restart: t('重启副屏失败，请稍后重试'),
+      }
+      setActionFailure(failureReason(error) || fallback[action])
+      // 重启的停止、启动并非原子操作；保留原始错误，另查实际运行状态。
+      await readState()
     } finally {
       if (active.current) setBusy('')
     }
@@ -698,7 +686,7 @@ export function VirtualScreenSettings({
             type="button"
             disabled={locked || target === '' || screenActive}
             title={screenActive ? t('副屏正在运行，请使用重启副屏') : undefined}
-            onClick={() => { void start() }}
+            onClick={() => { void control('start') }}
           >
             {busy === 'start' ? <Loader2 className="spin" size={18} /> : <Play size={18} />}
             {t('启动副屏')}
@@ -707,7 +695,7 @@ export function VirtualScreenSettings({
             className="button button-secondary"
             type="button"
             disabled={busy !== ''}
-            onClick={() => { void stop() }}
+            onClick={() => { void control('stop') }}
           >
             {busy === 'stop' ? <Loader2 className="spin" size={18} /> : <Square size={18} />}
             {t('停止副屏')}
@@ -716,7 +704,7 @@ export function VirtualScreenSettings({
             className="button button-secondary"
             type="button"
             disabled={locked || target === ''}
-            onClick={() => { void restart() }}
+            onClick={() => { void control('restart') }}
           >
             {busy === 'restart' ? <Loader2 className="spin" size={18} /> : <RotateCw size={18} />}
             {t('重启副屏')}
@@ -755,19 +743,19 @@ export function VirtualScreenSettings({
             <div>
               <strong>{t('无法读取副屏状态')}</strong>
               <p>{t('暂时无法确认副屏是否正在运行：{0}', deviceState.reason || t('未提供具体原因'))}</p>
-              <button className="button button-secondary compact-button" type="button" onClick={() => { void readState() }}>
+              <button className="button button-secondary compact-button" type="button" disabled={busy !== ''} onClick={() => { void readState() }}>
                 {t('重试')}
               </button>
             </div>
           </div>
         )}
-        {deviceState.status === 'ready' && (
-          <>
-            <dl className="virtual-screen-readings">
-              <div>
-                <dt>{t('运行状态')}</dt>
-                <dd>{deviceState.state.active ? t('运行中') : t('未运行')}</dd>
-              </div>
+        {(deviceState.status === 'ready' || deviceState.status === 'stopped') && (
+          <dl className="virtual-screen-readings">
+            <div>
+              <dt>{t('运行状态')}</dt>
+              <dd>{screenActive ? t('运行中') : t('未运行')}</dd>
+            </div>
+            {deviceState.status === 'ready' && <>
               <div>
                 <dt>{t('会话 ID')}</dt>
                 <dd>{t(textOrUnknown(deviceState.state.sessionId))}</dd>
@@ -825,8 +813,8 @@ export function VirtualScreenSettings({
                 <dt>{t('副屏当前前台 Activity')}</dt>
                 <dd>{t(textOrUnknown(deviceState.state.virtualForegroundActivity))}</dd>
               </div>
-            </dl>
-          </>
+            </>}
+          </dl>
         )}
       </section>
 

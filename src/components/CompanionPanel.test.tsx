@@ -33,6 +33,23 @@ function device(id: string, platform: string, name: string, workspaceIds: string
   return { id, platform, name, online: true, workspaceIds, capabilities: ['device.info', 'files.list', 'files.read'] }
 }
 
+function inbox(id: string, name = '同名电脑'): CompanionDevice {
+  const target = device(id, 'windows', name, ['windows-inbox'])
+  target.capabilities.push('files.write')
+  return target
+}
+
+function showReadResult(recipients: CompanionDevice[]) {
+  client.devices.mockResolvedValue(recipients)
+  client.sessionSnapshot.mockResolvedValue({ session, tasks: [done] })
+  client.task.mockResolvedValue({ ...done, result: { content: '待发送报告', sha256: 'a'.repeat(64), relativePath: 'reports/report.txt' } })
+  return render(<CompanionPanel onBack={vi.fn()} />)
+}
+
+function deviceOptions(label: string) {
+  return Array.from(screen.getByLabelText<HTMLSelectElement>(label).options).slice(1)
+}
+
 describe('设备协同面板', () => {
   beforeEach(() => {
     vi.resetAllMocks()
@@ -63,7 +80,7 @@ describe('设备协同面板', () => {
     fireEvent.change(screen.getByLabelText('操作'), { target: { value: 'files.read' } })
     fireEvent.change(screen.getByLabelText('工作区'), { target: { value: 'project' } })
     fireEvent.change(screen.getByLabelText('相对路径'), { target: { value: 'report.txt' } })
-    expect(screen.getByLabelText('执行设备')).toHaveValue('pc-1')
+    expect(screen.getByLabelText('执行设备')).toHaveDisplayValue(/我的电脑 · 电脑/)
     const run = screen.getByRole('button', { name: '运行协同任务' })
     fireEvent.click(run)
     await waitFor(() => expect(client.createTask).toHaveBeenCalledWith({
@@ -90,7 +107,9 @@ describe('设备协同面板', () => {
     fireEvent.change(screen.getByLabelText('操作'), { target: { value: 'files.list' } })
     expect(screen.getByLabelText('工作区')).toHaveValue('project')
     expect(screen.getByRole('button', { name: '运行协同任务' })).toBeDisabled()
-    fireEvent.change(screen.getByLabelText('执行设备'), { target: { value: 'pc-2' } })
+    const [first, second] = deviceOptions('执行设备')
+    expect(first.text).not.toBe(second.text)
+    fireEvent.change(screen.getByLabelText('执行设备'), { target: { value: second.value } })
     fireEvent.click(screen.getByRole('button', { name: '运行协同任务' }))
     await waitFor(() => expect(client.createTask).toHaveBeenCalledWith(expect.objectContaining({
       operation: 'files.list', targetDeviceId: 'pc-2',
@@ -123,7 +142,8 @@ describe('设备协同面板', () => {
     client.task.mockResolvedValue({ ...done, result: { content, sha256, relativePath: 'reports/report.txt' } })
     render(<CompanionPanel onBack={vi.fn()} />)
     await screen.findByText(content)
-    expect(screen.getByLabelText('发送到收件区')).toHaveValue('phone-local')
+    expect(screen.getByLabelText('发送到收件区')).toHaveDisplayValue(/本机手机 · 手机/)
+    expect(screen.getByRole('button', { name: '发送文件' })).toHaveAccessibleDescription(/^请确认收件设备：#[A-F0-9]{8} · 本机手机 · 手机收件区$/)
     fireEvent.click(screen.getByRole('button', { name: '发送文件' }))
     await waitFor(() => expect(client.createTask).toHaveBeenCalledWith({
       requestId: 'ui-test', sourceDeviceId: 'phone-local', sessionId: 'ses-test',
@@ -131,6 +151,140 @@ describe('设备协同面板', () => {
       payload: { workspaceId: 'android-private', relativePath: 'report.txt', content, sha256 },
     }))
     expect(client.addSessionMembers).not.toHaveBeenCalled()
+  })
+
+  it('同名收件设备在成员、执行和收件列表共用短码，刷新重排后仍向确认的设备发送', async () => {
+    const first = inbox('dev_00112233aaaaaaaaaaaaaaaa44556677')
+    const second = inbox('dev_00112233bbbbbbbbbbbbbbbb44556677')
+    const { container } = showReadResult([first, second])
+    const select = await screen.findByLabelText('发送到收件区')
+    const send = screen.getByRole('button', { name: '发送文件' })
+    expect(send).toBeDisabled()
+    const codes = deviceOptions('发送到收件区').map(option => option.value)
+    expect(new Set(codes).size).toBe(2)
+    for (const label of ['选择要加入会话的设备', '执行设备', '发送到收件区']) {
+      expect(deviceOptions(label).map(option => option.text)).toEqual(codes.map(code => `${code} · 同名电脑 · 电脑`))
+    }
+    for (const target of [first, second]) expect(container.innerHTML).not.toContain(target.id)
+    fireEvent.change(select, { target: { value: codes[1] } })
+    const preview = `请确认收件设备：${codes[1]} · 同名电脑 · 电脑收件区`
+    expect(screen.getByText(preview)).toBeVisible()
+    expect(send).toHaveAccessibleDescription(preview)
+
+    client.devices.mockResolvedValue([second, first])
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await waitFor(() => expect(send).toBeEnabled())
+    expect(deviceOptions('发送到收件区').map(option => option.value)).toEqual([codes[1], codes[0]])
+    expect(select).toHaveValue(codes[1])
+    expect(send).toHaveAccessibleDescription(preview)
+    expect(client.addSessionMembers).not.toHaveBeenCalled()
+    fireEvent.click(send)
+    await waitFor(() => expect(client.createTask).toHaveBeenCalledWith(expect.objectContaining({
+      targetDeviceId: second.id, operation: 'files.write',
+      payload: { workspaceId: 'windows-inbox', relativePath: 'report.txt', content: '待发送报告', sha256: 'a'.repeat(64) },
+    })))
+    expect(client.addSessionMembers).toHaveBeenCalledWith(session.id, [second.id])
+  })
+
+  it('未编辑时默认目标被轮询替换，执行和收件均须重新选择，即使只剩一台', async () => {
+    vi.useFakeTimers()
+    const original = inbox('pc-2')
+    const replacement = inbox('pc-3')
+    showReadResult([original])
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    const send = screen.getByRole('button', { name: '发送文件' })
+    const run = screen.getByRole('button', { name: '运行协同任务' })
+    expect(send).toBeEnabled()
+    expect(run).toBeEnabled()
+    client.devices.mockResolvedValue([replacement])
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(screen.getByText('原收件设备已不可用，请重新选择。')).toBeVisible()
+    expect(screen.getByText('原执行设备已不可用，请重新选择。')).toBeVisible()
+    expect(screen.queryByText(/请确认收件设备/)).toBeNull()
+    for (const label of ['执行设备', '发送到收件区']) {
+      expect(screen.getByLabelText(label)).toHaveValue('')
+      expect(screen.getByLabelText(label)).toBeEnabled()
+    }
+    expect(send).toBeDisabled()
+    expect(run).toBeDisabled()
+    fireEvent.click(send)
+    fireEvent.click(run)
+    expect(client.createTask).not.toHaveBeenCalled()
+    expect(client.addSessionMembers).not.toHaveBeenCalled()
+
+    const [option] = deviceOptions('发送到收件区')
+    fireEvent.change(screen.getByLabelText('发送到收件区'), { target: { value: option.value } })
+    expect(send).toHaveAccessibleDescription(`请确认收件设备：${option.value} · 同名电脑 · 电脑收件区`)
+    expect(run).toBeDisabled()
+    fireEvent.click(send)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(client.createTask).toHaveBeenCalledWith(expect.objectContaining({ targetDeviceId: replacement.id, operation: 'files.write' }))
+  })
+
+  it('手动刷新时已选收件设备失去写入能力，候选清空再恢复也不改发，保留文件名', async () => {
+    const original = inbox('pc-2')
+    const other = inbox('pc-3')
+    showReadResult([original, other])
+    const select = await screen.findByLabelText('发送到收件区')
+    const [chosen, remaining] = deviceOptions('发送到收件区')
+    fireEvent.change(select, { target: { value: chosen.value } })
+    fireEvent.change(screen.getByLabelText('收件文件名'), { target: { value: 'draft.txt' } })
+    const send = screen.getByRole('button', { name: '发送文件' })
+    const reload = screen.getByRole('button', { name: '刷新' })
+    const readOnly = { ...original, capabilities: ['files.read'] }
+    client.devices.mockResolvedValue([readOnly])
+    fireEvent.click(reload)
+    await screen.findByText('原收件设备已不可用，请重新选择。')
+    expect(select).toBeDisabled()
+    expect(send).toBeDisabled()
+
+    client.devices.mockResolvedValue([readOnly, other])
+    fireEvent.click(reload)
+    await waitFor(() => expect(select).toBeEnabled())
+    expect(select).toHaveValue('')
+    expect(send).toBeDisabled()
+    expect(screen.getByLabelText('收件文件名')).toHaveValue('draft.txt')
+    expect(client.createTask).not.toHaveBeenCalled()
+    fireEvent.change(select, { target: { value: remaining.value } })
+    expect(send).toHaveAccessibleDescription(`请确认收件设备：${remaining.value} · 同名电脑 · 电脑收件区`)
+    fireEvent.click(send)
+    await waitFor(() => expect(client.createTask).toHaveBeenCalledWith(expect.objectContaining({
+      targetDeviceId: other.id, operation: 'files.write',
+      payload: { workspaceId: 'windows-inbox', relativePath: 'draft.txt', content: '待发送报告', sha256: 'a'.repeat(64) },
+    })))
+  })
+
+  it('原会话消失时不把旧文件带到另一会话的默认收件设备', async () => {
+    showReadResult([inbox('pc-2')])
+    await screen.findByText('待发送报告')
+    fireEvent.change(screen.getByLabelText('收件文件名'), { target: { value: 'draft.txt' } })
+    const next = { ...session, id: 'ses-next', title: '另一会话' }
+    client.sessions.mockResolvedValue([next])
+    client.devices.mockResolvedValue([inbox('pc-3')])
+    client.sessionSnapshot.mockResolvedValue({ session: next, tasks: [] })
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await screen.findByText('原会话已不可用，请重新选择。')
+    expect(screen.getByLabelText('会话')).toHaveValue('')
+    expect(screen.queryByText('待发送报告')).toBeNull()
+    expect(screen.queryByRole('button', { name: '发送文件' })).toBeNull()
+    expect(client.sessionSnapshot).toHaveBeenCalledTimes(1)
+    fireEvent.change(screen.getByLabelText('会话'), { target: { value: next.id } })
+    await waitFor(() => expect(client.sessionSnapshot).toHaveBeenLastCalledWith(next.id, { limit: 1 }))
+    expect(screen.queryByText('待发送报告')).toBeNull()
+    expect(client.createTask).not.toHaveBeenCalled()
+  })
+
+  it('设备名含路径、凭据或自身标识时只以短码和平台核对目标', async () => {
+    const targets = [inbox('pc-2', 'C:\\private\\reports'), inbox('pc-3', 'Bearer 示例值'), inbox('pc-4', '电脑 pc-4')]
+    const { container } = showReadResult(targets)
+    const select = await screen.findByLabelText('发送到收件区')
+    for (const target of targets) expect(container.innerHTML).not.toContain(target.name)
+    for (const option of deviceOptions('发送到收件区')) {
+      expect(option.text).toMatch(/^#[A-F0-9]{8} · 电脑$/)
+      fireEvent.change(select, { target: { value: option.value } })
+      expect(screen.getByRole('status')).toHaveTextContent(`请确认收件设备：${option.value} · 电脑收件区`)
+    }
+    expect(client.createTask).not.toHaveBeenCalled()
   })
 
   it('服务短暂不可达时自动恢复连接并继续显示会话任务', async () => {
