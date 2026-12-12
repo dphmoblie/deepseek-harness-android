@@ -101,6 +101,9 @@ Git 提交/发布规范见 [`.agents/rules/git-workflow.md`](.agents/rules/git-w
 2026-10-20T01:00:00Z|INFO|HARNESS_START|result=ok|phase=running|elapsed_ms=1834
 ```
 
+- `HARNESS_START.elapsed_ms` 仍是从原生接单到服务就绪的总耗时。分段只记本次实际进入的步骤：`version_ms` 是独立 Harness 的检查和准备，`plugins_ms` 是插件迁移、恢复与修复，`preflight_ms` 是访客自检判定（命中缓存也会计时，是否跳过看 `reason=guest_verified`），`ready_ms` 是进程拉起后等待鉴权就绪和稳定性复核。锁等待、设备桥和其他准备也算在总耗时里，不能用分段之和代替总耗时。失败仍保留已进入步骤的耗时。
+- `HARNESS_PAGE|phase=commit_visible|elapsed_ms=…` 单独记录从 `openHarness` 接单到 WebView 首次提交本机页面。它不代表输入框已可用；窗口重建、页面刷新不重复记。服务已运行时可能只有页面记录，预启动与点击也可能重叠，不能把两条记录简单相加当作用户等待时间。旧版 0.4.9 没有分段字段，可用 `CREDENTIALS` 与 `HARNESS_START` 的时间戳差粗估拉起进程到服务就绪的时间。
+
 ## 9. 桥接线程不要阻塞
 
 `openHarness`、`startHarness` 必须走 `execute(call)`（后台线程池）而不是 `resolveWhileActive`
@@ -260,7 +263,9 @@ Harness 运行时本身只认 `zh`/`en`，`RuntimeStore.syncHarnessLocale` 集�
 
 ## 18. 发布运行时保留 pnpm 浅层依赖布局
 
-- PRoot 下 Node 的模块查找会重复遍历目录、解析链接和读取包清单。2026-12-11 用小米 14 Pro 上的隔离测试包对比，采用 CI 产物中的 `/opt/dsh` 与 profile 链接后，后续五次 `HARNESS_START.elapsed_ms` 的中位数从 **12.46 秒降到 9.16 秒**，缩短 **26.5%**。包含访客自检的首次启动为 **10.35 秒**。测试口径是鉴权就绪并进入 `running`。 [对应的 CI 构建](https://github.com/dphmoblie/deepseek-harness-android/actions/runs/48709079290)
+- PRoot 下 Node 的模块查找会重复遍历目录、解析链接和读取包清单。2026-12-11 在小米 14 Pro 隔离测试包里，仅替换为[候选构建 `075b8f23`](https://github.com/dphmoblie/deepseek-harness-android/actions/runs/48709079290) 中的 `/opt/dsh` 和 `/root/.dsh/profiles/node_modules`，其余 rootfs 沿用原环境。在同一应用进程内连续停止、启动服务，五次 `HARNESS_START.elapsed_ms` 的中位数从 12455 ms 降至 9155 ms（缩短 26.5%）。候选组依次为 9656、9818、9084、9125、9155 ms，均命中 `guest_verified`；另一次带访客自检为 10351 ms。
+- **不要把这组局部对照写成正式版冷启动或点击到对话可用的耗时。** `HARNESS_START` 从原生接单计到服务鉴权就绪并进入 `running`，不含此前启动器初始化和此后打开页面的时间。验证正式版要安装完整发布运行时，记录 APK、Ubuntu 运行时版本与 Harness 来源（内置或独立），分开测升级首次、应用进程冷启、同进程重启服务和服务已在运行时打开页面。报告样本数、范围和中位数，并区分 `preflight` 与插件迁移、修复是否执行。
+- `RuntimePluginManager.prepareForStart` 让升级迁移与普通启动共用恢复、修复判定。先恢复事务与快照；仅当本次未执行恢复、选择内置 Harness、且 `BundledPluginInventory` 确认账本与磁盘一致、无第三方版本副本时，才可跳过一次多余的访客 Node 修复。保留迁移核对和记账；独立版、异常账本、显式修复不能套用这一捷径。
 - Android CI 只在临时运行时构建目录的 `pnpm-workspace.yaml` 写入 `nodeLinker: hoisted`，并用 `--frozen-lockfile` 安装。pnpm 11.19 在实测环境里忽略了 `npm_config_node_linker=hoisted`，所以 CI 同时检查根级 `@deepseek-ai/dsh` 是实体目录。构建和回退仍需兼容旧的 `.pnpm` 隔离布局。
 - `prepare-hoisted-runtime.py` 将移动设备插件的同版本 peer 统一链接到运行时根实例。保留 `check-runtime-dedupe.mjs` 对根级、嵌套 `node_modules` 和工作区插件的物理副本检查。Cordis 通过模块导出的 `Symbol` 查找服务，同一版本出现两份实体也会让工具调度找不到服务。
 - 保留打包时的 profile 链接、`node-pty` 的 ARM64 ELF 检查与 `spawn-helper` 执行位，以及嵌套客户端的旧 WebView 兼容转换。启动器通过旧版 `dsh-app-boot` 的 `.pnpm` 别名刷新对应兼容补丁。浅层运行时的补丁由锁文件在构建时应用。第 13 条的认证预载刷新照常执行。

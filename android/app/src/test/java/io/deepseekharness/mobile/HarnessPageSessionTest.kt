@@ -9,6 +9,26 @@ import java.net.URI
 
 class HarnessPageSessionTest {
     @Test
+    fun onlyTheFirstCommitOfAnAcceptedOpenCounts() {
+        val gate = HarnessPageLoadGate(openedAt = 100)
+        assertNull(gate.firstCommitMillis(110))
+        gate.onCookieStored(true)
+        assertEquals(45L, gate.firstCommitMillis(145))
+        assertNull(gate.firstCommitMillis(150))
+
+        val cancelled = HarnessPageLoadGate(openedAt = 200)
+        cancelled.onCookieStored(true)
+        cancelled.cancel()
+        assertNull(cancelled.firstCommitMillis(250))
+        val restored = HarnessPageLoadGate()
+        restored.onCookieStored(true)
+        assertNull(restored.firstCommitMillis(320))
+        val rejected = HarnessPageLoadGate(openedAt = 400)
+        rejected.onCookieStored(false)
+        assertNull(rejected.firstCommitMillis(450))
+    }
+
+    @Test
     fun acceptedCookieAllowsExactlyOnePageLoad() {
         val gate = HarnessPageLoadGate()
 

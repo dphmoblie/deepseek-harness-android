@@ -39,9 +39,12 @@ import io.deepseekharness.mobile.runtime.RuntimeFailure
 import io.deepseekharness.mobile.runtime.RuntimeStore
 import io.deepseekharness.mobile.runtime.RuntimeWorkspaceFiles
 import io.deepseekharness.mobile.runtime.WorkspaceFileSharing
+import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent
+import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel
 import java.io.ByteArrayInputStream
 import java.net.URI
 import java.util.concurrent.Executors
+import java.util.concurrent.ForkJoinPool
 
 class HarnessActivity : AppCompatActivity() {
     private lateinit var webView: WebView
@@ -97,6 +100,7 @@ class HarnessActivity : AppCompatActivity() {
         const val AUTH_TOKEN_COOKIE = "dsh_mobile_token"
         const val EXTRA_SESSION_ID = "io.deepseekharness.mobile.extra.SESSION_ID"
         const val EXTRA_RESET_TO_HOME = "io.deepseekharness.mobile.extra.RESET_TO_HOME"
+        const val EXTRA_OPENED_AT = "io.deepseekharness.mobile.extra.OPENED_AT"
         private const val STATE_FILE_CHOOSER_PENDING = "harness_file_chooser_pending"
 
         /**
@@ -180,7 +184,8 @@ class HarnessActivity : AppCompatActivity() {
         if (resetToHome || nextSessionId != null || access != boundAccess ||
             !AppAuthenticationState.ownsHarnessAccess(authenticationOwner)
         ) {
-            bindHarnessAccess(access, nextSessionId.takeUnless { resetToHome }, clearHistory = resetToHome)
+            bindHarnessAccess(access, nextSessionId.takeUnless { resetToHome }, clearHistory = resetToHome,
+                openedAt = intent.getLongExtra(EXTRA_OPENED_AT, -1L))
         }
     }
 
@@ -259,7 +264,8 @@ class HarnessActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             WebView.startSafeBrowsing(applicationContext, null)
         }
-        bindHarnessAccess(access, sessionIdExtra(intent))
+        bindHarnessAccess(access, sessionIdExtra(intent),
+            openedAt = if (savedInstanceState == null) intent.getLongExtra(EXTRA_OPENED_AT, -1L) else -1L)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -273,7 +279,7 @@ class HarnessActivity : AppCompatActivity() {
         outState.putBoolean(STATE_FILE_CHOOSER_PENDING, fileChooser.waitingForResult)
     }
 
-    private fun bindHarnessAccess(access: HarnessAccess, sessionId: String?, clearHistory: Boolean = false) {
+    private fun bindHarnessAccess(access: HarnessAccess, sessionId: String?, clearHistory: Boolean = false, openedAt: Long) {
         val origin = Origin.parse(access.url) ?: run {
             finish()
             return
@@ -291,7 +297,7 @@ class HarnessActivity : AppCompatActivity() {
         var discardHistory = clearHistory || boundAccess != access
         resetExitConfirmation()
         pageLoadGate.cancel()
-        val gate = HarnessPageLoadGate()
+        val gate = HarnessPageLoadGate(openedAt)
         pageLoadGate = gate
         pageRetryHandler.removeCallbacksAndMessages(null)
         pageFailureHandled = false
@@ -322,6 +328,20 @@ class HarnessActivity : AppCompatActivity() {
             onMainFrameFailure = {
                 if (pageLoadGate === gate && AppAuthenticationState.ownsHarnessAccess(authenticationOwner)) {
                     handleMainFrameFailure()
+                }
+            },
+            onMainFrameVisible = {
+                if (pageLoadGate === gate && !isFinishing && !isDestroyed &&
+                    AppAuthenticationState.ownsHarnessAccess(authenticationOwner)
+                ) {
+                    gate.firstCommitMillis(SystemClock.elapsedRealtime())?.let { elapsed ->
+                        ForkJoinPool.commonPool().execute {
+                            settingsStore.diagnostics.record(
+                                DiagnosticLevel.INFO, DiagnosticEvent.HARNESS_PAGE,
+                                mapOf("phase" to "commit_visible", "elapsed_ms" to elapsed.toString()),
+                            )
+                        }
+                    }
                 }
             },
             onMainFrameLoaded = { view ->
@@ -752,6 +772,7 @@ class HarnessActivity : AppCompatActivity() {
             (view?.context as? HarnessActivity)?.finish()
         },
         private val onMainFrameLoaded: (WebView) -> Unit = {},
+        private val onMainFrameVisible: () -> Unit = {},
         private val onWorkspaceShare: (String) -> Unit = {},
         /**
          * 页面网络访问档位，逐请求现读：默认只连本机，调用方按设置传入。
@@ -761,6 +782,10 @@ class HarnessActivity : AppCompatActivity() {
          */
         private val pageNetwork: () -> PageNetworkAccess = { PageNetworkAccess.APP },
     ) : WebViewClient() {
+        override fun onPageCommitVisible(view: WebView?, url: String?) {
+            if (url != null && view?.url == url && origin.allows(Uri.parse(url))) onMainFrameVisible()
+        }
+
         override fun onPageFinished(view: WebView?, url: String?) {
             if (view != null) onMainFrameLoaded(view)
         }

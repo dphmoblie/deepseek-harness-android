@@ -124,7 +124,7 @@ class RuntimeSupervisor(
         deviceBridgeAccess = access
     }
 
-    fun startHarness(expectedStartEpoch: Long? = null): RuntimeStateSnapshot {
+    fun startHarness(expectedStartEpoch: Long? = null, timings: HarnessStartTimings? = null): RuntimeStateSnapshot {
         val startEpoch = expectedStartEpoch ?: startCancellationEpoch.get()
         if (expectedStartEpoch != null && startCancellationEpoch.get() != startEpoch) {
             throw RuntimeFailure(START_CANCELLED_CODE, "Harness 启动已取消")
@@ -162,13 +162,15 @@ class RuntimeSupervisor(
         try {
             // `dsh --version` starts through the embedded Node.js binary, so it validates both
             // layers in one PRoot process. A separate `node --version` doubles cold-start work.
-            launchResolver.verifyGuest(
-                HARNESS_PROBE_ENTRYPOINT,
-                "HARNESS_PREFLIGHT_FAILED",
-                "Harness 命令未通过启动自检",
-                HARNESS_PROBE_TIMEOUT_SECONDS,
-                startCancellation::isRequested,
-            )
+            timings.measureStage(HarnessStartTimings.Stage.PREFLIGHT) {
+                launchResolver.verifyGuest(
+                    HARNESS_PROBE_ENTRYPOINT,
+                    "HARNESS_PREFLIGHT_FAILED",
+                    "Harness 命令未通过启动自检",
+                    HARNESS_PROBE_TIMEOUT_SECONDS,
+                    startCancellation::isRequested,
+                )
+            }
             throwIfStartCancelled()
             ensurePortAvailable(manifest.harnessPort)
         } catch (failure: RuntimeFailure) {
@@ -243,7 +245,9 @@ class RuntimeSupervisor(
         harnessOutput = output
 
         val launchUrl = try {
-            waitForHarness(process, manifest.harnessPort, output)
+            timings.measureStage(HarnessStartTimings.Stage.READY) {
+                waitForHarness(process, manifest.harnessPort, output)
+            }
         } catch (error: RuntimeFailure) {
             if (error.code == START_CANCELLED_CODE) {
                 terminate(process, manifest.harnessPort)

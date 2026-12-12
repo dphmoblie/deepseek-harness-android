@@ -62,6 +62,7 @@ import io.deepseekharness.mobile.runtime.AppUpdateInstallPolicy
 import io.deepseekharness.mobile.runtime.AppUpdateProgressThrottle
 import io.deepseekharness.mobile.runtime.AppUpdateStorage
 import io.deepseekharness.mobile.runtime.HarnessKeepAlivePolicy
+import io.deepseekharness.mobile.runtime.HarnessStartTimings
 import io.deepseekharness.mobile.runtime.HarnessWebAuth
 import io.deepseekharness.mobile.runtime.HarnessOutputTailSource
 import io.deepseekharness.mobile.runtime.clampHarnessTailBytes
@@ -1461,11 +1462,10 @@ class MobileRuntimePlugin : Plugin() {
         }
         val accepted = execute(call) {
             /*
-             * 启动耗时从「接单」开始算，而不是从 `controller.startHarness()` 开始：
-             * 用户体感的是「点了按钮到能用」，中间还夹着设备桥检查与语言重放，
-             * 只测内核那段会把真实等待算少，优化就会盯着错的地方。
+             * 从原生接单开始，包含排队、设备桥检查与语言重放；后续打开 WebView 单独计量。
              */
             val elapsedMillis = { SystemClock.elapsedRealtime() - startWatch }
+            val timings = HarnessStartTimings(elapsedMillis)
             try {
                 auditedUnlocked(AuditEvent.RUNTIME_START) {
                     try {
@@ -1474,7 +1474,7 @@ class MobileRuntimePlugin : Plugin() {
                         }
                         controller.requireStartOperationIdle()
                         ensureDeviceBridge()
-                        controller.startHarness(startEpoch, AppLanguage.current(context)).toJs().also { snapshot ->
+                        controller.startHarness(startEpoch, AppLanguage.current(context), timings).toJs().also { snapshot ->
                             // Harness 启动成功后才按设置提升前台优先级；失败时不留空转服务。
                             // 这里直接读开关，避免为读设置而触发凭据解密。
                             syncKeepAliveService(controller.store.keepRuntimeInBackground())
@@ -1486,14 +1486,14 @@ class MobileRuntimePlugin : Plugin() {
                                     "phase" to snapshot.optString("phase"),
                                     // 唯一的启动耗时客观口径：0 表示「没走到内核那段」，正常启动不会是 0。
                                     "elapsed_ms" to elapsedMillis().toString(),
-                                ),
+                                ) + timings.fields,
                             )
                         }
                     } catch (failure: Throwable) {
                         // 启动失败码是排障的核心线索：它是受控枚举，不含任何凭据或路径。
                         // 失败也记耗时：120 秒超时与 200 毫秒就失败是两种完全不同的故障，
                         // 只看失败码会把它们混成同一类。
-                        recordHarnessStartFailure(elapsedMillis(), failure)
+                        recordHarnessStartFailure(elapsedMillis(), failure, timings.fields)
                         throw failure
                     }
                 }
@@ -1506,6 +1506,7 @@ class MobileRuntimePlugin : Plugin() {
 
     @PluginMethod
     fun openHarness(call: PluginCall) {
+        val openedAt = SystemClock.elapsedRealtime()
         if (!checkStartOperationIdle(call)) return
         val request = harnessOpenRequests.accept()
         // 获取运行时访问凭据会等待生命周期锁，不能阻塞 Capacitor 的串行桥接线程。
@@ -1519,6 +1520,7 @@ class MobileRuntimePlugin : Plugin() {
                 throw RuntimeFailure("SESSION_ID_INVALID", "会话标识格式无效")
             }
             val intent = Intent(context, HarnessActivity::class.java)
+                .putExtra(HarnessActivity.EXTRA_OPENED_AT, openedAt)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             if (sessionId != null) {
                 intent.putExtra(HarnessActivity.EXTRA_SESSION_ID, sessionId)
@@ -5279,7 +5281,7 @@ class MobileRuntimePlugin : Plugin() {
         }
     }
 
-    private fun recordHarnessStartFailure(elapsedMillis: Long, failure: Throwable) {
+    private fun recordHarnessStartFailure(elapsedMillis: Long, failure: Throwable, stages: Map<String, String> = emptyMap()) {
         diagnostics()?.record(
             DiagnosticLevel.ERROR,
             DiagnosticEvent.HARNESS_START,
@@ -5287,7 +5289,7 @@ class MobileRuntimePlugin : Plugin() {
                 "result" to "failed",
                 "code" to failureCode(failure),
                 "elapsed_ms" to elapsedMillis.toString(),
-            ),
+            ) + stages,
         )
     }
 

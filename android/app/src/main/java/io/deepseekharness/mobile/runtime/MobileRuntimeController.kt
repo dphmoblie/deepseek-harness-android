@@ -408,7 +408,11 @@ class MobileRuntimeController(
         RuntimeLibrary(store).download(source)
     }
 
-    fun startHarness(expectedStartEpoch: Long? = null, appLanguage: String? = null): RuntimeStateSnapshot = withStartOperationLock {
+    fun startHarness(
+        expectedStartEpoch: Long? = null,
+        appLanguage: String? = null,
+        timings: HarnessStartTimings? = null,
+    ): RuntimeStateSnapshot = withStartOperationLock {
         ensureOpen()
         if (expectedStartEpoch != null && expectedStartEpoch != currentStartEpoch()) {
             throw RuntimeFailure(RuntimeSupervisor.START_CANCELLED_CODE, "Harness 启动已取消")
@@ -427,8 +431,9 @@ class MobileRuntimeController(
             // 也不能让设置页失去「切回内置」的入口。
             recoverPendingHarnessSwitch("start")
             val selectedHarness = HarnessVersions.selectedOrBundled(store)
-            val usable = selectedHarness == HarnessVersions.BUNDLED ||
-                (harnessVersions.supportsIndependentFrontend() && harnessVersions.verifyAndPrepareForStart(selectedHarness))
+            val usable = selectedHarness == HarnessVersions.BUNDLED || timings.measureStage(HarnessStartTimings.Stage.VERSION) {
+                harnessVersions.supportsIndependentFrontend() && harnessVersions.verifyAndPrepareForStart(selectedHarness)
+            }
             if (!usable) {
                 HarnessVersions.fallBackToBundled(store)
                 recoverPendingHarnessSwitch("start")
@@ -451,17 +456,11 @@ class MobileRuntimeController(
                     sharedInbox.deliver()
                 }
             }
-            // 应用（APK）升级迁移：判定是「上次迁移成功的 versionCode + 当前 versionCode +
-            // 运行时代次是否变化」（[PluginMigrationPolicy]，纯逻辑）。需要迁移时由它**串行复用**
-            // 下面两步（先回放未提交事务，再按代次自愈链接）并按版本账本核对包目录，因此这时不再
-            // 重复调用 —— recover 虽然幂等，但多调用一次就多起一次访客 Node 进程。
-            if (!plugins.migrateIfNeeded(BuildConfig.VERSION_CODE)) {
-                val recovered = plugins.recoverIfNeeded()
-                // 启动前自愈：运行时升级后插件目录里的链接可能已悬空，修复必须在插件被加载前完成。
-                plugins.repairInstalledIfNeeded(checkBundled = !recovered && selectedHarness == HarnessVersions.BUNDLED)
+            timings.measureStage(HarnessStartTimings.Stage.PLUGINS) {
+                plugins.prepareForStart(BuildConfig.VERSION_CODE, selectedHarness)
             }
         }
-        val snapshot = supervisor.startHarness(expectedStartEpoch)
+        val snapshot = supervisor.startHarness(expectedStartEpoch, timings)
         // 启动前取证：自愈按代次指纹只跑一次，探测则每次冷启动都跑 —— 它只读、只遍历固定候选根，
         // 而「装了新插件」不换代次，缓存会漏掉那个时机。
         // 结果只写计数（MODULE_GRAPH）。判读要分清方向：**count=1 是很强的否定结论**

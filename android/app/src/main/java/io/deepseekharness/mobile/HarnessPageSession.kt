@@ -10,15 +10,24 @@ internal enum class CookieLoadDecision {
 }
 
 /** 让异步 CookieManager 回调在一次会话里最多只触发一次页面加载。 */
-internal class HarnessPageLoadGate {
+internal class HarnessPageLoadGate(private val openedAt: Long = -1L) {
     private var active = true
     private var handled = false
+    private var pendingCommit = false
 
     @Synchronized
     fun onCookieStored(accepted: Boolean): CookieLoadDecision {
         if (!active || handled) return CookieLoadDecision.IGNORE
         handled = true
+        pendingCommit = accepted && openedAt >= 0L
         return if (accepted) CookieLoadDecision.LOAD else CookieLoadDecision.REJECT
+    }
+
+    @Synchronized
+    fun firstCommitMillis(now: Long): Long? {
+        if (!active || !pendingCommit || now < openedAt) return null
+        pendingCommit = false
+        return now - openedAt
     }
 
     @Synchronized

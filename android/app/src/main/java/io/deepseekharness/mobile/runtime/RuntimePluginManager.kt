@@ -280,6 +280,17 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
     private fun installedGeneration(): String? =
         store.installedManifest()?.let { "${it.runtimeId}|${it.version}|${it.rootfs.sha256}|${HarnessVersions.selectedOrBundled(store)}" }
 
+    fun prepareForStart(currentVersionCode: Int, selectedHarness: String) {
+        val checkBundled = selectedHarness == HarnessVersions.BUNDLED
+        if (!migrateIfNeeded(currentVersionCode, checkBundled)) recoverAndRepair(checkBundled)
+    }
+
+    private fun recoverAndRepair(checkBundled: Boolean) {
+        // 升级也可能只有内置插件。回放过事务或快照时仍交给访客修复刚恢复的链接。
+        val recovered = recoverIfNeeded()
+        repairInstalledIfNeeded(checkBundled = checkBundled && !recovered)
+    }
+
     /**
      * 应用（APK）升级后的插件迁移。
      *
@@ -302,7 +313,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
      *   这样策略与判定都能在纯 JVM 单测里覆盖）。
      * @return true 表示本次判定需要迁移并已执行；调用方不必再单独调用上面那两步。
      */
-    fun migrateIfNeeded(currentVersionCode: Int): Boolean {
+    fun migrateIfNeeded(currentVersionCode: Int, checkBundled: Boolean = false): Boolean {
         val stateFile = File(home, PluginMigrationState.FILE_NAME)
         val recorded = PluginMigrationState.read(stateFile)
         val generation = installedGeneration()
@@ -313,8 +324,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
         )
         if (!decision.migrate) return false
         try {
-            recoverIfNeeded()
-            repairInstalledIfNeeded()
+            recoverAndRepair(checkBundled)
         } catch (failure: Exception) {
             // recover 的失败在本次改动前就会中断启动（recoverIfNeeded 直接向上抛）：保持同一语义，
             // 但先留下「迁移没跑成」的状态与一条受控诊断，免得只看到一句运行时错误。

@@ -87,6 +87,16 @@ class BundledPluginInventoryTest {
         assertNull(verifiedCount())
     }
 
+    @Test fun `an upgrade must refresh a stale bundled version or non bundled ledger`() {
+        val manifest = File(modules, "dshmarket/package.json")
+        write(manifest, """{"name":"dshmarket","version":"1.2.4"}""")
+        assertNull(verifiedCount())
+        write(lock, lock.readText().replace("1.2.3", "1.2.4"))
+        assertEquals(1, verifiedCount())
+        write(lock, lock.readText().replace("unknown", "npm"))
+        assertNull(verifiedCount())
+    }
+
     @Test fun `runtime plugin links must resolve inside one of the guest plugin roots`() {
         val link = File(modules, "dshmarket").toPath()
         val special = File(root, "opt/dsh/plugins/dshmarket").toPath()
