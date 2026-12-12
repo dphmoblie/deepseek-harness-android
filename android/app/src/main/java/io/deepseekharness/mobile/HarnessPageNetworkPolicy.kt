@@ -35,6 +35,7 @@ internal object HarnessPageNetworkPolicy {
         return when (mode) {
             PageNetworkAccess.APP -> false
             PageNetworkAccess.HTTP -> scheme == "http"
+            PageNetworkAccess.HTTPS -> scheme == "https"
             PageNetworkAccess.ALL -> true
         }
     }

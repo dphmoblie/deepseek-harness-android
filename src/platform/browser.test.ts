@@ -43,18 +43,29 @@ describe('browser settings bridge', () => {
     expect((await bridge.saveSettings({ ...baseSettings, overlayBallEnabled: false })).overlayBallEnabled).toBe(false)
   })
 
-  it('keeps the stored page network access when an unrelated save omits it', async () => {
+  it.each(['app', 'http', 'https', 'all'] as const)('页面网络访问 %s 在重读与局部保存后保持不变', async pageNetworkAccess => {
     const bridge = createBrowserBridge()
-    await bridge.saveSettings({ ...baseSettings, pageNetworkAccess: 'all' })
+    expect((await bridge.saveSettings({ ...baseSettings, pageNetworkAccess })).pageNetworkAccess).toBe(pageNetworkAccess)
 
-    // 局部保存不能把用户选的档位打回「仅本应用内」。
-    const saved = await bridge.saveSettings({ ...baseSettings, terminalFontSize: 18 })
+    // 新建桥接实例从存储读取，避免仅验证到内存里的值。
+    const reloaded = createBrowserBridge()
+    expect((await reloaded.getSettings()).pageNetworkAccess).toBe(pageNetworkAccess)
+    const saved = await reloaded.saveSettings({ ...baseSettings, terminalFontSize: 18 })
 
-    expect(saved.pageNetworkAccess).toBe('all')
-    expect((await bridge.getSettings()).pageNetworkAccess).toBe('all')
+    expect(saved.pageNetworkAccess).toBe(pageNetworkAccess)
+    expect((await reloaded.getSettings()).pageNetworkAccess).toBe(pageNetworkAccess)
   })
 
-  it('rejects an unknown page network access value', async () => {
+  it('页面网络访问可从全部切换到仅 HTTPS，再显式收回到默认档', async () => {
+    const bridge = createBrowserBridge()
+    await bridge.saveSettings({ ...baseSettings, pageNetworkAccess: 'all' })
+    await bridge.saveSettings({ ...baseSettings, pageNetworkAccess: 'https' })
+    expect((await bridge.getSettings()).pageNetworkAccess).toBe('https')
+    await bridge.saveSettings({ ...baseSettings, pageNetworkAccess: 'app' })
+    expect((await bridge.getSettings()).pageNetworkAccess).toBe('app')
+  })
+
+  it('页面网络访问拒绝未知档位', async () => {
     const bridge = createBrowserBridge()
     // 校验是同步的：未知档位在返回 Promise 之前就被拒绝，不能悄悄存下一个非法值。
     expect(() => bridge.saveSettings({ ...baseSettings, pageNetworkAccess: 'lan' as never })).toThrow('网络访问')

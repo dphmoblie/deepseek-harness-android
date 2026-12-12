@@ -308,7 +308,7 @@ describe('settings validation', () => {
     expect(validateSettingsUpdate({ ...base, prewarmHarness: true }).prewarmHarness).toBe(true)
   })
 
-  it('页面网络访问默认只连本机，三档原样透传，未知档位被拒', () => {
+  it('页面网络访问默认仅允许固定来源，四档读写原样透传，未知档位被拒', () => {
     const base = {
       manifestUrl: '',
       manifestSha256: '',
@@ -319,14 +319,17 @@ describe('settings validation', () => {
     // 默认最严：没有这个字段时页面不能因为读不到设置就被放开。
     expect(validateSettings(base).pageNetworkAccess).toBe('app')
     expect(validateStoredSettings(base).pageNetworkAccess).toBe('app')
-    for (const pageNetworkAccess of ['app', 'http', 'all'] as const) {
+    for (const pageNetworkAccess of ['app', 'http', 'https', 'all'] as const) {
       expect(validateSettings({ ...base, pageNetworkAccess }).pageNetworkAccess).toBe(pageNetworkAccess)
       expect(validateStoredSettings({ ...base, pageNetworkAccess }).pageNetworkAccess).toBe(pageNetworkAccess)
+      expect(validateSettingsUpdate({ ...base, pageNetworkAccess }).pageNetworkAccess).toBe(pageNetworkAccess)
     }
     // 未知档位不猜、不回落：它会直接决定 WebView 放行哪些请求。
     expect(() => validateSettings({ ...base, pageNetworkAccess: 'lan' } as never)).toThrow('网络访问')
     expect(() => validateStoredSettings({ ...base, pageNetworkAccess: 1 })).toThrow('网络访问')
-    expect(() => validateSettingsUpdate({ ...base, pageNetworkAccess: 'lan' } as never)).toThrow('网络访问')
+    for (const pageNetworkAccess of ['lan', 'HTTPS', 'https ', null]) {
+      expect(() => validateSettingsUpdate({ ...base, pageNetworkAccess } as never)).toThrow('网络访问')
+    }
   })
 
   it('更新设置时省略页面网络访问表示「不改」', () => {
@@ -339,7 +342,6 @@ describe('settings validation', () => {
     }
     // 省略后字段必须真的消失：原生侧据此保留已存档位。
     expect('pageNetworkAccess' in validateSettingsUpdate(base)).toBe(false)
-    expect(validateSettingsUpdate({ ...base, pageNetworkAccess: 'all' }).pageNetworkAccess).toBe('all')
   })
 
   it('rejects non-boolean screen settings instead of silently coercing them', () => {

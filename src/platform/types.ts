@@ -537,6 +537,11 @@ export interface RuntimeInstallResult {
   autoSnapshot?: RuntimeAutoSnapshotOutcome
 }
 
+/** 重置完成后，备份回执异常不能导致界面建议用户再次重置。 */
+export interface RuntimeResetResult extends RuntimeState, RuntimeInstallResult {
+  snapshotReceiptInvalid?: true
+}
+
 /**
  * 运行时镜像的一个可用版本。
  *
@@ -612,15 +617,16 @@ export interface RuntimeSource {
 /**
  * Harness 对话页面能发起的网络请求档位。
  *
- * 页面只从本机 `127.0.0.1` 加载，默认连本机源以外的地址一律被原生拦截；这三档是**递进**的：
+ * 页面只从本机回环地址加载。固定来源以外的请求按协议放行，`http` 与 `https` 两档互不包含：
  *
  * - `app`：只允许本机 Harness 源与插件市场资源站（默认，等同旧行为）；
- * - `http`：额外允许任意主机的明文 http，适合局域网里的自建网关、本地 MCP；
- * - `all`：允许任意主机、任意协议（含公网 https）。
+ * - `http`：仅额外允许明文 HTTP；
+ * - `https`：仅额外允许加密的 HTTPS；
+ * - `all`：额外允许 HTTP 和 HTTPS，不开放其他协议。
  *
  * 它只管页面自己发起的请求，不改变「点外部链接跳走」的拦截。
  */
-export type PageNetworkAccess = 'app' | 'http' | 'all'
+export type PageNetworkAccess = 'app' | 'http' | 'https' | 'all'
 export interface RuntimeSettings extends RuntimeSource {
   keepScreenAwake: boolean
   terminalFontSize: number
@@ -666,7 +672,7 @@ export interface RuntimeSettings extends RuntimeSource {
    */
   prewarmHarness?: boolean
   /**
-   * Harness 对话页面的网络访问档位（默认 `app`：只连本机）。
+   * Harness 对话页面的网络访问档位（默认 `app`：仅允许固定来源）。
    *
    * 与模型供应商的 Base URL 是两件事：那个决定 dsh 进程能连哪里，这个决定**页面**里的
    * 图片、媒体与 fetch 能连哪里。缺省/旧存储按 `app` 处理，升级后行为不变。
@@ -1934,7 +1940,7 @@ export interface RuntimeBridge {
   /** 保存系统浏览器选择；传 `null` 表示每次询问系统选择器。 */
   setExternalBrowser: (packageName: string | null) => Promise<void>
   stopRuntime: () => Promise<RuntimeState>
-  reset: (confirmation: 'RESET_RUNTIME') => Promise<RuntimeState>
+  reset: (confirmation: 'RESET_RUNTIME') => Promise<RuntimeResetResult>
   createTerminal: (kind: TerminalKind, columns: number, rows: number) => Promise<{ sessionId: string }>
   writeTerminal: (sessionId: string, dataBase64: string) => Promise<void>
   resizeTerminal: (sessionId: string, columns: number, rows: number) => Promise<void>

@@ -31,13 +31,14 @@ class MobileRuntimeSettingsInputTest {
         assertNull(optionalPageNetworkAccess(JSONObject()))
         assertEquals(PageNetworkAccess.APP, optionalPageNetworkAccess(JSONObject().put("pageNetworkAccess", "app")))
         assertEquals(PageNetworkAccess.HTTP, optionalPageNetworkAccess(JSONObject().put("pageNetworkAccess", "http")))
+        assertEquals(PageNetworkAccess.HTTPS, optionalPageNetworkAccess(JSONObject().put("pageNetworkAccess", "https")))
         assertEquals(PageNetworkAccess.ALL, optionalPageNetworkAccess(JSONObject().put("pageNetworkAccess", "all")))
     }
 
     @Test
     fun rejectsUnknownPageNetworkAccessValues() {
         // 未知档位不猜、不回落：它会直接决定 WebView 放行哪些请求。
-        listOf(JSONObject.NULL, 1, "lan", "APP").forEach { invalidValue ->
+        listOf(JSONObject.NULL, 1, "lan", "APP", "HTTPS", "https ").forEach { invalidValue ->
             val failure = assertThrows(RuntimeFailure::class.java) {
                 optionalPageNetworkAccess(JSONObject().put("pageNetworkAccess", invalidValue))
             }

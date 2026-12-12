@@ -376,7 +376,7 @@ object DiagnosticPolicy {
 
     /**
      * 超出保留期的文件名集合。
-     * 与审计日志一致：按 UTC 日期文件名判断，保留 [retentionDays] 天（含当天）。
+     * 按文件名中的 UTC 日期判断：保留当天及此前 [retentionDays] 天，边界日不删。
      */
     fun retentionCandidates(fileNames: Iterable<String>, today: LocalDate, retentionDays: Int): Set<String> {
         val days = clampRetentionDays(retentionDays)

@@ -1,8 +1,7 @@
 /**
  * 应用自身（APK）的更新区块。
  *
- * 从 `App.tsx` 整体搬出：它只依赖 props 传入的桥操作与更新状态类型，不读外壳状态。
- * 正文零改动，只把原来散在外壳顶部的 import 收进本文件。
+ * 本地版本、权限和缓存候选独立于本次联网检查的结果。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Download, ExternalLink, Loader2, RefreshCw, Rocket, Smartphone } from 'lucide-react'
@@ -37,6 +36,20 @@ interface AppUpdateSectionProps {
   reminderStorageAvailable: boolean
 }
 
+type UpdateCheck = 'checking' | 'switching' | 'unchecked' | 'checked' | 'offline' | 'failed'
+
+function checkFailure(error?: unknown): 'offline' | 'failed' {
+  // 只在请求失败后判断离线，不提前拦截重试，也不把原始异常内容显示到页面。
+  const networkUnavailable = typeof error === 'object' && error !== null && 'code' in error && error.code === 'DOWNLOAD_NETWORK_UNAVAILABLE'
+  return networkUnavailable || navigator.onLine === false ? 'offline' : 'failed'
+}
+
+function checkResult(result: AppUpdateState): UpdateCheck {
+  // 时间戳可能来自上一次检查；旧桥的联网成功响应也可能不带时间戳。
+  if (result.refreshFailed) return checkFailure()
+  return result.cached ? 'unchecked' : 'checked'
+}
+
 /**
  * 应用更新（APK 自身）：从 GitHub 发布页取最新正式构建，下载校验后交给系统安装器。
  *
@@ -46,10 +59,10 @@ interface AppUpdateSectionProps {
  */
 export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel, downloadUpdate, installUpdate, openInstallSettings, notify, subscribeProgress, reminderEnabled, onReminderEnabledChange, reminderStorageAvailable }: AppUpdateSectionProps) {
   const [state, setState] = useState<AppUpdateState | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [failed, setFailed] = useState(false)
+  const [check, setCheck] = useState<UpdateCheck>('checking')
+  const loading = check === 'checking'
+  const switchingChannel = check === 'switching'
   const [busy, setBusy] = useState<'download' | 'install' | null>(null)
-  const [switchingChannel, setSwitchingChannel] = useState(false)
   const [progress, setProgress] = useState<AppUpdateProgress | null>(null)
   const readRevision = useRef(0)
   const settingsWait = useRef<ReturnType<typeof createSettingsReturnWait> | null>(null)
@@ -79,8 +92,7 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
   const load = useCallback((forceRefresh = true) => {
     const revision = ++readRevision.current
     let remoteSucceeded = false
-    setLoading(true)
-    setFailed(false)
+    setCheck('checking')
     if (loadLocalUpdate !== undefined) {
       // 首帧与离线先读本地事实（已装版本、安装权限与持久化频道），防止更新后缓存失效
       // 或 GitHub 波动把「接收测试版本」开关回弹关闭并锁死。
@@ -103,12 +115,10 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
         remoteSucceeded = true
         if (revision === readRevision.current) {
           setState(next)
-          setFailed(next.refreshFailed === true)
+          setCheck(checkResult(next))
         }
-      } catch {
-        if (revision === readRevision.current) setFailed(true)
-      } finally {
-        if (revision === readRevision.current) setLoading(false)
+      } catch (error) {
+        if (revision === readRevision.current) setCheck(checkFailure(error))
       }
     })()
   }, [loadLocalUpdate, loadUpdate])
@@ -179,16 +189,14 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
   const switchChannel = (next: AppUpdateChannel): void => {
     if (state === null || busy !== null || switchingChannel) return
     const revision = ++readRevision.current
-    setSwitchingChannel(true)
-    setLoading(false)
-    setFailed(false)
+    setCheck('switching')
     void (async () => {
       try {
         const fresh = await setUpdateChannel(next)
         if (revision !== readRevision.current) return
         setState(fresh)
+        setCheck(checkResult(fresh))
         if (fresh.refreshFailed === true) {
-          setFailed(true)
           notify(t("更新频道已保存，但暂时无法检查远端更新，请稍后重试。"), 'error')
         }
       } catch (error) {
@@ -198,16 +206,17 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
           const fresh = await loadUpdate(true)
           if (revision === readRevision.current) {
             setState(fresh)
-            setFailed(fresh.refreshFailed === true)
+            setCheck(checkResult(fresh))
           }
-        } catch {
+        } catch (readError) {
           if (revision !== readRevision.current) return
+          const failure = checkFailure(readError)
           if (loadLocalUpdate !== undefined) {
             try {
               const local = await loadLocalUpdate()
               if (revision === readRevision.current) {
                 setState(local)
-                setFailed(true)
+                setCheck(failure)
               }
               return
             } catch {
@@ -216,25 +225,15 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
           }
           if (revision === readRevision.current) {
             setState(null)
-            setFailed(true)
+            setCheck(failure)
           }
         }
-      } finally {
-        if (revision === readRevision.current) setSwitchingChannel(false)
       }
     })()
   }
-  const hasRemoteStatus = state !== null && (state.checkedAt !== undefined || (!loading && !failed && state.refreshFailed !== true))
-  const showRefreshAlert = state !== null && (failed || state.refreshFailed === true)
-  const statusChipTone = available !== undefined ? 'warn' : (hasRemoteStatus ? 'success' : 'warn')
-  const statusChipLabel = available !== undefined
-    ? t("可更新")
-    : (hasRemoteStatus ? t("已是最新") : (loading ? t("正在检查") : t("未检查")))
-  const statusDetail = available !== undefined
-    ? `${available.version} · ${formatBytes(available.bytes)}`
-    : (hasRemoteStatus
-      ? (state?.channel === 'beta' ? t("发布页上没有更新的正式版或测试版") : t("发布页上没有更新的正式版本"))
-      : (loading ? t("正在连接发布目录…") : t("暂时无法连接发布目录，请检查网络后重试")))
+  const failed = check === 'offline' || check === 'failed'
+  const failureLabel = check === 'offline' ? t("离线") : t("读取失败")
+  const lastCheck = state?.checkedAt === undefined ? null : t("上次检查：{0}", new Date(state.checkedAt).toLocaleString())
   // 百分比只在拿到原生进度、且总量为正时才有意义；否则显示「处理中」的不确定进度条。
   const downloadPercent = progress === null || progress.totalBytes <= 0
     ? null
@@ -259,7 +258,7 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
       <p className="settings-note">{t("仅更新应用本体（APK），已安装的 Ubuntu 运行环境保持不变。")}</p>
       <p className="settings-note">{t("更新运行环境请前往「设置 → Ubuntu 运行时」，可在线选择版本。")}</p>
 
-      {loading && <p className="harness-log-state">{t("正在读取应用版本…")}</p>}
+      {loading && state === null && <p className="harness-log-state">{t("正在读取应用版本…")}</p>}
 
       <label className="toggle-row">
         <span>
@@ -285,9 +284,12 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
         <input type="checkbox" role="switch" aria-label={t("每日更新提醒")} checked={reminderEnabled} onChange={event => onReminderEnabledChange(event.target.checked)} />
       </label>
 
-      {!loading && failed && state === null && (
+      {failed && state === null && (
         <>
-          <p className="harness-log-state" role="alert">{t("暂时读不到应用更新状态：请检查网络后重试。")}</p>
+          <p className="harness-log-state" role="alert">
+            <span className="status-chip warn">{failureLabel}</span>{' '}
+            <span>{t("暂时读不到应用更新状态：请检查网络后重试。")}</span>
+          </p>
           <div className="settings-inline-actions">
             <button className="button button-secondary" type="button" onClick={() => load(true)}>
               <RefreshCw size={18} />{t("重试")}
@@ -298,29 +300,52 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
 
       {state !== null && (
         <>
-          {showRefreshAlert && (
+          {failed && (
             <p className="settings-note" role="alert">
-              {state.checkedAt !== undefined || state.available !== undefined
+              {available !== undefined
                 ? t("重新检查失败，仍显示上次缓存的更新信息。")
                 : t("暂时无法连接发布目录，已保留当前更新频道，请检查网络后重试。")}
             </p>
           )}
-          <div className="settings-status-list">
+          <div className="settings-status-list" aria-live="polite">
             <div className="settings-status-row">
               <span className="status-chip">{t("当前应用")}</span>
               <strong>{`${state.installedVersion}（${state.installedVersionCode}）`}</strong>
             </div>
-            <div className="settings-status-row">
-              <span className={`status-chip ${statusChipTone}`}>
-                {statusChipLabel}
-              </span>
-              <strong>{statusDetail}</strong>
-            </div>
+            {(loading || switchingChannel) && (
+              <div className="settings-status-row">
+                <span className="status-chip">{t("正在检查")}</span>
+                <strong>{t("正在连接发布目录…")}</strong>
+              </div>
+            )}
+            {(failed || (check === 'unchecked' && available === undefined)) && (
+              <div className="settings-status-row">
+                <span className="status-chip warn">{failed ? failureLabel : t("未检查")}</span>
+                <strong>{lastCheck ?? t("未检查")}</strong>
+              </div>
+            )}
+            {check === 'checked' && available === undefined && (
+              <div className="settings-status-row">
+                <span className="status-chip success">{t("已是最新")}</span>
+                <strong>{state.channel === 'beta' ? t("发布页上没有更新的正式版或测试版") : t("发布页上没有更新的正式版本")}</strong>
+              </div>
+            )}
+            {available !== undefined && (
+              <div className="settings-status-row">
+                <span className="status-chip warn">{t("可更新")}{check !== 'checked' && ` · ${t("缓存")}`}</span>
+                <strong>{`${available.version} · ${formatBytes(available.bytes)}`}</strong>
+              </div>
+            )}
           </div>
-          {state.checkedAt !== undefined && <p className="settings-note">
-            {state.cached ? t("正在显示缓存的发布信息，点击“重新检查”可获取最新信息。") : t("发布信息已从网络检查。")}
-            {state.checkedAt !== undefined ? ` ${t("上次检查：{0}", new Date(state.checkedAt).toLocaleString())}` : ''}
-          </p>}
+          {check === 'checked' && lastCheck !== null && (
+            <p className="settings-note">{t("发布信息已从网络检查。")} {lastCheck}</p>
+          )}
+          {check === 'unchecked' && (
+            <p className="settings-note">
+              {t("正在显示缓存的发布信息，点击“重新检查”可获取最新信息。")}
+              {available !== undefined && lastCheck !== null && ` ${lastCheck}`}
+            </p>
+          )}
 
           {available !== undefined && available.notes.trim() !== '' && <ReleaseNotes notes={available.notes} />}
 

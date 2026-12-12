@@ -46,6 +46,38 @@ describe('设置首页：分组与分类筛选', () => {
       await screen.findByRole('heading', { name: '设置' }, { timeout: SETTINGS_HOME_TIMEOUT_MS })
   }
 
+  it.each([
+    ['数据备份', '数据备份'],
+    ['数据保留', '数据保留'],
+    ['更新频道', '应用更新'],
+    ['添加内置供应商', '添加内置供应商'],
+  ])('搜索「%s」可直达「%s」子页', async (query, title) => {
+    await openSettingsHome()
+    const input = screen.getByRole('searchbox', { name: '搜索设置项或功能' })
+    fireEvent.change(input, { target: { value: query } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    const result = screen.getByRole('button', { name: name => name.startsWith(title) })
+    fireEvent.click(result)
+    expect(await screen.findByRole('heading', { level: 1, name: title })).toBeVisible()
+  })
+
+  it.each(['关于与反馈', '诊断与自检'])('通用设置读取失败不阻断独立入口「%s」', async title => {
+    await openSettingsHome()
+    bridge.getSettings.mockRejectedValue(new Error('读取失败'))
+    fireEvent.click(screen.getByRole('button', { name: /^模型与密钥/ }))
+    expect(await screen.findByText('无法读取最新设置，请重试')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
+    const reads = bridge.getSettings.mock.calls.length
+    fireEvent.click(await screen.findByRole('button', { name: name => name.startsWith(title) }))
+    expect(await screen.findByRole('heading', { level: 1, name: title })).toBeVisible()
+    if (title === '诊断与自检') {
+      fireEvent.click(screen.getByRole('button', { name: /^日志记录与导出/ }))
+      expect(await screen.findByRole('switch', { name: /记录诊断日志/ })).toBeVisible()
+    }
+    expect(bridge.getSettings).toHaveBeenCalledTimes(reads)
+    expect(bridge.saveSettings).not.toHaveBeenCalled()
+  })
+
   it('按用途分成四大组列出入口', async () => {
     await openSettingsHome()
 
