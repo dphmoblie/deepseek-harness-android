@@ -107,7 +107,7 @@ class RuntimeSelfCheck(
     }
 
     /**
-     * 自检载荷：访客 13 项 + 宿主 4 项一起过同一张码表，宿主侧再补可用空间、dsh 版本与 WebView 版本。
+     * 自检载荷：访客 13 项 + 宿主 4 项一起过同一张码表，宿主侧再补可用空间与 WebView 版本。
      *
      * 顺序固定：访客那一段先，宿主四项追加在末尾（与 `CHECK_IDS` 一致）。
      */
@@ -128,6 +128,7 @@ class RuntimeSelfCheck(
         val runtime = payload.optJSONObject("runtime")
         val guestNode = runtime?.optString("node", "")?.takeIf { NODE_VERSION.matches(it) }
         val guestAbi = runtime?.optString("abi", "")?.takeIf { NODE_ABI.matches(it) }
+        val guestDsh = (runtime?.opt("dshVersion") as? String)?.takeIf { it.length <= 96 && RuntimeVersionPolicy.DSH_VERSION.matches(it) }
         val fields = mutableMapOf(
             "result" to if (summary.failedCount > 0) "failed" else "ok",
             "count" to summary.failedCount.toString(),
@@ -154,7 +155,7 @@ class RuntimeSelfCheck(
             .put("operation", RuntimeSelfCheckPolicy.CHECK)
             .put("availableBytes", availableBytes())
             // 显式回 null（而不是省略键）：界面据此区分「读不到版本」与「字段缺失」。
-            .put("dshVersion", dshVersion() ?: JSONObject.NULL)
+            .put("dshVersion", guestDsh ?: JSONObject.NULL)
             // WebView 版本与 dshVersion 同层：纯信息，不是检查项（ok 项按契约不能带码）。
             // 与宿主四项取自同一次探测，读不到或形态不符都是 null。
             .put("webViewVersion", SelfCheckHostFacts.versionText(facts.webViewVersion) ?: JSONObject.NULL)
@@ -205,14 +206,6 @@ class RuntimeSelfCheck(
     } catch (_: Throwable) {
         0L
     }
-
-    /**
-     * 访客里实际安装的 dsh 版本：读 `package.json` 的 `version`，**只有通过 semver 形态校验才回传**，
-     * 否则回 null。**绝不回传路径**，也不回传未校验的原文。
-     *
-     * 读取规则与运行时版本列表共用 [RuntimeDshVersion]，两处对「什么算读到了版本」必须完全一致。
-     */
-    private fun dshVersion(): String? = RuntimeDshVersion.read(store.currentRoot)
 
     /**
      * 宿主四项事实的取值：**每一项各自兜底**。任何一项探测抛错都只让该项变「未知」，
@@ -322,8 +315,6 @@ class RuntimeSelfCheck(
         const val NODE_BINARY = "/opt/node/bin/node"
         const val SCRIPT_NAME = "runtime-self-check.cjs"
         const val SCRIPT_PATH = "/root/.dsh-mobile/$SCRIPT_NAME"
-
-        /** dsh 安装清单的读取规则（路径与上限）统一在 [RuntimeDshVersion]，这里不再重复定义。 */
 
         /** 自检要跑探针与两组 PTY 冒烟（各 5 秒上限），给足时间但仍是有限等待。 */
         const val TIMEOUT_SECONDS = 45L

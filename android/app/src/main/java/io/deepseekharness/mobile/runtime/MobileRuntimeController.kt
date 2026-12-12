@@ -130,8 +130,11 @@ class MobileRuntimeController(
                 try {
                     supervisor.stop()
                     val rolledBack = harnessVersions.rollbackSwitch()
-                    harnessVersions.prepareProfile()
-                    plugins.repairInstalledIfNeeded(explicit = true)
+                    // checkpoint 或目标包校验失败时还没有改变选择，重建旧链接反而可能掩盖原始错误。
+                    if (rolledBack) {
+                        harnessVersions.prepareProfile()
+                        plugins.repairInstalledIfNeeded(explicit = true)
+                    }
                     if (wasRunning) supervisor.startHarness()
                     if (rolledBack) harnessVersions.commitSwitch()
                 } catch (rollbackError: Exception) {

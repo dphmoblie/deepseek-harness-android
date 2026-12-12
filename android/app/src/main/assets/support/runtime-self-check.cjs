@@ -23,7 +23,7 @@
  *   repair → {"ok":true,"repaired":<int>,"candidates":<int>}
  *   失败   → {"error":"<受控码>"}，退出码 1
  *
- * 所有路径只在本脚本内部使用：对外字段只有固定枚举（id / status / code）与计数。
+ * 所有路径只在本脚本内部使用：对外字段只有固定枚举、计数与受控的运行时信息。
  * 目标缺失、目录不可读、遍历超限都只影响判定结果，绝不抛异常打断整次自检 ——
  * 自检本身失败会让排障失去唯一的第一手证据，比「某项判不出来」代价大得多。
  *
@@ -777,14 +777,24 @@ function runRepair(rootArgument) {
 // ---------------------------------------------------------------------------
 
 /**
- * 访客运行时事实：Node 版本、模块 ABI、架构。
+ * 访客运行时事实：Node 版本、模块 ABI、架构、实际挂载的 Harness 版本。
  *
  * 插件用到的 API 与原生模块（node-pty）都绑在访客 Node 上。出现
  * `AbortSignal.any is not a function` 这类「运行时缺 API」的故障时，先看这一行就能
  * 判断用户是不是换了 Node，不用再从壳、WebView、前端一路做排除法。
  */
-function runtimeFacts() {
-  return { node: process.version, abi: process.versions.modules ?? '', arch: process.arch }
+function runtimeFacts(root = DEFAULT_ROOT) {
+  // 独立版由 PRoot 覆盖 /opt/dsh，宿主直接读 rootfs 只能看到内置版。
+  const { dshAnchor } = pathsOf(root)
+  let dshVersion = null
+  try {
+    const stat = fs.statSync(dshAnchor)
+    if (stat.isFile() && stat.size > 0 && stat.size <= 256 * 1024) {
+      const { version } = JSON.parse(fs.readFileSync(dshAnchor, 'utf8'))
+      if (typeof version === 'string' && version.length <= 96 && /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/u.test(version)) dshVersion = version
+    }
+  } catch { /* 版本未知不影响其他自检项。 */ }
+  return { node: process.version, abi: process.versions.modules ?? '', arch: process.arch, dshVersion }
 }
 
 /** 唯一的输出点：**一行** JSON；写完立即退出，绝不输出路径或原始报错文本。 */
@@ -819,6 +829,7 @@ module.exports = {
   DEFAULT_ROOT,
   TOOLCHAIN_TOOLS,
   pathsOf,
+  runtimeFacts,
   pathDirectories,
   locateExecutable,
   spawnProbe,

@@ -6,6 +6,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 const require = createRequire(import.meta.url)
 const { version, verifyLock, fingerprint, createManager } = require('../android/app/src/main/assets/support/harness-packages.cjs')
+const { createManager: createPlugins } = require('../android/app/src/main/assets/support/plugin-manager.cjs')
 const integrity = 'sha512-' + 'a'.repeat(86) + '=='
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-versions-'))
@@ -85,6 +86,89 @@ test('profile 重新接链支持 pnpm 隔离布局并保留用户插件和配置
   assert.ok(fs.realpathSync(path.join(root, 'root/.dsh/profiles/node_modules/@deepseek-ai/dsh-tools')).endsWith('dsh-tools'))
   assert.equal(fs.readFileSync(path.join(root, 'root/.dsh/profiles/web/node_modules/custom-plugin/data.json'), 'utf8'), '用户数据')
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'root/.dsh/profiles/web/package.json'), 'utf8')).dsh.profile.bundles, ['custom-plugin'])
+})
+
+test('切到独立版再切回内置版：保留插件市场，核心包跟随当前版本，插件私有依赖不进入 profile', t => {
+  const { root, write } = fixture(t)
+  const core = '@deepseek-ai/dsh'
+  const market = 'dshmarket'
+  const profile = 'root/.dsh/profiles'
+  write(`${profile}/web/package.json`, { dsh: { profile: { bundles: [market] } } })
+  for (const [base, version] of [['opt/dsh', '0.2.2-rc.5'], ['opt/independent', '0.2.2-rc.4']]) {
+    write(`${base}/package.json`, { dependencies: { [core]: version, ...(base === 'opt/dsh' ? { [market]: '1.73.14' } : {}) } })
+    write(`${base}/node_modules/${core}/package.json`, { name: core, version })
+  }
+  write(`opt/dsh/node_modules/${market}/package.json`, {
+    name: market, version: '1.73.14', dependencies: { 'market-private': '1.0.0' }, dsh: { bundle: { patch: './cordis.patch.json' } },
+  })
+  write(`opt/dsh/node_modules/${market}/cordis.patch.json`, [])
+  write('opt/dsh/node_modules/market-private/package.json', { name: 'market-private', version: '1.0.0' })
+  const modules = path.join(root, profile, 'node_modules')
+  const active = path.join(root, 'opt/dsh')
+  const bundled = path.join(root, 'opt/bundled')
+  const independent = path.join(root, 'opt/independent')
+  const plugins = () => createPlugins(root, undefined, JSON.parse)
+  fs.mkdirSync(modules, { recursive: true })
+  fs.symlinkSync(path.join(active, 'node_modules', market), path.join(modules, market), 'junction')
+  assert.equal(plugins().checkpoint().preserved, 1)
+  const preserved = fs.realpathSync(path.join(modules, market))
+  const check = expected => {
+    createManager(root).prepare()
+    const manager = plugins()
+    manager.repair()
+    assert.equal(manager.checkCompatibility().checked, 1)
+    assert.equal(fs.realpathSync(path.join(modules, market)), preserved)
+    for (const base of [modules, path.join(root, profile, 'web/node_modules')]) {
+      assert.equal(JSON.parse(fs.readFileSync(path.join(base, core, 'package.json'), 'utf8')).version, expected)
+      assert.equal(fs.existsSync(path.join(base, 'market-private')), false)
+    }
+  }
+  // 模拟 PRoot 把独立包临时挂到 /opt/dsh，profile 和插件保留区在挂载点外。
+  fs.renameSync(active, bundled)
+  fs.renameSync(independent, active)
+  check('0.2.2-rc.4')
+  assert.equal(plugins().checkpoint().preserved, 0)
+  fs.renameSync(active, independent)
+  fs.renameSync(bundled, active)
+  check('0.2.2-rc.5')
+  plugins().setEnabled(market, false)
+  createManager(root).prepare()
+  assert.equal(plugins().checkCompatibility().checked, 0)
+  assert.equal(fs.realpathSync(path.join(modules, market)), preserved)
+})
+
+test('保留区不能冒充核心包，也不能用其他包或任意目录替代插件', t => {
+  const { root, write } = fixture(t)
+  const store = 'root/.dsh-mobile/plugin-manager/versions/12345678-1234-1234-1234-123456789abc/node_modules'
+  write('root/.dsh/profiles/web/package.json', { dsh: { profile: { bundles: ['@deepseek-ai/dsh', 'dshmarket'] } } })
+  for (const [name, target, declared = name] of [
+    ['@deepseek-ai/dsh', `${store}/@deepseek-ai/dsh`],
+    ['unregistered', `${store}/unregistered`],
+    ['dshmarket', `${store}/other`],
+    ['dshmarket', `${store}/dshmarket`, 'other'],
+    ['dshmarket', 'outside/dshmarket'],
+  ]) {
+    write('opt/dsh/package.json', { dependencies: { [name]: '1.0.0' } })
+    write(`${target}/package.json`, { name: declared, version: '1.0.0' })
+    const link = path.join(root, 'opt/dsh/node_modules', name)
+    fs.mkdirSync(path.dirname(link), { recursive: true })
+    fs.symlinkSync(path.join(root, target), link, 'junction')
+    assert.throws(() => createManager(root).prepare(), /HARNESS_PATH_INVALID/u)
+    fs.unlinkSync(link)
+  }
+})
+
+test('重新接链拒绝经过作用域目录链接写到 profile 外', t => {
+  const { root, write } = fixture(t)
+  write('opt/dsh/package.json', { dependencies: { '@deepseek-ai/dsh': '0.2.1-rc.2' } })
+  write('opt/dsh/node_modules/@deepseek-ai/dsh/package.json', { name: '@deepseek-ai/dsh' })
+  const base = path.join(root, 'root/.dsh/profiles/node_modules')
+  const outside = path.join(root, 'outside')
+  fs.mkdirSync(base, { recursive: true })
+  fs.mkdirSync(outside)
+  fs.symlinkSync(outside, path.join(base, '@deepseek-ai'), 'junction')
+  assert.throws(() => createManager(root).prepare(), /HARNESS_PATH_INVALID/u)
+  assert.deepEqual(fs.readdirSync(outside), [])
 })
 
 test('重复准备 profile 只换指向旧包的链接', t => {
@@ -199,6 +283,116 @@ function installedVersion(t, { sources = true } = {}) {
   write(relative + '/inventory.json', digest.files)
   return { root, write, directory, dist: path.join(directory, 'node_modules/@deepseek-ai/dsh-web-frontend/dist'), manager: createManager(root) }
 }
+test('超过 8 MiB 的独立版清单仍逐项校验，不能把损坏的包切为默认', t => {
+  const { manager, directory } = installedVersion(t, { sources: false })
+  const manifest = path.join(directory, 'inventory.json')
+  fs.appendFileSync(manifest, ' '.repeat(8 * 1024 * 1024))
+  assert.equal(manager.verify('0.2.1-rc.2').version, '0.2.1-rc.2')
+  fs.appendFileSync(path.join(directory, 'node_modules/@deepseek-ai/dsh/package.json'), ' ')
+  assert.throws(() => manager.verify('0.2.1-rc.2'), /HARNESS_INTEGRITY_INVALID/u)
+  fs.truncateSync(manifest, 32 * 1024 * 1024 + 1)
+  assert.throws(() => manager.verify('0.2.1-rc.2'), /HARNESS_PACKAGE_INVALID/u)
+})
+
+test('旧独立版仅在桥接依赖实现相同时更新精确版本，保留原包与完整性检查', t => {
+  const selected = '0.2.1-rc.2'
+  const bundled = '0.2.1-rc.1'
+  const bridge = '@deepseek-harness/dsh-mobile-shizuku'
+  const peer = '@deepseek-ai/dsh-tools'
+  for (const compatible of [true, false]) {
+    const { manager, directory, root, dist } = installedVersion(t)
+    const builtin = path.join(root, 'opt/dsh-bundled')
+    const manifest = `node_modules/${bridge}/package.json`
+    for (const base of [builtin, directory]) {
+      emit(base, manifest, { name: bridge, peerDependencies: { [peer]: bundled } })
+      emit(base, `node_modules/${peer}/package.json`, { name: peer, version: base === builtin ? bundled : selected, main: 'lib/index.js' })
+      emit(base, `node_modules/${peer}/lib/index.js`, 'export * from "./api.js"')
+      emit(base, `node_modules/${peer}/lib/api.js`, compatible || base === builtin ? 'export const a = 1' : 'export const b = 2')
+    }
+    const map = `node_modules/${peer}/lib/api.js.map`
+    emit(directory, map, '{}')
+    const digest = fingerprint(directory)
+    emit(directory, 'inventory.json', digest.files)
+    emit(directory, 'ready.json', { version: selected, arch: process.arch, abi: process.versions.modules, sha256: digest.sha256, bytes: digest.bytes })
+    if (compatible) {
+      // 模拟桥已原子替换，但 ready.json 还没完成最终提交时退出。
+      const rename = fs.renameSync
+      const interrupted = t.mock.method(fs, 'renameSync', (from, to) => {
+        rename(from, to)
+        if (to === path.join(directory, manifest)) throw new Error('interrupted')
+      })
+      assert.throws(() => manager.verify(selected), /interrupted/u)
+      interrupted.mock.restore()
+      emit(directory, map, 'changed')
+      assert.throws(() => manager.verify(selected), /HARNESS_INTEGRITY_INVALID/u)
+      emit(directory, map, '{}')
+    }
+    const ready = manager.verify(selected)
+    assert.equal(ready.pendingAdaptation, undefined)
+    assert.match(fs.readFileSync(path.join(dist, 'index.html'), 'utf8'), /dsh-official-frontend/u)
+    const pin = base => JSON.parse(fs.readFileSync(path.join(base, manifest), 'utf8')).peerDependencies[peer]
+    assert.equal(pin(directory), compatible ? selected : bundled)
+    assert.equal(pin(builtin), bundled)
+    assert.equal(manager.verify(selected).sha256, ready.sha256)
+    emit(directory, map, 'changed')
+    assert.throws(() => manager.verify(selected), /HARNESS_INTEGRITY_INVALID/u)
+  }
+})
+
+test('复制设备桥按实际依赖位置比对：支持旧 pnpm 隔离布局，拒绝被不同的嵌套副本遮蔽', t => {
+  const bridge = '@deepseek-harness/dsh-mobile-shizuku'
+  const peer = '@deepseek-ai/dsh-tools'
+  const selected = '0.2.1-rc.2'
+  const bundled = '0.2.1-rc.1'
+  function emitPeer(base, version, code) {
+    emit(base, `${peer}/package.json`, { name: peer, version, main: 'lib/index.js' })
+    emit(base, `${peer}/lib/index.js`, code)
+  }
+  for (const shadowed of [false, true]) {
+    const { root, manager, installed } = installer(t, modules => {
+      emit(modules, '@deepseek-ai/dsh/package.json', { name: '@deepseek-ai/dsh', version: selected, dependencies: {} })
+      emit(modules, 'node-pty/' + nativeBinary, 'prebuilt')
+      emit(modules, 'node-pty/package.json', { name: 'node-pty' })
+      emitPeer(modules, selected, 'original')
+      if (shadowed) emitPeer(path.join(modules, bridge, 'node_modules'), selected, 'other')
+    })
+    const modules = path.join(root, 'opt/dsh-bundled/node_modules')
+    emit(modules, `${bridge}/package.json`, { name: bridge, version: '0.1.0', peerDependencies: { [peer]: bundled } })
+    const store = path.join(modules, '.pnpm/@deepseek-ai+dsh-tools@0.2.1-rc.1/node_modules')
+    emitPeer(store, bundled, 'original')
+    fs.mkdirSync(path.join(modules, bridge, 'node_modules/@deepseek-ai'), { recursive: true })
+    fs.symlinkSync(path.join(store, peer), path.join(modules, bridge, 'node_modules', peer), 'junction')
+    if (shadowed) emitPeer(modules, bundled, 'original')
+    manager.install(selected, integrity)
+    const actual = JSON.parse(fs.readFileSync(path.join(installed, bridge, 'package.json'), 'utf8'))
+    assert.equal(actual.peerDependencies[peer], shadowed ? bundled : selected)
+  }
+})
+
+test('补装适配层在入口或清单替换后中断，重试仍校验整棵树并补齐记录', t => {
+  for (const step of ['index.html', 'inventory.json']) {
+    const { manager, directory, dist } = installedVersion(t)
+    const selected = '0.2.1-rc.2'
+    const rename = fs.renameSync
+    const interrupted = t.mock.method(fs, 'renameSync', (from, to) => {
+      rename(from, to)
+      if (path.basename(to) === step) throw new Error('interrupted')
+    })
+    assert.throws(() => manager.verify(selected), /interrupted/u)
+    interrupted.mock.restore()
+    const css = path.join(dist, 'dsh-android.css')
+    fs.writeFileSync(css, 'changed')
+    assert.throws(() => manager.verify(selected), /HARNESS_INTEGRITY_INVALID/u)
+    fs.writeFileSync(css, '/* 适配样式 */')
+    const ready = manager.verify(selected)
+    assert.equal(ready.pendingAdaptation, undefined)
+    const files = JSON.parse(fs.readFileSync(path.join(directory, 'inventory.json'), 'utf8'))
+    assert.equal(files.filter(name => name.endsWith('dsh-android.css')).length, 1)
+    assert.equal(fingerprint(directory, files).sha256, ready.sha256)
+    assert.equal(manager.verify(selected).sha256, ready.sha256)
+  }
+})
+
 test('校验上游版本时补装 Android 适配层、刷新指纹并保持幂等', t => {
   const { manager, directory, dist } = installedVersion(t)
   const readyBefore = JSON.parse(fs.readFileSync(path.join(directory, 'ready.json'), 'utf8'))

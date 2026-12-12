@@ -202,7 +202,7 @@ internal class HarnessVersions(private val context: Context, private val store: 
         val result = ProcessProbe.run(
             spec = spec,
             workingDirectory = store.currentRoot,
-            // verify 在首次补装 Android 适配层时要把整棵安装树再算一遍指纹（约两倍于普通校验），
+            // verify 在首次适配设备桥或前端时要为每次原子替换预计算新指纹，
             // 低端机上也别因为超时把可用版本判成不可用；安装本身的超时另有更长的上限。
             timeoutSeconds = when (operation) {
                 "install" -> 1200

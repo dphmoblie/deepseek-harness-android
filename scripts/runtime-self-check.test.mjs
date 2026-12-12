@@ -98,6 +98,22 @@ test('CLI 契约：单行 JSON、十三项、顺序与受控码不变', () => {
   assert.equal(typeof summary.candidates, 'number')
 })
 
+test('自检只显示访客挂载的 Harness 版本，读取失败时不误报内置版本', t => {
+  const root = createRoot(t)
+  const anchor = selfCheck.pathsOf(root).dshAnchor
+  const bundled = join(root, 'opt/dsh-bundled/node_modules/@deepseek-ai/dsh/package.json')
+  mkdirSync(dirname(bundled), { recursive: true })
+  writeFileSync(bundled, JSON.stringify({ version: '0.2.2-rc.5' }))
+  assert.equal(selfCheck.runtimeFacts(root).dshVersion, null)
+  mkdirSync(dirname(anchor), { recursive: true })
+  writeFileSync(anchor, JSON.stringify({ version: '0.2.2-rc.4' }))
+  assert.equal(selfCheck.runtimeFacts(root).dshVersion, '0.2.2-rc.4')
+  for (const version of ['../0.2.2', null, ['0.2.2'], '1.0.0-' + 'a'.repeat(100)]) {
+    writeFileSync(anchor, JSON.stringify({ version }))
+    assert.equal(selfCheck.runtimeFacts(root).dshVersion, null)
+  }
+})
+
 test('假根目录：没有任何工具时三项都判 missing，且不是 ok', async (t) => {
   const root = createRoot(t)
   const paths = selfCheck.pathsOf(root)

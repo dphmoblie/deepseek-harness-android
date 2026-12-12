@@ -8,6 +8,10 @@ const { createRequire } = require('node:module')
 const { spawnSync } = require('node:child_process')
 const VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$/u
 const CORE = /^@deepseek-ai\/dsh(?:-[a-z0-9-]+)?$/u
+const BRIDGE = '@deepseek-harness/dsh-mobile-shizuku'
+const BRIDGE_MANIFEST = path.join('node_modules', BRIDGE, 'package.json')
+// 0.2.2-rc.4 的 npm 安装树已有十万项、约 8 MiB 路径。只有清单使用单独的读写上限。
+const INVENTORY_LIMIT = 32 * 1024 * 1024
 /**
  * 上游 npm 版本只带官方前端，没有我们的 Android 适配层（安全区与移动布局、外置浏览器会话续接）。
  * 适配层是 dist 根目录下的静态文件，注入方式与 scripts/build-official-frontend.mjs 保持一致：
@@ -32,16 +36,28 @@ function version(value) {
   return value
 }
 const within = (base, target) => target === base || target.startsWith(base + path.sep)
-function read(file) {
-  if (!fs.statSync(file).isFile() || fs.statSync(file).size > 8 * 1024 * 1024) fail('HARNESS_PACKAGE_INVALID')
+function read(file, limit = 8 * 1024 * 1024) {
+  const stat = fs.statSync(file)
+  if (!stat.isFile() || stat.size > limit) fail('HARNESS_PACKAGE_INVALID')
   return JSON.parse(fs.readFileSync(file, 'utf8'))
 }
-function atomic(file, value) {
-  if (fs.existsSync(file) && fs.lstatSync(file).isSymbolicLink()) fail('HARNESS_PATH_INVALID')
+const encoded = value => Buffer.from(JSON.stringify(value) + '\n')
+function atomic(file, value, limit = Infinity) {
+  const text = encoded(value)
+  if (text.length > limit) fail('HARNESS_PACKAGE_TOO_LARGE')
+  atomicBytes(file, text)
+}
+function atomicBytes(file, text) {
+  if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) fail('HARNESS_PATH_INVALID')
   const temporary = file + '.' + crypto.randomUUID() + '.tmp'
   const fd = fs.openSync(temporary, 'wx', 0o600)
-  try { fs.writeFileSync(fd, JSON.stringify(value) + '\n'); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
-  fs.renameSync(temporary, file)
+  try {
+    try { fs.writeFileSync(fd, text); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+    fs.renameSync(temporary, file)
+  } catch (error) {
+    fs.rmSync(temporary, { force: true })
+    throw error
+  }
 }
 /** 路径校验逐层拒绝链接，递归删除只能触及本管理器创建的单个版本目录。 */
 function directory(root, relative) {
@@ -54,16 +70,16 @@ function directory(root, relative) {
   }
   return cursor
 }
-function fingerprint(directoryPath, inventory = null) {
+function fingerprint(directoryPath, inventory = null, { peerLib = false, replacement = null } = {}) {
   const hash = crypto.createHash('sha256')
   let bytes = 0
   let count = 0
-  const files = []
+  const files = inventory ?? []
   function visit(full) {
       const relative = path.relative(directoryPath, full)
-      if (relative === 'ready.json' || relative === 'inventory.json') return
+      if (!peerLib && (relative === 'ready.json' || relative === 'inventory.json')) return
       if (++count > 250000 || !within(directoryPath, full)) fail('HARNESS_PACKAGE_TOO_LARGE')
-      files.push(relative)
+      if (!inventory) files.push(relative)
       const stat = fs.lstatSync(full)
       hash.update(relative + '\0')
       if (stat.isSymbolicLink()) {
@@ -72,22 +88,30 @@ function fingerprint(directoryPath, inventory = null) {
         hash.update('link\0' + target)
       } else if (stat.isDirectory()) { hash.update('dir\0'); if (!inventory) walk(full) }
       else if (stat.isFile()) {
-        bytes += stat.size
+        const content = replacement?.relative === relative ? replacement.bytes : null
+        bytes += content?.length ?? stat.size
         if (bytes > 3 * 1024 ** 3 || stat.size > 256 * 1024 ** 2) fail('HARNESS_PACKAGE_TOO_LARGE')
-        hash.update('file\0'); hash.update(fs.readFileSync(full))
+        hash.update('file\0'); hash.update(content ?? fs.readFileSync(full))
       } else fail('HARNESS_PATH_INVALID')
   }
   function walk(folder) {
     for (const name of fs.readdirSync(folder).sort()) {
+      if (peerLib && name.endsWith('.map') && fs.lstatSync(path.join(folder, name)).isFile()) continue
       visit(path.join(folder, name))
     }
   }
   if (inventory) {
     if (!Array.isArray(inventory) || inventory.length > 250000) fail('HARNESS_PACKAGE_INVALID')
+    // 生命周期锁内连续文件通常同目录；只复用本次校验的相邻父目录，文件和链接仍逐项检查。
+    let checkedParent
     for (const relative of inventory) {
       if (typeof relative !== 'string' || path.isAbsolute(relative) || relative.split(/[\\/]/u).includes('..')) fail('HARNESS_PATH_INVALID')
       const full = path.join(directoryPath, relative)
-      if (!within(directoryPath, fs.realpathSync(path.dirname(full)))) fail('HARNESS_PATH_INVALID')
+      const parent = path.dirname(full)
+      if (parent !== checkedParent) {
+        if (!within(directoryPath, fs.realpathSync(parent))) fail('HARNESS_PATH_INVALID')
+        checkedParent = parent
+      }
       visit(full)
     }
   } else walk(directoryPath)
@@ -231,65 +255,110 @@ function createManager(root, execute = spawnSync, report = () => {}) {
     }
     return files
   }
-  /**
-   * 给指定版本补装 Android 适配层，返回新增文件相对版本根目录的路径。
-   * 已适配、前端 dist 缺失或没有适配源时返回空数组（保持上游原样，不影响可用性）。
-   * 调用方必须保证此前已通过完整性校验：这里会改写 index.html。
-   */
-  function applyAdapters(target) {
+  // 先放置未被入口引用的新文件，最后由调用者原子替换入口。不能覆盖上游已收录的同名文件。
+  function prepareAdapters(target, inventory = null) {
     const dist = frontendDist(target)
-    if (!dist) return []
+    if (!dist) return null
+    if (!within(target, dist) || fs.realpathSync(dist) !== dist) fail('HARNESS_PATH_INVALID')
     const index = path.join(dist, 'index.html')
     const stat = fs.lstatSync(index, { throwIfNoEntry: false })
-    if (!stat?.isFile() || stat.size > 1024 * 1024) return []
+    if (!stat?.isFile() || stat.size > 1024 * 1024) return null
     const html = fs.readFileSync(index, 'utf8')
-    if (html.includes(ADAPTER_MARKER)) return []
+    if (html.includes(ADAPTER_MARKER)) return null
     // 只处理结构可识别的官方入口；不认识的结构宁可不动，避免把版本改成无法启动的样子。
-    if (!html.includes('</head>') || !html.includes('<div id="root">')) return []
+    if (!html.includes('</head>') || !html.includes('<div id="root">')) return null
     const sources = adapterSources()
-    if (!sources) return []
-    const temporary = index + '.' + crypto.randomUUID() + '.tmp'
-    try {
-      for (const [name, bytes] of sources) {
-        const file = path.join(dist, name)
-        if (fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) fail('HARNESS_PATH_INVALID')
-        fs.writeFileSync(file, bytes, { mode: 0o600 })
-      }
-      fs.writeFileSync(temporary, html.replace('</head>', ADAPTER_HEAD), { mode: 0o600 })
-      fs.renameSync(temporary, index)
-    } catch (error) {
-      // 失败时清掉半成品，下一次校验仍然能识别出目录不一致，不会留下"看起来已适配"的坏树。
-      fs.rmSync(temporary, { force: true })
-      for (const [name] of sources) fs.rmSync(path.join(dist, name), { force: true })
-      throw error
-    }
-    return sources.map(([name]) => path.relative(target, path.join(dist, name)))
+    if (!sources) return null
+    const relative = path.relative(target, index)
+    const added = sources.map(([name]) => path.relative(target, path.join(dist, name)))
+    if (inventory && (!inventory.includes(relative) || added.some(name => inventory.includes(name)))) return null
+    for (const [name, bytes] of sources) atomicBytes(path.join(dist, name), bytes)
+    return { relative, bytes: Buffer.from(html.replace('</head>', ADAPTER_HEAD)), added }
   }
-  /**
-   * 补装适配层并刷新指纹。
-   *
-   * 只在完整性校验**通过之后**调用：先确认目录与 ready.json 一致，再接受我们要写入的改动，
-   * 这样被篡改过的包不会被"顺手修好"。新增文件补进 inventory.json，否则下一次启动会把
-   * 自己刚写的适配层当成篡改而拒绝启动。
-   */
-  function adapt(target, ready) {
-    const inventory = read(path.join(target, 'inventory.json'))
-    const added = applyAdapters(target)
-    if (added.length === 0) return false
-    const known = new Set(inventory)
-    const digest = fingerprint(target, inventory.concat(added.filter(entry => !known.has(entry))))
-    atomic(path.join(target, 'inventory.json'), digest.files)
-    atomic(path.join(target, 'ready.json'), { ...ready, sha256: digest.sha256, bytes: digest.bytes })
-    return true
+  // 复制的设备桥固定了内置 dsh 的精确版本，即使两个 RC 的实现完全相同，上游也会跳过它。
+  // 仅在原版与目标的包身份、入口和完整 lib 逐一匹配时，才调整独立副本的 dsh peer 声明。
+  function planBridgeUpdate(target, selected) {
+    const modules = path.join(target, 'node_modules')
+    const file = path.join(target, BRIDGE_MANIFEST)
+    if (!fs.existsSync(file)) return false
+    if (fs.realpathSync(file) !== file) fail('HARNESS_PATH_INVALID')
+    const bridge = read(file)
+    const peers = Object.entries(bridge.peerDependencies ?? {})
+    if (bridge.name !== BRIDGE || !peers.some(([name, pin]) => CORE.test(name) && pin !== selected)) return false
+    // build-embedded-runtime.py 会裁掉调试映射，只在比较桥接依赖时忽略它们。
+    const libHash = base => fingerprint(path.join(base, 'lib'), null, { peerLib: true }).sha256
+    // 从桥的真实位置解析。旧 pnpm 在工作区插件下接链，不能随便选 .pnpm 中版本最高的副本。
+    const peerOf = (anchor, base, name) => {
+      const candidate = anchor.resolve.paths(name)?.filter(dir => within(base, dir))
+        .map(dir => path.join(dir, name)).find(dir => fs.existsSync(path.join(dir, 'package.json')))
+      return candidate && fs.realpathSync(candidate)
+    }
+    try {
+      const origin = fs.realpathSync(path.join(bundled, BRIDGE_MANIFEST))
+      if (!within(bundled, origin)) return false
+      const original = createRequire(origin)
+      const copy = createRequire(file)
+      for (const [name, pin] of peers) {
+        if (!CORE.test(name) && name !== '@deepseek-ai/cordis') return false
+        const source = peerOf(original, bundled, name)
+        const destination = path.join(modules, name)
+        if (!source || !within(bundled, source) || peerOf(copy, target, name) !== destination) return false
+        const before = read(path.join(source, 'package.json'))
+        const after = read(path.join(destination, 'package.json'))
+        if (before.name !== name || after.name !== name || before.version !== pin ||
+            after.version !== (CORE.test(name) ? selected : pin) || before.main !== 'lib/index.js' ||
+            before.main !== after.main || before.type !== after.type || JSON.stringify(before.exports) !== JSON.stringify(after.exports)) return false
+        const lib = path.join(destination, 'lib')
+        if (fs.realpathSync(lib) !== lib || !fs.lstatSync(path.join(lib, 'index.js')).isFile() ||
+            libHash(source) !== libHash(destination)) return false
+      }
+    } catch { return false }
+    for (const [name] of peers) if (CORE.test(name)) bridge.peerDependencies[name] = selected
+    return bridge
+  }
+  // 每步只原子替换一个已收录文件。写入前记下新摘要和新增路径，中断后只认完整的旧树或新树。
+  function adapt(target, ready, inventory, replacement) {
+    const added = replacement.added ?? []
+    const files = inventory.concat(added)
+    const manifest = added.length ? encoded(files) : null
+    if (manifest && manifest.length > INVENTORY_LIMIT) fail('HARNESS_PACKAGE_TOO_LARGE')
+    const digest = fingerprint(target, files, { replacement })
+    const state = path.join(target, 'ready.json')
+    atomic(state, { ...ready, pendingAdaptation: { sha256: digest.sha256, added } })
+    atomicBytes(path.join(target, replacement.relative), replacement.bytes)
+    if (manifest) atomicBytes(path.join(target, 'inventory.json'), manifest)
+    ready.sha256 = digest.sha256
+    ready.bytes = digest.bytes
+    atomic(state, ready)
   }
   function verify(selected) {
     const target = path.join(versions, version(selected))
     if (!fs.lstatSync(target).isDirectory() || fs.lstatSync(target).isSymbolicLink()) fail('HARNESS_PATH_INVALID')
     const ready = read(path.join(target, 'ready.json'))
     if (ready.version !== selected || ready.arch !== process.arch || ready.abi !== process.versions.modules) fail('HARNESS_ABI_MISMATCH')
-    if (fingerprint(target, read(path.join(target, 'inventory.json'))).sha256 !== ready.sha256) fail('HARNESS_INTEGRITY_INVALID')
-    // 上游版本本身没有 Android 适配层：校验通过后补装，返回刷新后的元数据。
-    if (adapt(target, ready)) return read(path.join(target, 'ready.json'))
+    const manifest = path.join(target, 'inventory.json')
+    let inventory = read(manifest, INVENTORY_LIMIT)
+    if (!Array.isArray(inventory)) fail('HARNESS_PACKAGE_INVALID')
+    let digest = fingerprint(target, inventory)
+    const pending = ready.pendingAdaptation
+    if (digest.sha256 !== ready.sha256 && digest.sha256 !== pending?.sha256) {
+      // 入口已替换、清单还没提交：只在补齐路径后命中预先记录的摘要时才更新清单。
+      if (!Array.isArray(pending?.added) || pending.added.length !== ADAPTER_FILES.length) fail('HARNESS_INTEGRITY_INVALID')
+      inventory = inventory.concat(pending.added)
+      digest = fingerprint(target, inventory)
+      if (digest.sha256 !== pending.sha256) fail('HARNESS_INTEGRITY_INVALID')
+      atomic(manifest, inventory, INVENTORY_LIMIT)
+    }
+    if (pending) {
+      delete ready.pendingAdaptation
+      ready.sha256 = digest.sha256
+      ready.bytes = digest.bytes
+      atomic(path.join(target, 'ready.json'), ready)
+    }
+    const bridge = inventory.includes(BRIDGE_MANIFEST) && planBridgeUpdate(target, selected)
+    if (bridge) adapt(target, ready, inventory, { relative: BRIDGE_MANIFEST, bytes: encoded(bridge) })
+    const frontend = prepareAdapters(target, inventory)
+    if (frontend) adapt(target, ready, inventory, frontend)
     return ready
   }
   function environment() {
@@ -332,16 +401,15 @@ function createManager(root, execute = spawnSync, report = () => {}) {
       run(npmArgs('ci', stage), stage, 480000)
       report('bridge', 78)
       const modules = path.join(stage, 'node_modules')
-      const bridgeName = '@deepseek-harness/dsh-mobile-shizuku'
-      const bridgeSource = fs.realpathSync(path.join(bundled, 'node_modules', bridgeName))
-      const bridgeTarget = path.join(modules, bridgeName)
+      const bridgeSource = fs.realpathSync(path.join(bundled, 'node_modules', BRIDGE))
+      const bridgeTarget = path.join(modules, BRIDGE)
       fs.mkdirSync(bridgeTarget, { recursive: true, mode: 0o700 })
       for (const file of ['package.json', 'lib', 'cordis.patch.yml']) {
         fs.cpSync(path.join(bridgeSource, file), path.join(bridgeTarget, file), { recursive: true, dereference: true })
       }
       const dshManifest = path.join(modules, '@deepseek-ai/dsh/package.json')
       const cli = read(dshManifest)
-      cli.dependencies[bridgeName] = read(path.join(bridgeTarget, 'package.json')).version
+      cli.dependencies[BRIDGE] = read(path.join(bridgeTarget, 'package.json')).version
       atomic(dshManifest, cli)
       phase = 'native'
       report(phase, 84)
@@ -384,9 +452,12 @@ function createManager(root, execute = spawnSync, report = () => {}) {
       report(phase, 96)
       // 补装 Android 适配层要在记录指纹之前完成，让 ready.json 覆盖最终安装树；
       // 旧版本会在首次启动的 verify 里补装并刷新指纹（见 adapt）。
-      applyAdapters(stage)
+      const bridgeUpdate = planBridgeUpdate(stage, selected)
+      if (bridgeUpdate) atomic(path.join(stage, BRIDGE_MANIFEST), bridgeUpdate)
+      const frontend = prepareAdapters(stage)
+      if (frontend) atomicBytes(path.join(stage, frontend.relative), frontend.bytes)
       const digest = fingerprint(stage)
-      atomic(path.join(stage, 'inventory.json'), digest.files)
+      atomic(path.join(stage, 'inventory.json'), digest.files, INVENTORY_LIMIT)
       atomic(path.join(stage, 'ready.json'), { version: selected, abi: process.versions.modules, arch: process.arch, sha256: digest.sha256, bytes: digest.bytes })
       fs.renameSync(stage, target)
       report('done', 100)
@@ -397,6 +468,22 @@ function createManager(root, execute = spawnSync, report = () => {}) {
     } finally {
       if (fs.existsSync(stage) && path.dirname(stage) === versions && path.basename(stage).startsWith('.install-')) fs.rmSync(stage, { recursive: true })
     }
+  }
+  // checkpoint 会把内置的第三方插件（如 dshmarket）搬到保留区，并在原位留下链接。
+  // 只认 profile 已登记、事务目录与包名都精确匹配的插件，不能把保留区当作通用依赖根。
+  function preservedBundle(name, resolved) {
+    if (name.startsWith('@deepseek-ai/') || name === BRIDGE ||
+        ['react', 'react-dom', 'cordis'].includes(name)) return false
+    const base = path.join(root, 'root/.dsh-mobile/plugin-manager/versions')
+    const [transaction] = path.relative(base, resolved).split(path.sep)
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(transaction) ||
+        resolved !== path.join(base, transaction, 'node_modules', name)) return false
+    const manifest = path.join(resolved, 'package.json')
+    const profileFile = path.join(root, 'root/.dsh/profiles/web/package.json')
+    if (!fs.lstatSync(manifest).isFile() || read(manifest).name !== name || fs.realpathSync(profileFile) !== profileFile) return false
+    const profile = read(profileFile)
+    return [profile.dsh?.profile?.bundles, profile.dshMobile?.disabledBundles]
+      .some(names => Array.isArray(names) && names.includes(name))
   }
   function prepare() {
     const modules = path.join(installed, 'node_modules')
@@ -413,8 +500,13 @@ function createManager(root, execute = spawnSync, report = () => {}) {
         const directory = req.resolve.paths(name)?.map(base => path.join(base, name)).find(candidate => fs.existsSync(path.join(candidate, 'package.json')))
         if (!directory) continue
         const resolved = fs.realpathSync(directory)
-        if (!within(installed, resolved)) fail('HARNESS_PATH_INVALID')
         if (packages.size > 10000) fail('HARNESS_PACKAGE_TOO_LARGE')
+        if (!within(installed, resolved)) {
+          if (anchor !== installed || directory !== path.join(modules, name) || !preservedBundle(name, resolved)) fail('HARNESS_PATH_INVALID')
+          // 保持指向插件管理器维护的入口；不把插件的私有依赖提升到两个 profile 的模块根。
+          packages.set(name, directory)
+          continue
+        }
         packages.set(name, resolved)
         queue.push(resolved)
       }
@@ -422,7 +514,15 @@ function createManager(root, execute = spawnSync, report = () => {}) {
     const profiles = directory(root, 'root/.dsh/profiles')
     for (const relative of ['node_modules', 'web/node_modules']) {
       const base = directory(profiles, relative)
+      const scopes = new Set()
       for (const [name, source] of packages) {
+        if (name.startsWith('@')) {
+          const scope = name.split('/')[0]
+          if (!scopes.has(scope)) {
+            directory(base, scope)
+            scopes.add(scope)
+          }
+        }
         const target = path.join(base, name)
         // 已有插件实体保留；核心包实体拒绝静默替换，避免出现两套核心服务。
         const existing = fs.lstatSync(target, { throwIfNoEntry: false })
@@ -433,8 +533,6 @@ function createManager(root, execute = spawnSync, report = () => {}) {
           }
           if (fs.readlinkSync(target) === source) continue
           fs.unlinkSync(target)
-        } else {
-          fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
         }
         fs.symlinkSync(source, target, 'junction')
       }
