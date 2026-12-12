@@ -1036,7 +1036,10 @@ class MobileRuntimePlugin : Plugin() {
      */
     @PluginMethod
     fun listRuntimeReleases(call: PluginCall) {
-        execute(call) { JSObject().put("entries", RuntimeReleaseCatalog().list()) }
+        execute(call) {
+            val listing = RuntimeReleaseCatalog().list()
+            JSObject().put("entries", listing.entries).put("partial", listing.partial)
+        }
     }
 
     /** 首页后台查询；只读取已安装清单，运行时切换后丢弃旧查询结果。 */

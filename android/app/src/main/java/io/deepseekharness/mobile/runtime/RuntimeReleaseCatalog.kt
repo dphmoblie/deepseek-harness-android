@@ -2,6 +2,10 @@ package io.deepseekharness.mobile.runtime
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * 运行时可用版本目录。
@@ -29,33 +33,52 @@ class RuntimeReleaseCatalog internal constructor(
         },
     )
 
-    /**
-     * 可用版本条目，新的在前（GitHub 按发布时间倒序返回），最多 [MAX_ENTRIES] 条。
-     *
-     * 失败策略：目录取不到、目录不是 JSON 数组，一律抛 [RuntimeFailure] 让界面显示真实的失败；
-     * 单个发布的清单**内容**不合格只跳过那一个发布。「取不到」和「没有可用版本」必须能区分开：
-     * 把前者显示成后者，就是在编造一个让人以为已经查过了的事实。
-     */
-    fun list(): JSONArray {
-        val releases = GitHubReleases.parse(catalogBytes())
+    data class Listing(val entries: JSONArray, val partial: Boolean)
+
+    /** 手动下载不按已安装版本过滤。单份清单取不到时保留其它已校验项，全部取不到则报错。 */
+    fun list(): Listing {
+        val tasks = GitHubReleases.parse(catalogBytes()).mapNotNull { release ->
+            val asset = GitHubReleases.asset(release, MANIFEST_ASSET) ?: return@mapNotNull null
+            val rootfs = GitHubReleases.asset(release, ROOTFS_ASSET) ?: return@mapNotNull null
+            if (rootfs.bytes !in 1..RuntimeLimits.MAX_COMPRESSED_BYTES) return@mapNotNull null
+            Callable {
+                val manifest = manifestOrNull(asset) ?: return@Callable null
+                if (!matchesArchive(manifest, rootfs)) return@Callable null
+                installableEntry(manifest.version, release, manifest, asset)
+            }
+        }
+        // invokeAll 按提交顺序返回；慢清单不能让整页串行等待 20 次网络超时。
+        val results = try {
+            manifestWorkers.invokeAll(tasks, 30, TimeUnit.SECONDS)
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw RuntimeFailure("RELEASE_CATALOG_FAILED", "版本目录读取已中断", error)
+        }
         val entries = JSONArray()
         val seen = mutableSetOf<String>()
-        for (release in releases) {
-            if (entries.length() >= MAX_ENTRIES) break
-            val asset = GitHubReleases.asset(release, MANIFEST_ASSET) ?: continue
-            val manifest = manifestOrNull(asset) ?: continue
-            // 清单里的 version 已被 RuntimeManifest.parse 钉成 `^[A-Za-z0-9._-]{1,96}$`（标识形态），
-            // 兜底的 tag 侧也过同样的校验，所以条目里的 version 一定落在前端 IDENTIFIER_PATTERN 内。
-            val version = if (manifest.version.isNotBlank()) {
-                manifest.version
-            } else {
-                GitHubReleases.versionFromTag(release.tag) ?: continue
+        var failure: RuntimeFailure? = null
+        for (result in results) {
+            if (result.isCancelled) {
+                if (failure == null) failure = RuntimeFailure("DOWNLOAD_TIMEOUT", "版本清单读取超时")
+                continue
             }
-            if (!seen.add(version)) continue
-            entries.put(installableEntry(version, release, manifest, asset))
+            val entry = try {
+                result.get()
+            } catch (error: ExecutionException) {
+                val cause = error.cause as? RuntimeFailure ?: throw error
+                if (failure == null) failure = cause
+                continue
+            } ?: continue
+            if (seen.add(entry.getString("version"))) entries.put(entry)
+            if (entries.length() >= MAX_ENTRIES) break
         }
-        return entries
+        if (entries.length() == 0 && failure != null) throw failure
+        return Listing(entries, partial = failure != null)
     }
+
+    private fun matchesArchive(manifest: RuntimeManifest, rootfs: GitHubReleases.Asset): Boolean =
+        manifest.rootfs.url.toString() == rootfs.url && manifest.rootfs.sha256 == rootfs.sha256 &&
+            manifest.rootfs.compressedBytes == rootfs.bytes
 
     /**
      * 首页只提示正式版与独立运行时。相同基线下，先按正式版的发布时间分组，
@@ -119,8 +142,7 @@ class RuntimeReleaseCatalog internal constructor(
         for ((candidate) in newer) {
             val manifest = manifestOrNull(candidate.asset) ?: continue
             if (manifest.version != candidate.version || manifest.runtimeId != installed.runtimeId ||
-                manifest.architecture != installed.architecture || manifest.rootfs.url.toString() != candidate.rootfs.url ||
-                manifest.rootfs.sha256 != candidate.rootfs.sha256 || manifest.rootfs.compressedBytes != candidate.rootfs.bytes
+                manifest.architecture != installed.architecture || !matchesArchive(manifest, candidate.rootfs)
             ) continue
             return JSONArray().put(installableEntry(candidate.version, candidate.release, manifest, candidate.asset))
         }
@@ -170,6 +192,7 @@ class RuntimeReleaseCatalog internal constructor(
     companion object {
         const val MANIFEST_ASSET = "runtime-manifest.json"
         private const val ROOTFS_ASSET = "rootfs.bundle"
+        private val manifestWorkers = Executors.newFixedThreadPool(4)
 
         /** 列表上限：目录再长，界面也不该一次拿到无限多条。 */
         const val MAX_ENTRIES = 40
@@ -177,7 +200,7 @@ class RuntimeReleaseCatalog internal constructor(
         /**
          * 「内容不合格」的失败码：跳过这一个发布即可。
          *
-         * 其余 [RuntimeFailure]（网络、HTTP、TLS、重定向、文件系统）一律上抛——那些是「取不到」。
+         * 其余 [RuntimeFailure]（网络、HTTP、TLS、重定向、文件系统）是「取不到」，交由调用方报告。
          */
         private val CONTENT_REJECT_CODES = setOf(
             "MANIFEST_INVALID",

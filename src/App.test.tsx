@@ -94,7 +94,7 @@ describe('App conversation gate', () => {
     const dialog = within(screen.getByRole('dialog', { name: '安装运行环境' }))
     expect(dialog.getByRole('button', { name: '安装运行时' })).toBeDisabled()
     expect(bridge.listRuntimeReleases).not.toHaveBeenCalled()
-    fireEvent.click(dialog.getByRole('button', { name: /去在线下载其它版本/ }))
+    fireEvent.click(dialog.getByRole('button', { name: '选择在线版本（含旧版）' }))
     expect(await dialog.findByRole('alert')).toHaveTextContent('目录暂不可用')
     fireEvent.click(dialog.getByRole('button', { name: '刷新可用版本' }))
     const versions = await dialog.findByRole('combobox', { name: '在线可用版本' })

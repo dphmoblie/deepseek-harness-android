@@ -1725,6 +1725,12 @@ describe('运行时可用版本校验', () => {
     expect(parsed.entries[1]).toEqual({ version: '0.1.9-mobile-300' })
   })
 
+  it('保留目录未完整加载的提示，不把字符串当成布尔值', () => {
+    expect(validateRuntimeReleaseList(list({ partial: true })).partial).toBe(true)
+    expect(validateRuntimeReleaseList(list()).partial).toBeUndefined()
+    expect(() => validateRuntimeReleaseList(list({ partial: 'false' }))).toThrow('运行时目录部分加载标记格式无效')
+  })
+
   it('清单地址与摘要必须同时出现或同时缺失', () => {
     expect(() => validateRuntimeReleaseList(list({ entries: [{ version: '0.2.0', manifestUrl }] })))
       .toThrow('运行时版本清单地址与 SHA-256 必须同时出现或同时缺失')
