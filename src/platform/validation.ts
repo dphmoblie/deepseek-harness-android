@@ -2452,6 +2452,10 @@ export function validateRuntimeSessionSnapshotState(value: unknown): RuntimeSess
   const snapshots: RuntimeSessionSnapshot[] = source.map(item => {
     const entry = asRecord(item, '运行时会话快照条目')
     const id = requiredSnapshotId(entry.id)
+    const kind = entry.kind
+    if (kind !== undefined && kind !== 'full' && kind !== 'light') {
+      throw new Error('运行时会话快照类型无效')
+    }
     const createdAt = entry.createdAt
     if (typeof createdAt !== 'string' || !Number.isFinite(Date.parse(createdAt))) {
       throw new Error('运行时会话快照创建时间格式无效')
@@ -2466,6 +2470,7 @@ export function validateRuntimeSessionSnapshotState(value: unknown): RuntimeSess
       createdAt,
       bytes,
       fileCount,
+      ...(kind === undefined ? {} : { kind }),
       ...(runtimeVersion === undefined ? {} : { runtimeVersion }),
       ...(dshVersion === undefined ? {} : { dshVersion }),
     }

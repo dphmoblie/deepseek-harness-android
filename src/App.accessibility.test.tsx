@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ALWAYS_ALLOWED_ACCESSIBILITY_PACKAGES } from './platform/types'
 import type {
@@ -6,6 +6,7 @@ import type {
   AccessibilityAutomationAppConfigDetail,
   AccessibilityAutomationRules,
   AccessibilityAutomationConfigCorrupt,
+  AccessibilityAutomationState,
 } from './platform/types'
 import { AUTOMATION_DISCLAIMER_STORAGE_KEY } from './accessibilityDisclaimer'
 import { arriveAtShell, beforeEachAppTest, bridge, openSettingsPage } from './__tests__/appTestHarness'
@@ -16,6 +17,17 @@ vi.mock('./components/TerminalPanel', () => ({
 }))
 
 import { App } from './App'
+
+/** 显式控制原生回包顺序，等待界面处理完这一份状态再做断言。 */
+function pendingState() {
+  let resolve!: (state: AccessibilityAutomationState) => void
+  const promise = new Promise<AccessibilityAutomationState>(done => { resolve = done })
+  const finish = (state: AccessibilityAutomationState) => act(async () => {
+    resolve(state)
+    await promise
+  })
+  return { promise, finish }
+}
 
 /**
  * 无障碍白名单：自动包含本应用 + 按次验证密码。
@@ -32,9 +44,11 @@ describe('无障碍白名单与验证密码', () => {
   afterEach(() => vi.restoreAllMocks())
 
   /** 原生侧返回的白名单状态：有效白名单里已包含自动项，与真机语义一致。 */
-  function accessibilityState(passwordConfigured: boolean, allowed: string[] = [], whitelistEnabled = true) {
+  function accessibilityState(passwordConfigured: boolean, allowed: string[] = [], whitelistEnabled = true): AccessibilityAutomationState {
     return {
       enabled: false,
+      automationRuntime: 'off',
+      serviceStatus: 'off',
       whitelistEnabled,
       allowedPackages: [...new Set([...ALWAYS_ALLOWED_ACCESSIBILITY_PACKAGES, ...allowed])],
       alwaysAllowedPackages: [...ALWAYS_ALLOWED_ACCESSIBILITY_PACKAGES],
@@ -57,6 +71,112 @@ describe('无障碍白名单与验证密码', () => {
       await screen.findByText('本应用（io.deepseekharness.mobile）始终在白名单中，无需重复添加'),
     ).toBeInTheDocument()
     expect(screen.getByText('当前白名单：io.deepseekharness.mobile、com.example.reader')).toBeInTheDocument()
+  })
+
+  it('服务开启与回前台只刷新生效状态，保留原始包名输入和开关草稿', async () => {
+    await openAccessibilityPage(false, ['com.example.reader'])
+    const text = 'com.example.notes, com.example.reader\n'
+    fireEvent.change(screen.getByLabelText('目标应用包名'), { target: { value: text } })
+    fireEvent.click(screen.getByRole('switch', { name: '启用无障碍白名单限制' }))
+
+    bridge.getAccessibilityAutomationState.mockResolvedValue({
+      ...accessibilityState(false, ['com.example.reader']), enabled: true, serviceStatus: 'connected',
+    })
+    fireEvent.focus(window)
+    expect(await screen.findByText('服务已开启')).toBeInTheDocument()
+    expect(screen.getByLabelText('目标应用包名')).toHaveValue(text)
+    expect(screen.getByRole('switch', { name: '启用无障碍白名单限制' })).not.toBeChecked()
+
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    bridge.getAccessibilityAutomationState.mockResolvedValue(accessibilityState(true, ['com.example.other']))
+    visibility.mockReturnValue('visible')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(await screen.findByText('当前白名单：io.deepseekharness.mobile、com.example.other')).toBeInTheDocument()
+    expect(screen.getByText('当前生效：白名单限制已开启')).toBeInTheDocument()
+    expect(screen.getByLabelText('目标应用包名')).toHaveValue(text)
+    expect(screen.getByRole('switch', { name: '启用无障碍白名单限制' })).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: '保存白名单' }))
+    expect(await screen.findByText('修改无障碍白名单需要先输入验证密码')).toBeInTheDocument()
+    expect(bridge.setAccessibilityAutomationPackages).not.toHaveBeenCalled()
+  })
+
+  it('应用选择器改过的名单不被刷新覆盖，未编辑的开关跟随真实状态', async () => {
+    await openAccessibilityPage(false)
+    bridge.listInstalledApplications.mockResolvedValue({
+      apps: [{ label: '示例应用', packageName: 'com.example.notes', selectable: true, system: false }],
+      total: 1, nextOffset: null,
+    })
+    fireEvent.click(screen.getByRole('button', { name: '从已安装应用选择' }))
+    fireEvent.click(await screen.findByRole('checkbox', { name: /示例应用/ }))
+    bridge.getAccessibilityAutomationState.mockResolvedValue(accessibilityState(false, ['com.example.reader'], false))
+    fireEvent.focus(window)
+    expect(await screen.findByText('当前生效：白名单限制已关闭')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: '启用无障碍白名单限制' })).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: /示例应用/ })).toBeChecked()
+    expect(screen.getByLabelText('目标应用包名')).toHaveValue('io.deepseekharness.mobile\ncom.example.notes')
+  })
+
+  it('启动和前台读取乱序时只接受最新读数，单独编辑开关不冻结名单', async () => {
+    const initial = pendingState()
+    const older = pendingState()
+    bridge.getAccessibilityAutomationState.mockReturnValueOnce(initial.promise)
+    await openAccessibilityPage(false)
+    fireEvent.click(screen.getByRole('switch', { name: '启用无障碍白名单限制' }))
+    bridge.getAccessibilityAutomationState.mockReturnValueOnce(older.promise)
+      .mockResolvedValue(accessibilityState(true, ['com.example.latest']))
+    fireEvent.focus(window)
+    fireEvent.focus(window)
+    expect(await screen.findByText('当前白名单：io.deepseekharness.mobile、com.example.latest')).toBeInTheDocument()
+    await older.finish(accessibilityState(false, ['com.example.old']))
+    await initial.finish(accessibilityState(false, ['com.example.initial']))
+    expect(screen.getByLabelText('目标应用包名')).toHaveValue('io.deepseekharness.mobile\ncom.example.latest')
+    expect(screen.getByRole('switch', { name: '启用无障碍白名单限制' })).not.toBeChecked()
+    expect(screen.getByText('当前生效：白名单限制已开启')).toBeInTheDocument()
+    expect(screen.getByLabelText('修改白名单的验证密码')).toHaveValue('')
+  })
+
+  it('保存按原生回包同步自动项和开关，保存前的迟到读取不能回滚，后续刷新仍可同步', async () => {
+    await openAccessibilityPage(false)
+    const old = pendingState()
+    bridge.getAccessibilityAutomationState.mockReturnValueOnce(old.promise)
+    fireEvent.focus(window)
+    fireEvent.change(screen.getByLabelText('目标应用包名'), { target: { value: 'com.example.notes,com.example.notes\n' } })
+    fireEvent.click(screen.getByRole('switch', { name: '启用无障碍白名单限制' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存白名单' }))
+    expect(await screen.findByText('无障碍应用白名单已保存')).toBeInTheDocument()
+    await old.finish(accessibilityState(false, ['com.example.old']))
+    expect(screen.getByLabelText('目标应用包名')).toHaveValue('io.deepseekharness.mobile\ncom.example.notes')
+    expect(screen.getByText('当前生效：白名单限制已关闭')).toBeInTheDocument()
+
+    bridge.getAccessibilityAutomationState.mockResolvedValue(accessibilityState(false, ['com.example.latest']))
+    fireEvent.focus(window)
+    expect(await screen.findByText('当前白名单：io.deepseekharness.mobile、com.example.latest')).toBeInTheDocument()
+    expect(screen.getByLabelText('目标应用包名')).toHaveValue('io.deepseekharness.mobile\ncom.example.latest')
+    expect(screen.getByRole('switch', { name: '启用无障碍白名单限制' })).toBeChecked()
+  })
+
+  it('等待保存期间继续输入时，只同步已提交的开关，不丢新草稿', async () => {
+    await openAccessibilityPage(false)
+    const save = pendingState()
+    const read = pendingState()
+    bridge.setAccessibilityAutomationPackages.mockReturnValueOnce(save.promise)
+    fireEvent.change(screen.getByLabelText('目标应用包名'), { target: { value: 'com.example.first' } })
+    fireEvent.click(screen.getByRole('switch', { name: '启用无障碍白名单限制' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存白名单' }))
+    bridge.getAccessibilityAutomationState.mockReturnValueOnce(read.promise)
+    fireEvent.focus(window)
+    fireEvent.change(screen.getByLabelText('目标应用包名'), { target: { value: 'com.example.next' } })
+    await save.finish(accessibilityState(false, ['com.example.first'], false))
+    await read.finish(accessibilityState(false, ['com.example.old']))
+    expect(screen.getByText('当前白名单：io.deepseekharness.mobile、com.example.first')).toBeInTheDocument()
+    expect(screen.getByText('当前生效：白名单限制已关闭')).toBeInTheDocument()
+    expect(screen.getByLabelText('目标应用包名')).toHaveValue('com.example.next')
+    bridge.getAccessibilityAutomationState.mockResolvedValue(accessibilityState(false, ['com.example.first']))
+    fireEvent.focus(window)
+    expect(await screen.findByText('当前生效：白名单限制已开启')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: '启用无障碍白名单限制' })).toBeChecked()
+    expect(screen.getByLabelText('目标应用包名')).toHaveValue('com.example.next')
   })
 
   it('未设置密码时保存白名单不带密码', async () => {
@@ -138,6 +258,31 @@ describe('无障碍白名单与验证密码', () => {
     expect(bridge.setAccessibilityAutomationPackages).toHaveBeenLastCalledWith(
       [...ALWAYS_ALLOWED_ACCESSIBILITY_PACKAGES, 'com.example.reader'], 'test-passphrase', false,
     )
+  })
+
+  it('密码验证失败后保留名单和开关，输入框仍有焦点也立即清空密码，重试需要重新输入', async () => {
+    await openAccessibilityPage(true)
+    const text = 'com.example.notes, com.example.reader\n'
+    fireEvent.change(screen.getByLabelText('目标应用包名'), { target: { value: text } })
+    fireEvent.click(screen.getByRole('switch', { name: '启用无障碍白名单限制' }))
+    const password = screen.getByLabelText('修改白名单的验证密码')
+    password.focus()
+    fireEvent.change(password, { target: { value: 'wrong-passphrase' } })
+    bridge.setAccessibilityAutomationPackages.mockRejectedValueOnce(new Error('验证密码不正确'))
+    fireEvent.click(screen.getByRole('button', { name: '保存白名单' }))
+    expect(password).toHaveValue('')
+    expect(await screen.findByText('验证密码不正确')).toBeInTheDocument()
+
+    bridge.getAccessibilityAutomationState.mockResolvedValue(accessibilityState(true, ['com.example.reader']))
+    fireEvent.focus(window)
+    expect(await screen.findByText('当前白名单：io.deepseekharness.mobile、com.example.reader')).toBeInTheDocument()
+    expect(screen.getByLabelText('目标应用包名')).toHaveValue(text)
+    expect(screen.getByRole('switch', { name: '启用无障碍白名单限制' })).not.toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: '保存白名单' }))
+    expect(await screen.findByText('修改无障碍白名单需要先输入验证密码')).toBeInTheDocument()
+    expect(bridge.setAccessibilityAutomationPackages).toHaveBeenCalledTimes(1)
+    expect(bridge.saveSettings).not.toHaveBeenCalled()
+    expect(JSON.stringify([localStorage, sessionStorage])).not.toContain('wrong-passphrase')
   })
 
   it('重新读取已关闭的配置时正确回显开关与名单', async () => {
@@ -289,6 +434,22 @@ describe('无障碍自动化控制台', () => {
     // 夹具按原生同一套规则回 `running`，界面必须据此换按钮状态（而不是乐观点亮）。
     await waitFor(() => expect(screen.getByTestId('automation-runtime-chip')).toHaveTextContent('自动化运行中'))
     expect(screen.getByRole('button', { name: '暂停' })).toBeEnabled()
+  })
+
+  it('总开关暂停后，迟到的旧读数不能恢复运行态或旧的服务状态', async () => {
+    await openConsole({ automationRuntime: 'running', serviceStatus: 'connected' })
+    const old = pendingState()
+    bridge.getAccessibilityAutomationState.mockReturnValueOnce(old.promise)
+    fireEvent.focus(window)
+    bridge.setAccessibilityAutomationRuntime.mockResolvedValueOnce({
+      ...BASE_STATE, automationRuntime: 'paused', serviceStatus: 'connected',
+    })
+    fireEvent.click(screen.getByRole('button', { name: '暂停' }))
+    expect(await screen.findByText('自动化总开关已更新')).toBeInTheDocument()
+    await old.finish({ ...BASE_STATE, automationRuntime: 'running', serviceStatus: 'off' })
+    expect(screen.getByTestId('automation-runtime-chip')).toHaveTextContent('自动化已暂停')
+    expect(screen.getByTestId('automation-service-status')).toHaveTextContent('无障碍服务已连接')
+    expect(screen.getByRole('button', { name: '继续' })).toBeEnabled()
   })
 
   it('第一次按「开始」先摆免责说明：没勾选开不了，勾选确认后才发 start', async () => {

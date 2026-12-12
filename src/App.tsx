@@ -21,6 +21,7 @@ import { NavigationBarSetting } from './components/NavigationBarSetting'
 import { SessionManager } from './components/SessionManager'
 import { DiagnosticLogPanel, HarnessLogPanel } from './ui/logs'
 import { FilesScreen, type FilesRoot } from './screens/FilesScreen'
+import { historyIndex } from './viewHistory'
 import { RuntimeSelfCheckPanel } from './screens/RuntimeSelfCheckPanel'
 import { PermissionGuideDialog, RepairDialog, ResetDialog, UpdateDialog } from './screens/Dialogs'
 import { keepAliveGuideResolved, overlayFailureGuide, overlayGuideResolved, type PermissionGuide } from './ui/permissionGuide'
@@ -687,10 +688,16 @@ function viewFromHash(hash: string): AppView | null {
  * 再由 popstate 把视图恢复成上一级。
  */
 function pushViewEntry(view: AppView, prev: AppView | null = null): void {
-  const state = prev === null
-    ? { [VIEW_STATE_KEY]: view }
-    : { [VIEW_STATE_KEY]: view, [PREV_VIEW_STATE_KEY]: prev }
-  window.history.pushState(state, '', viewAddress(view))
+  const index = (historyIndex(window.history.state) ?? 0) + 1
+  window.history.pushState(viewEntry(view, prev, index), '', viewAddress(view))
+}
+
+function viewEntry(view: AppView, prev: AppView | null, index: number) {
+  return {
+    [VIEW_STATE_KEY]: view,
+    ...(prev === null ? {} : { [PREV_VIEW_STATE_KEY]: prev }),
+    dshIndex: index,
+  }
 }
 
 /**
@@ -700,10 +707,8 @@ function pushViewEntry(view: AppView, prev: AppView | null = null): void {
  * 拉回视图，保证两者的对应关系在任何时刻都成立。
  */
 function replaceViewEntry(view: AppView, prev: AppView | null = null): void {
-  const state = prev === null
-    ? { [VIEW_STATE_KEY]: view }
-    : { [VIEW_STATE_KEY]: view, [PREV_VIEW_STATE_KEY]: prev }
-  window.history.replaceState(state, '', viewAddress(view))
+  const index = historyIndex(window.history.state) ?? 0
+  window.history.replaceState(viewEntry(view, prev, index), '', viewAddress(view))
 }
 
 
@@ -2137,7 +2142,7 @@ interface SettingsScreenProps {
    * 保存白名单。已设置验证密码时**必须**带上 `password`：
    * 原生侧会拒绝不带密码的修改，这里也先在前端拦一道，省掉一次必然失败的桥调用。
    */
-  onSaveAccessibilityPackages: (packages: string[], password?: string, whitelistEnabled?: boolean) => void
+  onSaveAccessibilityPackages: (packages: string[], password?: string, whitelistEnabled?: boolean) => Promise<boolean>
   /**
    * 改「自动化总开关」：开始 / 暂停 / 继续 / 紧急停止。
    *
@@ -2169,8 +2174,17 @@ interface SettingsScreenProps {
 
 function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsRestarting, diagnostic, draft, keepAlive, loadDiagnosticLog, loadHarnessLog, lastStop, overlayBall, overlayBallUpdating, overlayBallReadFailed, onDraftChange, onSetOverlayBallEnabled, page, runSelfCheck, runtime, settingsReadStatus, shizuku, onAuthorize, onBack, onClearAccessibilityPassword, onClearDiagnostic, onConnect, onDiagnosticSettings, onLaunch, onLaunchConfirmed, onOpenAccessibilitySettings, onOpenDisclaimer, onOpenExternalHarness, externalBrowsers, onSelectExternalBrowser, onOpenOverlaySettings, onOpenPermissions, onOpenPromotedNotificationSettings, onOpenRootEngine, onOpenShizuku, onOpenDeviceShell, onOpenSubpage, onOpenShellView, onReloadSettings, onRequestNotificationPermission, onResetAccessibilityPassword, onSaveAccessibilityPackages, onSaveAccessibilityPassword, onSaveCredentials, settledCredentials, onSetAccessibilityRuntime, onSetAutomationRuleEnabled, onShareDiagnostic }: SettingsScreenProps) {
   const [confirmDiagnosticExport, setConfirmDiagnosticExport] = useState(false)
-  const [accessibilityDraft, setAccessibilityDraft] = useState(accessibility.allowedPackages.join('\n'))
-  const [whitelistEnabledDraft, setWhitelistEnabledDraft] = useState(accessibility.whitelistEnabled ?? true)
+  // 只覆盖用户改过的字段。空名单和关闭开关也是有效输入，只有 undefined 才跟随原生快照。
+  const [editedPackages, setEditedPackages] = useState<string>()
+  const [editedWhitelistEnabled, setEditedWhitelistEnabled] = useState<boolean>()
+  const savedPackages = accessibility.allowedPackages.join('\n')
+  const savedWhitelistEnabled = accessibility.whitelistEnabled ?? true
+  const accessibilityDraft = editedPackages ?? savedPackages
+  const whitelistEnabledDraft = editedWhitelistEnabled ?? savedWhitelistEnabled
+  const editPackages = (value: string) => {
+    // 在途时改回旧值也是新输入，不能被这次保存的回包带走。
+    setEditedPackages(value === savedPackages && busy !== 'save-accessibility-packages' ? undefined : value)
+  }
   const [testingProvider, setTestingProvider] = useState<string | null>(null)
   const [connectivityResults, setConnectivityResults] = useState<Record<string, ModelConnectivityResult>>({})
   /** 诊断日志保留天数的输入草稿；允许编辑中暂时为空，失焦/回车时再提交。 */
@@ -2261,13 +2275,11 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
    */
   const automationReadGeneration = useRef(0)
   const automationReadPackage = useRef('')
-  /**
-   * 保存白名单时要输入的验证密码。
-   *
-   * 它**只活在这个组件里**：验证密码是原生侧的事，前端既不持久化、也不放进设置草稿，
-   * 保存成功或离开这一页就清空，避免留在内存里被后续请求带上。
-   */
-  const [whitelistPassword, setWhitelistPassword] = useState('')
+  // 按次验证：只在提交时读取输入框，不把密码放进设置草稿或保存结果。
+  const whitelistPassword = useRef<HTMLInputElement>(null)
+  const clearWhitelistPassword = () => {
+    if (whitelistPassword.current !== null) whitelistPassword.current.value = ''
+  }
   /** 「设置/修改验证密码」表单的临时内容；语义同 whitelistPassword，用完即清。 */
   const [passwordDraft, setPasswordDraft] = useState({ current: '', next: '', confirm: '' })
   /** 「设置/修改验证密码」表单的本地校验提示；原生侧的错误照旧走顶部提示。 */
@@ -2292,24 +2304,27 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
       return
     }
     setPasswordMessage(null)
+    clearWhitelistPassword()
     onSaveAccessibilityPassword(passwordDraft.next, accessibility.passwordConfigured ? passwordDraft.current : undefined)
     setPasswordDraft({ current: '', next: '', confirm: '' })
   }
-  /** 保存白名单：把当前输入框里的验证密码一起交出去（未设置密码时传 undefined）。 */
+  /** 提交即清空密码；只撤销成功写入且此后没再改过的字段，重新显示原生补齐自动项后的值。 */
   const saveAccessibilityDraft = () => {
     const packages = accessibilityDraft.split(/[\n,]/u).map(value => value.trim()).filter(Boolean)
-    const password = accessibility.passwordConfigured && whitelistPassword !== '' ? whitelistPassword : undefined
-    onSaveAccessibilityPackages([...new Set(packages)], password, whitelistEnabledDraft)
-    setWhitelistPassword('')
+    const password = accessibility.passwordConfigured ? whitelistPassword.current?.value || undefined : undefined
+    clearWhitelistPassword()
+    void onSaveAccessibilityPackages([...new Set(packages)], password, whitelistEnabledDraft).then(saved => {
+      if (!saved) return
+      setEditedPackages(current => current === editedPackages ? undefined : current)
+      setEditedWhitelistEnabled(current => current === editedWhitelistEnabled ? undefined : current)
+    })
   }
   useEffect(() => {
     if (page !== 'automation-accessibility') return
-    setAccessibilityDraft(accessibility.allowedPackages.join('\n'))
-    setWhitelistEnabledDraft(accessibility.whitelistEnabled ?? true)
-    // 每次回到这一页都从空白开始：密码是临时输入，不回填、不残留。
-    setWhitelistPassword('')
+    // 密码保护状态切换时，旧的密码输入不再适用；普通服务刷新不干扰正在填写的表单。
     setPasswordDraft({ current: '', next: '', confirm: '' })
-  }, [accessibility.allowedPackages, accessibility.whitelistEnabled, page])
+    setPasswordMessage(null)
+  }, [accessibility.passwordConfigured, page])
 
   useEffect(() => {
     setDiagnosticRetentionDraft(String(diagnostic.retentionDays))
@@ -3632,7 +3647,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
               <span><strong>{t("启用无障碍白名单限制")}</strong><small>{t("关闭不会清空已有列表，保存后生效；若已设置密码需先验证")}</small></span>
               <input type="checkbox" role="switch" aria-label={t("启用无障碍白名单限制")}
                 checked={whitelistEnabledDraft} disabled={busy !== null}
-                onChange={event => setWhitelistEnabledDraft(event.target.checked)} />
+                onChange={event => setEditedWhitelistEnabled(event.target.checked === savedWhitelistEnabled ? undefined : event.target.checked)} />
             </label>
             <p className="settings-note" role="status">
               {accessibility.whitelistEnabled === false ? t("当前生效：白名单限制已关闭") : t("当前生效：白名单限制已开启")}
@@ -3642,12 +3657,12 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
             </p>
             <ApplicationPicker bridge={runtimeBridge} disabled={busy !== null}
               selected={[...new Set(accessibilityDraft.split(/[\n,]/u).map(value => value.trim()).filter(Boolean))]}
-              onChange={packages => setAccessibilityDraft(packages.join('\n'))} />
+              onChange={packages => editPackages(packages.join('\n'))} />
             <label className="field">
               <span>{t("目标应用包名（每行一个，数量不限）")}</span>
               <textarea
                 value={accessibilityDraft}
-                onChange={event => setAccessibilityDraft(event.target.value)}
+                onChange={event => editPackages(event.target.value)}
                 rows={Math.min(8, Math.max(3, accessibility.allowedPackages.length + 2))}
                 spellCheck={false}
                 placeholder="com.example.reader\ncom.example.notes"
@@ -3657,11 +3672,13 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
             {accessibility.passwordConfigured && (
               <label className="field">
                 <span>{t("验证密码（修改白名单需要）")}</span>
-                <ApiKeyInput
-                  value={whitelistPassword}
-                  onValueChange={setWhitelistPassword}
+                <input
+                  ref={whitelistPassword}
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
                   maxLength={64}
-                  ariaLabel={t("修改白名单的验证密码")}
+                  aria-label={t("修改白名单的验证密码")}
                 />
               </label>
             )}
@@ -3729,6 +3746,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
                     type="button"
                     disabled={busy !== null || passwordDraft.current === ''}
                     onClick={() => {
+                      clearWhitelistPassword()
                       onClearAccessibilityPassword(passwordDraft.current)
                       setPasswordDraft({ current: '', next: '', confirm: '' })
                     }}
@@ -3740,6 +3758,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
                     type="button"
                     disabled={busy !== null}
                     onClick={() => {
+                      clearWhitelistPassword()
                       onResetAccessibilityPassword()
                       setPasswordDraft({ current: '', next: '', confirm: '' })
                     }}
@@ -4336,6 +4355,8 @@ export function App() {
   const settingsDraftRevision = useRef(0)
   const [shizuku, setShizuku] = useState<ShizukuState>(EMPTY_SHIZUKU)
   const [accessibility, setAccessibility] = useState<AccessibilityAutomationState>(EMPTY_ACCESSIBILITY)
+  // 启动、轮询和回前台共享读取代次，旧读数不能回滚白名单、密码保护或自动化状态。
+  const accessibilityReadRevision = useRef(0)
   const [keepAlive, setKeepAlive] = useState<KeepAliveState>(EMPTY_KEEP_ALIVE)
   /** 只接受最新一轮后台状态读取，旧桥回包不能覆盖前台刚读到的状态。 */
   const keepAliveReadRevision = useRef(0)
@@ -4590,6 +4611,30 @@ export function App() {
         setSettingsReadStatus('failed')
       })
   }, [applyRefreshedSettings])
+
+  const readAccessibility = useCallback(async (isActive: () => boolean) => {
+    const revision = ++accessibilityReadRevision.current
+    try {
+      const next = await runtimeBridge.getAccessibilityAutomationState()
+      if (!isActive() || revision !== accessibilityReadRevision.current) return
+      // 服务状态和自动项也可能独立变化；内容全相同时才复用旧引用，避免轮询触发整页重绘。
+      setAccessibility(previous => (
+        previous.enabled === next.enabled &&
+        previous.serviceStatus === next.serviceStatus &&
+        previous.automationRuntime === next.automationRuntime &&
+        previous.whitelistEnabled === next.whitelistEnabled &&
+        previous.passwordConfigured === next.passwordConfigured &&
+        previous.allowedPackages.length === next.allowedPackages.length &&
+        previous.allowedPackages.every((value, index) => value === next.allowedPackages[index]) &&
+        previous.alwaysAllowedPackages.length === next.alwaysAllowedPackages.length &&
+        previous.alwaysAllowedPackages.every((value, index) => value === next.alwaysAllowedPackages[index])
+          ? previous
+          : next
+      ))
+    } catch {
+      // 可选能力读取失败时保留上次状态，不阻塞启动或反复弹出提示。
+    }
+  }, [])
 
   const readOverlayBall = useCallback(async (isCurrent?: () => boolean) => {
     const revision = ++overlayBallReadRevision.current
@@ -5047,21 +5092,7 @@ export function App() {
         // Shizuku 是可选能力，查不到状态绝不能阻塞 Harness 对话启动。
       })
 
-    void runtimeBridge.getAccessibilityAutomationState()
-      .then(next => {
-        if (!cancelled) setAccessibility(previous => (
-          previous.enabled === next.enabled &&
-          previous.whitelistEnabled === next.whitelistEnabled &&
-          previous.passwordConfigured === next.passwordConfigured &&
-          previous.allowedPackages.length === next.allowedPackages.length &&
-          previous.allowedPackages.every((value, index) => value === next.allowedPackages[index])
-            ? previous
-            : next
-        ))
-      })
-      .catch(() => {
-        // 无障碍是可选能力；读取失败时保持关闭且不阻塞 Harness。
-      })
+    void readAccessibility(() => !cancelled)
 
     const initialKeepAliveRevision = ++keepAliveReadRevision.current
     void runtimeBridge.getKeepAliveState()
@@ -5101,7 +5132,7 @@ export function App() {
       if (removeSettingsRestart !== undefined) void removeSettingsRestart()
       void progressHandlePromise
     }
-  }, [finishSettingsRestart, noteLivePhase, notify, readCurrentFilesDirectory, readOverlayBall])
+  }, [finishSettingsRestart, noteLivePhase, notify, readAccessibility, readCurrentFilesDirectory, readOverlayBall])
 
   /*
    * 预启动本机服务（用户显式开启「打开应用时预启动服务」时才做）。
@@ -5201,21 +5232,9 @@ export function App() {
         })
         .catch(error => { if (!cancelled && reportError) notify(errorMessage(error), 'error') })
     }
-    const refreshAccessibility = (reportError = false): Promise<void> => {
+    const refreshAccessibility = (): Promise<void> => {
       if (document.visibilityState === 'hidden') return Promise.resolve()
-      return runtimeBridge.getAccessibilityAutomationState()
-        .then(next => {
-          if (!cancelled) setAccessibility(previous => (
-            previous.enabled === next.enabled &&
-            previous.whitelistEnabled === next.whitelistEnabled &&
-            previous.passwordConfigured === next.passwordConfigured &&
-            previous.allowedPackages.length === next.allowedPackages.length &&
-            previous.allowedPackages.every((value, index) => value === next.allowedPackages[index])
-              ? previous
-              : next
-          ))
-        })
-        .catch(error => { if (!cancelled && reportError) notify(errorMessage(error), 'error') })
+      return readAccessibility(() => !cancelled)
     }
     /**
      * 一轮对话结束时把外壳切回对话界面（需求 5.6-F 里的「任务完成回到对话」）。
@@ -5365,7 +5384,7 @@ export function App() {
       window.removeEventListener('focus', handleFocus)
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
-  }, [notify, readCurrentFilesDirectory, readMailbox, readOverlayBall, readSettings, setActiveView])
+  }, [notify, readAccessibility, readCurrentFilesDirectory, readMailbox, readOverlayBall, readSettings, setActiveView])
 
   /**
    * 执行一个用户动作：互斥、提示、以及**卡死自救**。
@@ -5478,7 +5497,7 @@ export function App() {
       } else if (outcome.status === 'created') {
         const evicted = outcome.evictedIds?.length ?? 0
         const backupMessage = evicted > 0
-          ? t("安装前已自动备份数据（{0}）；为满足保留限制，已删除 {1} 份最旧的备份。", outcome.snapshotId ?? '', String(evicted))
+          ? t("安装前已自动备份数据（{0}）；为满足保留限制，已删除 {1} 份旧备份。", outcome.snapshotId ?? '', String(evicted))
           : t("安装前已自动备份数据（{0}）", outcome.snapshotId ?? '')
         notify(`${successMessage} · ${backupMessage}`, 'success')
       } else if (outcome.status === 'skipped') {
@@ -6283,18 +6302,27 @@ export function App() {
     }, options.enabled ? t("规则已启用") : t("规则已停用"))
   }, [run])
 
+  // 白名单、验证密码与总开关共用原生快照。写入前作废旧查询，成功时再作废写入期间发起的查询。
+  const runAccessibilityUpdate = useCallback((id: string, update: () => Promise<AccessibilityAutomationState>, success: string) => (
+    run(id, async isCurrent => {
+      accessibilityReadRevision.current += 1
+      const next = await update()
+      if (!isCurrent()) return
+      accessibilityReadRevision.current += 1
+      setAccessibility(next)
+    }, success)
+  ), [run])
+
   const saveAccessibilityPackages = useCallback((packages: string[], password?: string, whitelistEnabled?: boolean) => {
     // 已设置验证密码却没交密码：在本地就挡下来，不白发一次必然失败的桥调用。
     // 错误文案里不出现用户输入的任何内容。
     if (accessibility.passwordConfigured && (password === undefined || password === '')) {
       notify(t("修改无障碍白名单需要先输入验证密码"), 'error')
-      return
+      return Promise.resolve(false)
     }
-    void run('save-accessibility-packages', async isCurrent => {
-      const next = await runtimeBridge.setAccessibilityAutomationPackages(packages, password, whitelistEnabled)
-      if (isCurrent()) setAccessibility(next)
-    }, t("无障碍应用白名单已保存"))
-  }, [accessibility.passwordConfigured, notify, run])
+    return runAccessibilityUpdate('save-accessibility-packages',
+      () => runtimeBridge.setAccessibilityAutomationPackages(packages, password, whitelistEnabled), t("无障碍应用白名单已保存"))
+  }, [accessibility.passwordConfigured, notify, runAccessibilityUpdate])
 
   /**
    * 改自动化总开关：开始 / 暂停 / 继续 / 紧急停止。
@@ -6304,27 +6332,21 @@ export function App() {
    * 失败提示由 [run] 统一负责；这里把 Promise 交回界面，让按钮能显示在途状态。
    */
   const setAccessibilityRuntime = useCallback(async (action: AccessibilityAutomationAction) => {
-    await run('set-accessibility-runtime', async isCurrent => {
-      const next = await runtimeBridge.setAccessibilityAutomationRuntime(action)
-      if (isCurrent()) setAccessibility(next)
-    }, action === 'emergency_stop' ? t("已紧急停止自动化") : t("自动化总开关已更新"))
-  }, [run])
+    await runAccessibilityUpdate('set-accessibility-runtime', () => runtimeBridge.setAccessibilityAutomationRuntime(action),
+      action === 'emergency_stop' ? t("已紧急停止自动化") : t("自动化总开关已更新"))
+  }, [runAccessibilityUpdate])
 
   /** 设置（首次）或修改（已设置时）白名单验证密码；成功后原生返回最新状态。 */
   const saveAccessibilityPassword = useCallback((password: string, currentPassword?: string) => {
-    void run('save-accessibility-password', async isCurrent => {
-      const next = await runtimeBridge.setAccessibilityPassword(password, currentPassword)
-      if (isCurrent()) setAccessibility(next)
-    }, t("验证密码已更新"))
-  }, [run])
+    void runAccessibilityUpdate('save-accessibility-password',
+      () => runtimeBridge.setAccessibilityPassword(password, currentPassword), t("验证密码已更新"))
+  }, [runAccessibilityUpdate])
 
   /** 清除验证密码：必须带当前密码，白名单保持不变。 */
   const clearAccessibilityPassword = useCallback((currentPassword: string) => {
-    void run('clear-accessibility-password', async isCurrent => {
-      const next = await runtimeBridge.clearAccessibilityPassword(currentPassword)
-      if (isCurrent()) setAccessibility(next)
-    }, t("验证密码已清除"))
-  }, [run])
+    void runAccessibilityUpdate('clear-accessibility-password',
+      () => runtimeBridge.clearAccessibilityPassword(currentPassword), t("验证密码已清除"))
+  }, [runAccessibilityUpdate])
 
   /**
    * 忘记密码时的退路：交给系统生物识别/锁屏密码确认。
@@ -6332,11 +6354,9 @@ export function App() {
    * 只清密码、保留白名单——这条路是「用户本人证明了身份」，不是绕过保护。
    */
   const resetAccessibilityPassword = useCallback(() => {
-    void run('reset-accessibility-password', async isCurrent => {
-      const next = await runtimeBridge.resetAccessibilityPasswordWithBiometric()
-      if (isCurrent()) setAccessibility(next)
-    }, t("验证密码已重置"))
-  }, [run])
+    void runAccessibilityUpdate('reset-accessibility-password',
+      () => runtimeBridge.resetAccessibilityPasswordWithBiometric(), t("验证密码已重置"))
+  }, [runAccessibilityUpdate])
 
   /**
    * 跳转到系统「显示在其他应用上层」设置页。

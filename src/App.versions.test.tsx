@@ -81,7 +81,7 @@ describe('版本管理：安装前的自动备份结论', () => {
   it('淘汰了旧备份要说清淘汰了几份', async () => {
     await confirmInstall({ status: 'created', snapshotId, evictedIds: ['snap-a', 'snap-b'] })
 
-    expect(await screen.findByText(`运行环境已更新 · 安装前已自动备份数据（${snapshotId}）；为满足保留限制，已删除 2 份最旧的备份。`)).toBeVisible()
+    expect(await screen.findByText(`运行环境已更新 · 安装前已自动备份数据（${snapshotId}）；为满足保留限制，已删除 2 份旧备份。`)).toBeVisible()
   })
 
   it('没有会话可备份时用原生给的原因，不报成失败', async () => {
@@ -342,6 +342,26 @@ describe('版本管理：数据备份', () => {
     expect(await screen.findByText('暂无数据备份。你可以手动创建，也可以等应用在安装运行环境前自动备份。')).toBeVisible()
     expect(bridge.getRuntimeSessionSnapshotState).toHaveBeenCalledTimes(1)
     expect(screen.getByText(/最多保留 3 份备份，总大小不超过 512 MB/)).toBeVisible()
+  })
+
+  it('逐条区分完整、轻量和未记录类型的旧备份', async () => {
+    bridge.getState.mockResolvedValue({ ...readyState })
+    const item = oneSnapshot.snapshots[0]
+    bridge.getRuntimeSessionSnapshotState.mockResolvedValue({
+      ...oneSnapshot,
+      totalBytes: 3 * item.bytes,
+      snapshots: [
+        { ...item, kind: 'light', id: 'snap-1700000003000-00000004' },
+        { ...item, kind: 'full', id: 'snap-1700000002000-00000003' },
+        item,
+      ],
+    })
+    await openVersionsPage('数据备份')
+
+    expect(await screen.findByText('自动轻备份（不含附件）')).toBeVisible()
+    expect(screen.getByText('完整备份')).toBeVisible()
+    expect(screen.getByText('旧版备份（类型未知）')).toBeVisible()
+    expect(screen.getByText(/自动轻备份会保留最近一份完整备份/)).toBeVisible()
   })
 
   it('可以现在备份一次，备份完成后列表出现那一份', async () => {

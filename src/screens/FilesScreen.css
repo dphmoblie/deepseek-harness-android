@@ -592,13 +592,27 @@
   justify-content:center;
 }
 
+.fm-editor-confirm {
+  display:grid;
+  grid-template-columns:repeat(2, minmax(0, 1fr));
+}
+
+.fm-editor-confirm .button {
+  min-width:0;
+  overflow-wrap:anywhere;
+}
+
+.fm-editor-confirm .button-danger-quiet {
+  grid-column:1 / -1;
+}
+
 .fm-delete-button {
   background:var(--red);
   border-color:var(--red);
   color:var(--on-accent);
 }
 
-.fm-name {
+.fm-name:not([hidden]) {
   display:grid;
   gap:6px;
   margin-top:10px;

@@ -147,7 +147,8 @@ export function RuntimeSnapshotsSection({ loadSnapshots, createSnapshot, restore
                 {(snapshotsExpanded ? snapshots : snapshots.slice(0, COLLAPSE_AFTER)).map(snapshot => (
                   <div className="release-row" key={snapshot.id}>
                     <div className="release-copy">
-                      <strong>{formatSnapshotTime(snapshot.createdAt)}</strong>
+                      <strong>{snapshot.kind === 'full' ? t('完整备份') : snapshot.kind === 'light' ? t('自动轻备份（不含附件）') : t('旧版备份（类型未知）')}</strong>
+                      <small>{formatSnapshotTime(snapshot.createdAt)}</small>
                       <small>
                         {[
                           t("{0} 个文件", String(snapshot.fileCount)),
@@ -208,6 +209,9 @@ export function RuntimeSnapshotsSection({ loadSnapshots, createSnapshot, restore
           <p className="settings-note">
             {t("最多保留 {0} 份备份，总大小不超过 {1}；恢复只补缺失文件", String(state.maxSnapshots), formatBytes(state.maxBytes))}
           </p>
+          {snapshots.some(snapshot => snapshot.kind === 'full') && (
+            <p className="settings-note">{t('自动轻备份会保留最近一份完整备份。')}</p>
+          )}
 
           <div className="settings-inline-actions">
             {!confirmCreate && <button className="button button-secondary" type="button" onClick={() => setConfirmCreate(true)} disabled={busy !== null}>

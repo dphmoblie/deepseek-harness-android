@@ -11,10 +11,10 @@ import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.security.GeneralSecurityException
+import java.security.InvalidKeyException
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
-import javax.crypto.CipherInputStream
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -78,21 +78,30 @@ internal class RuntimeSnapshotCipher(
                     }
                 }
             }
+        } catch (error: InvalidKeyException) {
+            throw SnapshotKeyUnavailableException("快照加密密钥已失效，已加密备份不可恢复", error)
         } catch (error: GeneralSecurityException) {
-            throw IOException("Could not decrypt snapshot file", error)
+            throw IOException("无法解密备份文件", error)
         }
     }
 
     private fun decryptLegacy(input: InputStream, output: OutputStream, size: Long) {
         val iv = legacyIv(input) ?: throw IOException("Invalid legacy snapshot header")
-        // Android Keystore holds the entire plaintext until the GCM tag is verified.
+        // Android 密钥库会在 GCM 认证完成前留存整份明文，保留旧格式的内存预算。
         if (legacyPlaintextBytes(size, iv) > Runtime.getRuntime().maxMemory() / 4) {
             throw LegacySnapshotFileTooLargeException()
         }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, keyProvider(false), GCMParameterSpec(GCM_TAG_BITS, iv))
         try {
-            CipherInputStream(input, cipher).use { it.copyTo(output) }
+            // 显式结束解密，确保旧版密文的认证异常也能交给恢复预检处理。
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                cipher.update(buffer, 0, count)?.let { output.write(it) }
+            }
+            output.write(cipher.doFinal())
         } catch (error: OutOfMemoryError) {
             throw LegacySnapshotFileTooLargeException(error)
         }

@@ -10,6 +10,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFilePermissions
 import java.time.Instant
 import java.util.Locale
 import java.util.UUID
@@ -64,7 +65,7 @@ internal object RuntimeSessionSnapshotCodes {
     /** 指定的快照不存在（已被淘汰或删除）。 */
     const val NOT_FOUND = "RUNTIME_SNAPSHOT_NOT_FOUND"
 
-    /** 单份快照本身就超过容量上限，淘汰任何旧快照都放不下。 */
+    /** 单份快照过大，或保留最后一份完整备份后没有足够的份数或容量。 */
     const val TOO_LARGE = "RUNTIME_SNAPSHOT_TOO_LARGE"
 
     /** 读写快照时的文件系统错误（含遍历、复制、元数据写入）。 */
@@ -118,7 +119,7 @@ object RuntimeSessionSnapshotLimits {
     const val MAX_DEPTH = 128
 
     /**
-     * 元数据里「超过一小时仍读不到内容」的残骸视为中断写入的残留，创建新快照时清理。
+     * 超过一小时仍没有元数据文件的目录视为中断写入的残留，成功创建新快照后清理。
      * 保留一小时是为了绝不因为一次临时读失败就删掉用户的备份。
      */
     const val STALE_PARTIAL_MS = 60L * 60L * 1000L
@@ -133,6 +134,12 @@ object RuntimeSessionSnapshotLimits {
  * 会话快照的纯逻辑部分（无 Android API、无文件系统）：便于在 JVM 单测里穷举淘汰与解析的边界。
  */
 internal object RuntimeSessionSnapshotPolicy {
+    const val KIND_FULL = "full"
+    const val KIND_LIGHT = "light"
+
+    /** 旧版没有类型，未知值也不透传；附件只用于轮换保护，不据此补写类型。 */
+    fun knownKind(value: Any?): String? = (value as? String)?.takeIf { it == KIND_FULL || it == KIND_LIGHT }
+
     private val VERSION_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$")
 
     /**
@@ -165,6 +172,7 @@ internal object RuntimeSessionSnapshotPolicy {
     /**
      * 淘汰计划：从**最旧**的开始挑，直到「现有份数 + 1 ≤ [maxCount]」且「现有字节 + [incomingBytes] ≤ [maxBytes]」。
      *
+     * 先为受保护的完整备份留出名额和字节，再从新到旧保留能放下的连续一段，避免累加字节溢出。
      * 纯函数只返回淘汰标识。同一时间戳按标识排序，实际删除发生在新快照提交后。
      */
     fun evictionPlan(
@@ -172,21 +180,24 @@ internal object RuntimeSessionSnapshotPolicy {
         incomingBytes: Long,
         maxCount: Int = RuntimeSessionSnapshotLimits.MAX_COUNT,
         maxBytes: Long = RuntimeSessionSnapshotLimits.MAX_TOTAL_BYTES,
+        protectedFull: RuntimeSessionSnapshotMeta? = null,
     ): List<String> {
-        val oldestFirst = existing.sortedWith(compareBy({ it.createdAtMs }, { it.id }))
-        var remainingCount = oldestFirst.size
-        var remainingBytes = oldestFirst.sumOf { it.totalBytes }
-        val evicted = mutableListOf<String>()
-        for (snapshot in oldestFirst) {
-            if (remainingCount + 1 <= maxCount && remainingBytes + incomingBytes <= maxBytes) break
-            evicted += snapshot.id
-            remainingCount -= 1
-            remainingBytes -= snapshot.totalBytes
+        val oldestFirst = existing.filterNot { it.id == protectedFull?.id }.sortedWith(compareBy({ it.createdAtMs }, { it.id }))
+        var slots = maxCount - if (protectedFull == null) 1 else 2
+        var budget = maxBytes - (protectedFull?.totalBytes ?: 0L)
+        if (incomingBytes > budget) return oldestFirst.map { it.id }
+        budget -= incomingBytes
+        var evictCount = oldestFirst.size
+        for (snapshot in oldestFirst.asReversed()) {
+            if (slots <= 0 || snapshot.totalBytes > budget) break
+            slots--
+            budget -= snapshot.totalBytes
+            evictCount--
         }
-        return evicted
+        return oldestFirst.take(evictCount).map { it.id }
     }
 
-    /** 元数据落盘文本：可选字段写成真实 JSON null，读回时才知道「当时确实没读到」。 */
+    /** 版本字段缺失写 JSON null；类型缺失时保留旧格式，省略该字段。 */
     fun metadataJson(meta: RuntimeSessionSnapshotMeta): String = JSONObject()
         .put("schemaVersion", if (meta.layoutVersion >= 2) 2 else 1)
         .put("layoutVersion", meta.layoutVersion)
@@ -197,6 +208,7 @@ internal object RuntimeSessionSnapshotPolicy {
         .put("runtimeId", meta.runtimeId ?: JSONObject.NULL)
         .put("fileCount", meta.fileCount)
         .put("totalBytes", meta.totalBytes)
+        .also { json -> knownKind(meta.kind)?.let { json.put("kind", it) } }
         .toString()
 
     /**
@@ -228,6 +240,7 @@ internal object RuntimeSessionSnapshotPolicy {
                 fileCount = fileCount,
                 totalBytes = totalBytes,
                 layoutVersion = layoutVersion,
+                kind = knownKind(json.opt("kind")),
             )
         }
     } catch (_: Throwable) {
@@ -264,10 +277,12 @@ data class RuntimeSessionSnapshotMeta(
     val totalBytes: Long,
     /** 1 = 旧会话快照；2 = 数据备份（sessions/settings/credentials/skills/attachments）。 */
     val layoutVersion: Int = 1,
+    /** 手动完整备份为 full，自动轻量备份为 light，旧备份不推断类型。 */
+    val kind: String? = null,
 ) {
     /**
      * 桥层载荷。字段名由平台层契约冻结：`id` / `createdAt`（ISO8601）/ `bytes` / `fileCount`
-     * / `dshVersion?` / `runtimeVersion?`。可选字段**缺失**即表示「当时没读到」
+     * / `dshVersion?` / `runtimeVersion?` / `kind?`。可选字段**缺失**即表示「当时没读到」
      * （与 `getRuntimeVersions` 的 `dshVersion` 同一约定），而不是空串。
      *
      * 磁盘元数据里的 `createdAtMs` 与 `totalBytes` 保持毫秒/字节原值，
@@ -281,6 +296,7 @@ data class RuntimeSessionSnapshotMeta(
         .also { json ->
             dshVersion?.let { json.put("dshVersion", it) }
             runtimeVersion?.let { json.put("runtimeVersion", it) }
+            RuntimeSessionSnapshotPolicy.knownKind(kind)?.let { json.put("kind", it) }
         }
 }
 
@@ -414,6 +430,7 @@ internal class RuntimeSessionSnapshots(
     private val publish: (temporary: File, target: File, sessionRoot: File) -> Unit,
 ) {
     private class SnapshotEntry(val relative: String, val source: File, val bytes: Long)
+    private class StagedRestore(val temporary: File, val target: File)
 
     init {
         clearRestoreTemporaries()
@@ -431,8 +448,10 @@ internal class RuntimeSessionSnapshots(
 
     /** 总览：只读，不要求运行时已停止（界面在任何阶段都能显示现有备份）。 */
     fun state(): RuntimeSessionSnapshotState {
-        val committed = listMeta()
-        val evicted = RuntimeSessionSnapshotPolicy.evictionPlan(committed, 0, maxCount + 1, maxBytes).toSet()
+        // 单份已超限的旧备份不能进入桥接载荷。只过滤展示，实际轮换仍要识别并保护磁盘原件。
+        val committed = listMeta().filter { it.totalBytes <= maxBytes }
+        // 发布后若旧目录暂时无法退役，总览也不能把保留的完整备份隐藏掉。
+        val evicted = RuntimeSessionSnapshotPolicy.evictionPlan(committed, 0, maxCount + 1, maxBytes, newestFull(committed)).toSet()
         val snapshots = committed.filterNot { it.id in evicted }
         return RuntimeSessionSnapshotState(
             directory = snapshotsRoot.absolutePath,
@@ -481,6 +500,57 @@ internal class RuntimeSessionSnapshots(
         val meta = requireMeta(id)
         clearRestoreTemporaries()
         val requireEncrypted = meta.layoutVersion >= 2
+        val targetRoot = if (requireEncrypted) sessionRoot else File(sessionRoot, "sessions")
+        val staged = mutableListOf<StagedRestore>()
+        try {
+            val entries = restoreEntries(meta, requireEncrypted)
+            // 只在宿主私有目录暂存。全部待回填文件通过认证前，不在访客目录创建任何文件或目录。
+            for (entry in entries) {
+                val target = File(targetRoot, entry.relative)
+                ensureRestoreParent(target, create = false)
+                if (existsNoFollow(target)) continue
+                val temporary = Files.createTempFile(snapshotsRoot.toPath(), RESTORE_TEMP_PREFIX, ".part").toFile()
+                staged += StagedRestore(temporary, target)
+                cipher.decrypt(entry.source, temporary, requireEncrypted)
+                if (Files.size(temporary.toPath()) != entry.bytes) {
+                    throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "备份文件长度不一致，已拒绝恢复")
+                }
+                if (File.separatorChar == '/' && (target.name == "settings.yaml" || target.name == ".credentials.yaml")) {
+                    Files.setPosixFilePermissions(temporary.toPath(), PosixFilePermissions.fromString("rw-------"))
+                }
+            }
+
+            var restored = 0
+            for (file in staged) {
+                ensureRestoreParent(file.target, create = true)
+                try {
+                    publish(file.temporary, file.target, sessionRoot)
+                    restored++
+                } catch (_: FileAlreadyExistsException) {
+                    // 认证期间同名文件可能刚被创建，原子发布仍以当前运行时的数据为准。
+                }
+            }
+            return RuntimeSessionSnapshotRestoreResult(restored, entries.size - restored, state())
+        } catch (error: SnapshotKeyUnavailableException) {
+            throw RuntimeFailure(
+                RuntimeSessionSnapshotCodes.FAILED,
+                "无法恢复加密备份：设备密钥已失效或丢失（系统锁屏变更或密钥库重置后，历史加密备份不可恢复）",
+                error,
+            )
+        } catch (error: LegacySnapshotFileTooLargeException) {
+            throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "旧版备份中的文件过大，当前设备无法将其解密", error)
+        } catch (error: IOException) {
+            throw RuntimeFailure(
+                RuntimeSessionSnapshotCodes.FAILED,
+                "无法恢复数据文件（备份已损坏或设备密钥已失效，历史加密备份可能无法恢复）",
+                error,
+            )
+        } finally {
+            staged.forEach { runCatching { Files.deleteIfExists(it.temporary.toPath()) } }
+        }
+    }
+
+    private fun restoreEntries(meta: RuntimeSessionSnapshotMeta, requireEncrypted: Boolean): List<SnapshotEntry> {
         // 只遍历内容目录：元数据与内容是分开两层存放的（见 FILES_DIRECTORY 的说明）。
         val entries = collectEntries(
             File(snapshotDirectory(meta.id), RuntimeSessionSnapshotLimits.FILES_DIRECTORY),
@@ -493,51 +563,7 @@ internal class RuntimeSessionSnapshots(
                 "快照内容与元数据不一致（记录 ${meta.fileCount} 个文件 / ${meta.totalBytes} 字节），已拒绝恢复",
             )
         }
-        val targetRoot = if (requireEncrypted) sessionRoot else File(sessionRoot, "sessions")
-        ensureRestoreDirectory(sessionRoot, targetRoot)
-        var restored = 0
-        var skipped = 0
-        for (entry in entries) {
-            val target = File(targetRoot, entry.relative)
-            if (existsNoFollow(target)) {
-                skipped += 1
-                continue
-            }
-            target.parentFile?.let { parent ->
-                ensureRestoreDirectory(targetRoot, parent)
-            }
-            var temporary: File? = null
-            try {
-                // Keep plaintext outside the guest tree until the file can be published.
-                temporary = Files.createTempFile(snapshotsRoot.toPath(), RESTORE_TEMP_PREFIX, ".part").toFile()
-                cipher.decrypt(entry.source, temporary, requireEncrypted)
-                if (target.name == "settings.yaml" || target.name == ".credentials.yaml") {
-                    runCatching { Files.setPosixFilePermissions(temporary.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
-                }
-                publish(temporary, target, sessionRoot)
-            } catch (_: FileAlreadyExistsException) {
-                skipped += 1
-                continue
-            } catch (error: SnapshotKeyUnavailableException) {
-                throw RuntimeFailure(
-                    RuntimeSessionSnapshotCodes.FAILED,
-                    "无法恢复加密备份：设备密钥已失效或丢失（系统锁屏变更或密钥库重置后，历史加密备份不可恢复）",
-                    error,
-                )
-            } catch (error: LegacySnapshotFileTooLargeException) {
-                throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "旧版备份中的文件过大，当前设备无法将其解密", error)
-            } catch (error: IOException) {
-                throw RuntimeFailure(
-                    RuntimeSessionSnapshotCodes.FAILED,
-                    "无法恢复数据文件（备份已损坏或设备密钥已失效，历史加密备份可能无法恢复）",
-                    error,
-                )
-            } finally {
-                temporary?.let { runCatching { Files.deleteIfExists(it.toPath()) } }
-            }
-            restored += 1
-        }
-        return RuntimeSessionSnapshotRestoreResult(restored, skipped, state())
+        return entries
     }
 
     /** 删除一份快照（只删它自己的目录，绝不触碰会话目录）。 */
@@ -565,8 +591,13 @@ internal class RuntimeSessionSnapshots(
         if (!prepareSnapshotsRoot()) {
             throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法准备快照目录")
         }
-        pruneUnusable()
         val existing = listMeta()
+        // 手动完整备份成功后才能替代旧完整备份；自动备份必须能与最新的一份共存。
+        val protectedFull = if (includeAttachments) null else newestFull(existing)
+        val availableBytes = maxBytes - (protectedFull?.totalBytes ?: 0L)
+        if (maxCount < (if (protectedFull == null) 1 else 2) || totalBytes > availableBytes) {
+            throw RuntimeFailure(RuntimeSessionSnapshotCodes.TOO_LARGE, "保留完整备份后，剩余备份份数或容量不足，未生成快照")
+        }
         val createdAtMs = now()
         // 只读一次身份：identity() 可能要去解析运行时里的 package.json，不该为三个字段各读一遍。
         val currentIdentity = identity()
@@ -579,10 +610,16 @@ internal class RuntimeSessionSnapshots(
             fileCount = entries.size,
             totalBytes = totalBytes,
             layoutVersion = 2,
+            kind = if (includeAttachments) RuntimeSessionSnapshotPolicy.KIND_FULL else RuntimeSessionSnapshotPolicy.KIND_LIGHT,
         )
         val target = snapshotDirectory(meta.id)
-        if (existsNoFollow(target)) {
+        // 仅清理本次独占创建的目录，标识冲突时不得触碰已有快照。
+        try {
+            Files.createDirectory(target.toPath())
+        } catch (_: FileAlreadyExistsException) {
             throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "快照标识冲突，请重试")
+        } catch (error: IOException) {
+            throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法创建快照目录", error)
         }
         var actualBytes = 0L
         try {
@@ -593,7 +630,7 @@ internal class RuntimeSessionSnapshots(
                 if (parent != null && !existsNoFollow(parent) && !parent.mkdirs()) {
                     throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法创建快照目录")
                 }
-                actualBytes += cipher.encrypt(entry.source, destination, maxBytes - actualBytes)
+                actualBytes += cipher.encrypt(entry.source, destination, availableBytes - actualBytes)
             }
             val metadata = File(target, RuntimeSessionSnapshotLimits.METADATA_FILE).toPath()
             val pending = Files.createTempFile(target.toPath(), ".snapshot-", ".part")
@@ -605,7 +642,8 @@ internal class RuntimeSessionSnapshots(
             throw error as? RuntimeFailure
                 ?: RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法生成会话快照", error)
         }
-        val evicted = RuntimeSessionSnapshotPolicy.evictionPlan(existing, actualBytes, maxCount, maxBytes).filter { id ->
+        pruneUnusable()
+        val evicted = RuntimeSessionSnapshotPolicy.evictionPlan(existing, actualBytes, maxCount, maxBytes, protectedFull).filter { id ->
             val retired = runCatching { retireSnapshot(id) }.getOrNull() ?: return@filter false
             runCatching { deleteTree(retired) }
             true
@@ -613,8 +651,21 @@ internal class RuntimeSessionSnapshots(
         return SnapshotCreation(state(), evicted, meta.id)
     }
 
+    /** 旧数据备份只有确实带附件时才有完整备份的证据；旧会话布局中的同名目录不算。 */
+    private fun newestFull(existing: List<RuntimeSessionSnapshotMeta>): RuntimeSessionSnapshotMeta? =
+        existing.firstOrNull { meta ->
+            when (meta.kind) {
+                RuntimeSessionSnapshotPolicy.KIND_FULL -> true
+                null -> {
+                    val files = File(snapshotDirectory(meta.id), RuntimeSessionSnapshotLimits.FILES_DIRECTORY)
+                    meta.layoutVersion == 2 && isDirectoryNoFollow(files) && isDirectoryNoFollow(File(files, "attachments"))
+                }
+                else -> false
+            }
+        }
+
     /**
-     * 轻量数据备份的源：会话、设置、模型凭据、技能与附件。
+     * 数据备份的源：会话、设置、模型凭据与技能；仅完整备份包含附件。
      *
      * 每一项都以数据根为基准保留相对路径（`sessions/...`、`settings.yaml` 等），
      * 恢复时按同一结构合并回填。符号链接只跳过，不复制目标。
@@ -692,14 +743,16 @@ internal class RuntimeSessionSnapshots(
         return relative
     }
 
-    /** Create restore parents one component at a time and reject symlinked directories. */
-    private fun ensureRestoreDirectory(root: File, directory: File) {
+    /** 逐级拒绝符号链接；预检仅检查已有目录，发布前重新检查并创建缺失的目录。 */
+    private fun ensureRestoreParent(target: File, create: Boolean) {
+        val root = sessionRoot
         val rootPath = root.toPath().toAbsolutePath().normalize()
-        val directoryPath = directory.toPath().toAbsolutePath().normalize()
-        if (!directoryPath.startsWith(rootPath)) {
+        val directoryPath = target.toPath().toAbsolutePath().normalize().parent
+        if (directoryPath == null || !directoryPath.startsWith(rootPath)) {
             throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "恢复目录越出会话数据根")
         }
         if (!isDirectoryNoFollow(root)) {
+            if (!create && !existsNoFollow(root)) return
             if (!root.exists() && !root.mkdirs()) {
                 throw RuntimeFailure(RuntimeSessionSnapshotCodes.FAILED, "无法准备数据目录")
             }
@@ -712,10 +765,11 @@ internal class RuntimeSessionSnapshots(
             cursor = cursor.resolve(component)
             val current = File(cursor.toString())
             if (attributesNoFollow(current) == null) {
+                if (!create) return
                 try {
                     Files.createDirectory(cursor)
                 } catch (_: FileAlreadyExistsException) {
-                    // Concurrent creation is accepted only after the NoFollow check below.
+                    // 并发出现的目录仍需经下方不跟随链接的检查。
                 }
             }
             val attributes = attributesNoFollow(current)
@@ -765,19 +819,20 @@ internal class RuntimeSessionSnapshots(
     }
 
     /**
-     * 清理无法使用的残留：名字不是合法标识的条目、不是目录的条目，以及**超过一小时**仍读不到
-     * 元数据的残骸（中断写入的产物）。一条都不能是有效备份 —— 有元数据的快照一律不动。
+     * 清理无效条目和超过一小时仍没有元数据的残骸。不能把临时读取失败当成元数据缺失。
      */
     private fun pruneUnusable() {
         val children = snapshotsRoot.listFiles() ?: return
         val nowMs = now()
         for (child in children) {
             val id = child.name
-            if (!RuntimeSessionSnapshotLimits.validId(id) || !isDirectoryNoFollow(child)) {
+            val attributes = attributesNoFollow(child) ?: continue
+            if (!RuntimeSessionSnapshotLimits.validId(id) || !attributes.isDirectory || attributes.isSymbolicLink) {
                 runCatching { deleteTree(child) }
                 continue
             }
-            if (readMeta(id) != null) continue
+            val metadata = File(child, RuntimeSessionSnapshotLimits.METADATA_FILE)
+            if (!Files.notExists(metadata.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
             val stale = child.lastModified().let { it > 0L && nowMs - it > RuntimeSessionSnapshotLimits.STALE_PARTIAL_MS }
             if (stale) runCatching { deleteTree(child) }
         }
