@@ -1995,6 +1995,17 @@ describe('运行时会话快照校验', () => {
     ])
   })
 
+  it('仅接受已知的备份范围，旧数据不补造类型', () => {
+    for (const kind of ['full', 'light']) {
+      expect(validateRuntimeSessionSnapshotState(state({ snapshots: [snapshot({ kind })] })).snapshots[0].kind).toBe(kind)
+    }
+    expect(validateRuntimeSessionSnapshotState(state()).snapshots[0]).not.toHaveProperty('kind')
+    for (const kind of [null, false, 1, 'FULL', 'other', ['light']]) {
+      expect(() => validateRuntimeSessionSnapshotState(state({ snapshots: [snapshot({ kind })] })))
+        .toThrow('运行时会话快照类型无效')
+    }
+  })
+
   it('上限跟着载荷走：原生今天给 3，改天给 4 也不算非法', () => {
     const four = {
       maxSnapshots: 4,

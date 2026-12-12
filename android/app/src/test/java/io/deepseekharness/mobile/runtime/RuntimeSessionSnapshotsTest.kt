@@ -130,6 +130,8 @@ class RuntimeSessionSnapshotsTest {
         assertEquals(RuntimeSessionSnapshotLimits.MAX_TOTAL_BYTES, state.maxBytes)
 
         val meta = state.snapshots.first()
+        assertEquals("full", meta.kind)
+        assertEquals("full", meta.toJs().getString("kind"))
         assertEquals(2, meta.fileCount)
         assertEquals(binary.size.toLong() + "会话内容一".toByteArray(Charsets.UTF_8).size, meta.totalBytes)
         assertEquals(harness.clockMs, meta.createdAtMs)
@@ -198,6 +200,153 @@ class RuntimeSessionSnapshotsTest {
         assertEquals(2, state.snapshots.size)
         assertEquals(20L, state.totalBytes)
         assertFalse(File(harness.snapshotsRoot, first).exists())
+    }
+
+    @Test
+    fun tenLightSnapshotsKeepTheLastFullEvenWithoutAttachments() {
+        val harness = harness()
+        harness.write("sessions/chat.jsonl", "x")
+        val full = harness.snapshots.create().snapshots.single()
+        val light = List(10) {
+            harness.clockMs++
+            harness.snapshots.createBeforeUpdate().also { assertEquals(RuntimeAutoSnapshotStatus.CREATED, it.status) }
+        }
+        val oldest = requireNotNull(light.first().snapshotId)
+        assertEquals(listOf(oldest), light.last().evictedIds)
+        assertFalse(harness.snapshotDirectory(oldest).exists())
+        val state = harness.snapshots.state()
+        assertEquals(10, state.snapshots.size)
+        assertEquals(10L, state.totalBytes)
+        assertEquals(full, state.snapshots.last())
+        assertEquals("full", full.kind)
+        assertTrue(state.snapshots.take(9).all { it.kind == "light" })
+        assertTrue(harness.snapshotFile(full.id, "sessions/chat.jsonl").isFile)
+    }
+
+    @Test
+    fun legacyAttachmentsProtectAnUntypedBackupWithoutInventingAKind() {
+        val harness = harness(maxCount = 2)
+        harness.write("sessions/chat.jsonl", "x")
+        harness.write("attachments/a.bin", "abcd")
+        val full = harness.snapshots.create().snapshots.single().id
+        harness.clockMs++
+        val light = requireNotNull(harness.snapshots.createBeforeUpdate().snapshotId)
+        for (id in listOf(full, light)) {
+            val metadata = harness.metadataFile(id)
+            metadata.writeText(JSONObject(metadata.readText()).apply { remove("kind") }.toString())
+        }
+        assertTrue(harness.snapshots.state().snapshots.all { it.kind == null && !it.toJs().has("kind") })
+        harness.clockMs++
+        val next = harness.snapshots.createBeforeUpdate()
+        assertEquals(listOf(light), next.evictedIds)
+        assertEquals(listOf(next.snapshotId, full), harness.snapshots.state().snapshots.map { it.id })
+        assertFalse(JSONObject(harness.metadataFile(full).readText()).has("kind"))
+        assertEquals("abcd", harness.snapshotFile(full, "attachments/a.bin").readText())
+    }
+
+    @Test
+    fun lightRotationReservesBytesAndRejectsConflictsWithoutEvictingAnything() {
+        val harness = harness(maxBytes = 12)
+        harness.write("sessions/chat.jsonl", "1234")
+        harness.write("attachments/a.bin", "5678")
+        val full = harness.snapshots.create().snapshots.single().id
+        harness.clockMs++
+        val first = requireNotNull(harness.snapshots.createBeforeUpdate().snapshotId)
+        harness.clockMs++
+        val second = harness.snapshots.createBeforeUpdate()
+        assertEquals(listOf(first), second.evictedIds)
+        val before = harness.snapshots.state()
+        assertEquals(12L, before.totalBytes)
+        assertEquals(listOf(second.snapshotId, full), before.snapshots.map { it.id })
+
+        harness.write("sessions/chat.jsonl", "12345")
+        harness.clockMs++
+        val failed = harness.snapshots.createBeforeUpdate()
+        assertEquals(RuntimeAutoSnapshotStatus.FAILED, failed.status)
+        assertEquals(RuntimeSessionSnapshotCodes.TOO_LARGE, failed.code)
+        assertTrue(failed.evictedIds.isEmpty())
+        assertNull(failed.snapshotId)
+        assertEquals(before, harness.snapshots.state())
+        assertEquals(setOf(full, second.snapshotId), harness.snapshotsRoot.list().orEmpty().toSet())
+    }
+
+    @Test
+    fun stateOmitsOversizedFullButRotationStillProtectsItOnDisk() {
+        val harness = harness()
+        harness.write("sessions/chat.jsonl", "chat")
+        harness.write("attachments/a.bin", "photo")
+        val full = harness.snapshots.create().snapshots.single()
+        harness.clockMs++
+        val light = requireNotNull(harness.snapshots.createBeforeUpdate().snapshotId)
+        val limited = RuntimeSessionSnapshots(
+            harness.sessionRoot, harness.snapshotsRoot, maxBytes = 4,
+            publish = { temporary, target, _ -> jvmPublishSnapshot(temporary, target) },
+        )
+
+        val state = limited.state()
+        assertEquals(listOf(light), state.snapshots.map { it.id })
+        val json = state.toJs()
+        assertEquals(4L, json.getLong("totalBytes"))
+        assertTrue(json.getLong("totalBytes") <= json.getLong("maxBytes"))
+        assertEquals(1, json.getJSONArray("snapshots").length())
+        assertEquals(RuntimeSessionSnapshotCodes.TOO_LARGE, limited.createBeforeUpdate().code)
+        assertEquals(state, limited.state())
+        assertEquals(listOf(light, full.id), harness.snapshots.state().snapshots.map { it.id })
+        assertEquals("photo", harness.snapshotFile(full.id, "attachments/a.bin").readText())
+    }
+
+    @Test
+    fun oneSlotAllowsOnlyANewFullToReplaceThePreviousFull() {
+        val harness = harness(maxCount = 1)
+        harness.write("sessions/chat.jsonl", "x")
+        val full = harness.snapshots.create().snapshots.single()
+        harness.clockMs++
+        val failed = harness.snapshots.createBeforeUpdate()
+        assertEquals(RuntimeAutoSnapshotStatus.FAILED, failed.status)
+        assertEquals(RuntimeSessionSnapshotCodes.TOO_LARGE, failed.code)
+        assertEquals(listOf(full.id), harness.snapshotsRoot.list().orEmpty().toList())
+        harness.clockMs++
+        val replacement = harness.snapshots.create().snapshots.single()
+        assertEquals("full", replacement.kind)
+        assertFalse(harness.snapshotDirectory(full.id).exists())
+        assertTrue(harness.metadataFile(replacement.id).isFile)
+    }
+
+    @Test
+    fun growingLightSnapshotCannotSpendReservedBytesOrLeavePartials() {
+        val harness = harness(maxBytes = 8)
+        harness.write("sessions/chat.jsonl", "abcd")
+        val full = harness.snapshots.create().snapshots.single()
+        val cipher = object : SnapshotCipher by PlaintextSnapshotCipher {
+            override fun encrypt(source: File, destination: File, maxBytes: Long): Long {
+                source.appendText("e")
+                return PlaintextSnapshotCipher.encrypt(source, destination, maxBytes)
+            }
+        }
+        val snapshots = RuntimeSessionSnapshots(
+            harness.sessionRoot, harness.snapshotsRoot, maxBytes = 8, cipher = cipher,
+            publish = { temporary, target, _ -> jvmPublishSnapshot(temporary, target) },
+        )
+        val outcome = snapshots.createBeforeUpdate()
+        assertEquals(RuntimeSessionSnapshotCodes.TOO_LARGE, outcome.code)
+        assertEquals(listOf(full.id), harness.snapshotsRoot.list().orEmpty().toList())
+        assertEquals("abcd", harness.snapshotFile(full.id, "sessions/chat.jsonl").readText())
+    }
+
+    @Test
+    fun conflictingIdCannotCleanUpAnExistingSnapshot() {
+        val harness = harness(maxCount = 1)
+        harness.write("sessions/chat.jsonl", "old")
+        val full = harness.snapshots.create().snapshots.single()
+        val collision = RuntimeSessionSnapshots(
+            harness.sessionRoot, harness.snapshotsRoot, maxCount = 1,
+            now = { harness.clockMs }, nonce = { "00000001" },
+            publish = { temporary, target, _ -> jvmPublishSnapshot(temporary, target) },
+        )
+        harness.write("sessions/chat.jsonl", "new")
+        assertEquals(RuntimeSessionSnapshotCodes.FAILED, harness.codeOf { collision.create() })
+        assertEquals(full, harness.snapshots.state().snapshots.single())
+        assertEquals("old", harness.snapshotFile(full.id, "sessions/chat.jsonl").readText())
     }
 
     @Test
@@ -363,6 +512,9 @@ class RuntimeSessionSnapshotsTest {
         // 所以这里必须真的把它改成旧时间，否则测的是另一条分支。
         val stale = File(harness.snapshotsRoot, "snap-1-deadbeef").apply { mkdirs() }
         assertTrue(stale.setLastModified(harness.clockMs - RuntimeSessionSnapshotLimits.STALE_PARTIAL_MS - 60_000))
+        val unknown = harness.snapshotDirectory("snap-1-abcd1234").apply { mkdirs() }
+        harness.metadataFile(unknown.name).writeText("{}")
+        assertTrue(unknown.setLastModified(stale.lastModified()))
 
         // 三种残留都不算有效备份：总览里一份都不显示。
         assertTrue(harness.snapshots.state().snapshots.isEmpty())
@@ -372,6 +524,7 @@ class RuntimeSessionSnapshotsTest {
         assertFalse(badName.exists())
         assertFalse(strayFile.exists())
         assertFalse(stale.exists())
+        assertTrue(harness.metadataFile(unknown.name).isFile)
         assertEquals(1, harness.snapshots.state().snapshots.size)
     }
 
@@ -460,9 +613,10 @@ class RuntimeSessionSnapshotsTest {
 
         val first = snapshots.getJSONObject(0)
         assertEquals(
-            setOf("id", "createdAt", "bytes", "fileCount", "dshVersion", "runtimeVersion"),
+            setOf("id", "createdAt", "bytes", "fileCount", "dshVersion", "runtimeVersion", "kind"),
             first.keys().asSequence().toSet(),
         )
+        assertEquals("light", first.getString("kind"))
         // createdAt 必须能往返解析（前端会 new Date() 校验并原样展示）。
         assertEquals(harness.clockMs, Instant.parse(first.getString("createdAt")).toEpochMilli())
 
@@ -521,6 +675,15 @@ class RuntimeSessionSnapshotsTest {
         // 载荷里读不到的字段直接省略 key，而不是写 null 或空串。
         assertFalse(meta.toJs().has("dshVersion"))
         assertTrue(meta.toJs().has("runtimeVersion"))
+        assertFalse(meta.toJs().has("kind"))
+        assertFalse(JSONObject(text).has("kind"))
+        for (invalid in listOf("FULL", "unknown", "light ", 1, JSONObject.NULL)) {
+            val edited = JSONObject(text).put("kind", invalid).toString()
+            val parsed = requireNotNull(RuntimeSessionSnapshotPolicy.parseMetadata(meta.id, edited))
+            assertNull(parsed.kind)
+            assertFalse(parsed.toJs().has("kind"))
+        }
+        assertFalse(meta.copy(kind = "unknown").toJs().has("kind"))
     }
 
     @Test
@@ -666,6 +829,59 @@ class RuntimeSessionSnapshotsTest {
     }
 
     @Test
+    fun secondFileAuthenticationOrKeyFailurePublishesNothingAndClearsAllTemporaries() {
+        val harness = harness()
+        val first = "sessions/a.jsonl"
+        val second = "sessions/b.jsonl"
+        harness.write(first, "第一份")
+        harness.write(second, "第二份")
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        var reads = 0
+        var loseSecondKey = false
+        val cipher = RuntimeSnapshotCipher { create ->
+            if (!create && ++reads == 2 && loseSecondKey) throw SnapshotKeyUnavailableException("模拟密钥失效")
+            key
+        }
+        var publishes = 0
+        val snapshots = RuntimeSessionSnapshots(
+            harness.sessionRoot, harness.snapshotsRoot, cipher = cipher,
+            publish = { temporary, target, _ ->
+                publishes++
+                jvmPublishSnapshot(temporary, target)
+            },
+        )
+        val id = snapshots.create().snapshots.single().id
+        val sessions = File(harness.sessionRoot, "sessions")
+        assertTrue(sessions.deleteRecursively())
+
+        fun assertRejectedBeforePublish(): RuntimeFailure {
+            reads = 0
+            val error = assertThrows(RuntimeFailure::class.java) { snapshots.restore(id) }
+            assertEquals(RuntimeSessionSnapshotCodes.FAILED, error.code)
+            assertEquals(2, reads)
+            assertEquals(0, publishes)
+            assertFalse(sessions.exists())
+            assertEquals(listOf(id), harness.snapshotsRoot.list().orEmpty().toList())
+            return error
+        }
+
+        val file = harness.snapshotFile(id, second)
+        val original = file.readBytes()
+        // 不改变密文长度或文件头，只有校验到第二个文件的认证标签才会发现损坏。
+        file.writeBytes(original.copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() })
+        assertRejectedBeforePublish()
+        file.writeBytes(original)
+        loseSecondKey = true
+        assertTrue(assertRejectedBeforePublish().message.orEmpty().contains("不可恢复"))
+
+        loseSecondKey = false
+        assertEquals(2, snapshots.restore(id).restoredFileCount)
+        assertEquals("第一份", harness.read(first))
+        assertEquals("第二份", harness.read(second))
+        assertEquals(listOf(id), harness.snapshotsRoot.list().orEmpty().toList())
+    }
+
+    @Test
     fun runtimeSnapshotCipherEncryptsChunksAndReadsBothLegacyLayouts() {
         val root = Files.createTempDirectory("cipher-snap-test").toFile()
         try {
@@ -777,9 +993,14 @@ class RuntimeSessionSnapshotsTest {
             File(legacyEncryptedDirectory, "files/settings.yaml").delete()
             File(legacyEncryptedDirectory, "snapshot.json").writeText(
                 RuntimeSessionSnapshotPolicy.metadataJson(
-                    meta.copy(layoutVersion = 2, fileCount = 1, totalBytes = legacyEncryptedBytes.size.toLong()),
+                    meta.copy(layoutVersion = 2, fileCount = 1, totalBytes = legacyEncryptedBytes.size.toLong(), kind = null),
                 ),
             )
+            encryptedFile.writeBytes(legacyEncrypted.copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() })
+            assertThrows(RuntimeFailure::class.java) { snapshots.restore(meta.id) }
+            assertFalse(File(sessionRoot, "sessions/chat.jsonl").exists())
+            assertEquals(listOf(meta.id), snapshotsRoot.list().orEmpty().toList())
+            encryptedFile.writeBytes(legacyEncrypted)
             assertEquals(1, snapshots.restore(meta.id).restoredFileCount)
             assertTrue(File(sessionRoot, "sessions/chat.jsonl").readBytes().contentEquals(legacyEncryptedBytes))
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { ArrowLeft, ArrowUpFromLine, Check, ChevronDown, Copy, ExternalLink, FileText, Folder, FolderInput, FolderPlus, Inbox, Link2, Loader2, MoreHorizontal, Pencil, Plus, RefreshCw, Share2, Trash2, X } from 'lucide-react'
 import { formatByteCount } from '../downloadTelemetry'
 import { t } from '../i18n'
@@ -6,6 +6,7 @@ import { runtimeBridge } from '../platform/native'
 import type { MailboxDirectoryState, MailboxExportResult, MailboxImportResult, MailboxRoot, MailboxSessionFiles, MailboxState, ManagedDirectory, ManagedFileMutation, ManagedFileRoot, ManagedTextFile, StorageAccessState, StorageDirectoryState, StorageDirsState } from '../platform/types'
 import { errorMessage } from '../ui/messages'
 import { storageDirMessage } from '../ui/storageDir'
+import { historyIndex } from '../viewHistory'
 import { MailboxSessionFilter } from './MailboxSessionFilter'
 import './FilesScreen.css'
 
@@ -51,7 +52,7 @@ const systemRoots = { dsh: '/opt/dsh', usr: '/usr', etc: '/etc' } as const
 const joinPath = (parent: string | undefined, name: string) => parent ? parent + '/' + name : name
 const parentPath = (path: string | undefined) => path?.split('/').slice(0, -1).join('/') || undefined
 
-function FileDialog({ title, centered, children, onClose }: { title: string; centered?: boolean; children: ReactNode; onClose: () => void }) {
+function FileDialog({ title, centered, busy, children, onClose }: { title: string; centered?: boolean; busy?: boolean; children: ReactNode; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const element = dialog.current
@@ -63,15 +64,21 @@ function FileDialog({ title, centered, children, onClose }: { title: string; cen
     <dialog
       ref={dialog}
       aria-label={title}
+      aria-busy={busy}
       className={'fm-dialog' + (centered ? ' fm-dialog--center' : '')}
       onCancel={event => { event.preventDefault(); onClose() }}
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+        event.preventDefault()
+        if (!event.repeat) onClose()
+      }}
       onClick={event => {
         if (event.target !== event.currentTarget) return
         const bounds = event.currentTarget.getBoundingClientRect()
         if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) onClose()
       }}
     >
-      <div className="fm-dialog-head"><h2>{title}</h2><button type="button" aria-label={t('关闭')} onClick={onClose}><X size={20} /></button></div>
+      <div className="fm-dialog-head"><h2>{title}</h2><button type="button" aria-label={t('关闭')} onClick={onClose} disabled={busy}><X size={20} /></button></div>
       {children}
     </dialog>
   )
@@ -83,45 +90,92 @@ function TextFileEditor({ entry, root, path, onClose, onSaved }: {
   const [file, setFile] = useState<ManagedTextFile | null>(null)
   const [draft, setDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
   const [saving, setSaving] = useState(false)
-  const active = useRef(false)
+  const writing = useRef(false)
+  const editor = useRef<HTMLTextAreaElement>(null)
+  const session = useRef(0)
+  const dirty = file !== null && draft !== file.text
 
   useEffect(() => {
-    active.current = true
+    // 只接受本次打开的结果，避免上一次迟到的读取覆盖正在编辑的草稿。
+    const request = ++session.current
     void runtimeBridge.readManagedTextFile(root, path).then(result => {
-      if (!active.current) return
+      if (session.current !== request) return
       setFile(result)
       setDraft(result.text)
     }).catch(reason => {
-      if (active.current) setError(errorMessage(reason))
+      if (session.current === request) setError(errorMessage(reason))
     })
-    return () => { active.current = false }
+    return () => { session.current += 1 }
   }, [path, root])
 
-  function save(event: FormEvent) {
-    event.preventDefault()
-    if (saving || !file || draft === file.text) return
+  const requestClose = useCallback(() => {
+    if (writing.current) return
+    if (dirty) setConfirming(open => !open)
+    else onClose()
+  }, [dirty, onClose])
+
+  useLayoutEffect(() => {
+    if (!dirty) return
+    const origin = historyIndex(window.history.state)
+    // popstate 到达时历史位置已改变。先拦下离开的事件，恢复原记录后再交给外壳同步，
+    // 不压入弹窗记录，不覆盖或截断前进记录，也不把文件内容写进历史。
+    const handleTraversal = (event: PopStateEvent) => {
+      const state: unknown = event.state
+      const target = historyIndex(state)
+      const delta = origin !== null && target !== null ? origin - target : 0
+      if (window.location.hash === '#files' && delta === 0) return
+      event.stopImmediatePropagation()
+      // go(0) 会刷新页面。旧记录只在目标明确来自文件页时按前进处理，默认按 Android 返回处理。
+      if (delta !== 0 && Math.abs(delta) < window.history.length) window.history.go(delta)
+      else if (state && typeof state === 'object' && 'dshPrevView' in state && state.dshPrevView === 'files') window.history.back()
+      else window.history.forward()
+      requestClose()
+    }
+    window.addEventListener('popstate', handleTraversal, true)
+    return () => window.removeEventListener('popstate', handleTraversal, true)
+  }, [dirty, requestClose])
+
+  useLayoutEffect(() => {
+    if (!confirming && !writing.current) editor.current?.focus()
+  }, [confirming])
+
+  async function save() {
+    if (writing.current || !file || !dirty) return
+    // 同一轮事件里按钮还来不及禁用，先同步锁住写入和所有关闭入口。
+    writing.current = true
+    const request = session.current
     setSaving(true)
+    setConfirming(false)
     setError(null)
-    void runtimeBridge.writeManagedTextFile(root, path, draft, file.revision).then(() => {
-      if (active.current) onSaved()
-    }).catch(reason => {
-      if (active.current) setError(errorMessage(reason))
-    }).finally(() => {
-      if (active.current) setSaving(false)
-    })
+    try {
+      // 两个保存入口都使用原始版本，由原生侧核对版本和 UTF-8 字节上限。
+      await runtimeBridge.writeManagedTextFile(root, path, draft, file.revision)
+    } catch (reason) {
+      if (session.current !== request) return
+      writing.current = false
+      setSaving(false)
+      setError(errorMessage(reason))
+      return
+    }
+    if (session.current === request) onSaved()
   }
 
-  return <FileDialog title={t('编辑 {0}', entry.name)} onClose={() => { if (!saving) onClose() }}>
-    <form onSubmit={save}>
+  const title = confirming ? t('要保存对“{0}”的修改吗？', entry.name) : t('编辑 {0}', entry.name)
+  return <FileDialog title={title} centered={confirming} busy={saving} onClose={requestClose}>
+    <form onSubmit={event => { event.preventDefault(); void save() }}>
       {!file && !error && <p role="status">{t('正在读取文件…')}</p>}
-      {error && <p className="fm-error" role="alert">{error}</p>}
-      {file && <label className="fm-name">{t('文件内容')}
-        <textarea value={draft} onChange={event => setDraft(event.target.value)} maxLength={1024 * 1024} readOnly={saving} spellCheck={false} />
+      {error && !confirming && <p className="fm-error" role="alert">{error}</p>}
+      {file && <label className="fm-name" hidden={confirming}>{t('文件内容')}
+        <textarea ref={editor} value={draft} onChange={event => setDraft(event.target.value)} maxLength={1024 * 1024} readOnly={saving} spellCheck={false} />
       </label>}
-      <div className="fm-confirm">
-        <button type="button" className="button button-secondary" onClick={onClose} disabled={saving}>{t('取消')}</button>
-        <button type="submit" className="button button-primary" disabled={!file || draft === file.text || saving}>{t('保存')}</button>
+      <div className={confirming ? 'fm-confirm fm-editor-confirm' : 'fm-confirm'}>
+        {confirming
+          ? <button type="button" className="button button-secondary" key="continue" autoFocus onClick={requestClose}>{t('继续编辑')}</button>
+          : <button type="button" className="button button-secondary" onClick={requestClose} disabled={saving}>{t('取消')}</button>}
+        <button type="submit" className="button button-primary" disabled={!dirty || saving}>{saving ? t('保存中…') : t('保存')}</button>
+        {confirming && <button type="button" className="button button-danger-quiet" onClick={() => { if (!writing.current) onClose() }}>{t('放弃修改')}</button>}
       </div>
     </form>
   </FileDialog>
@@ -392,7 +446,7 @@ export function FilesScreen(props: FilesScreenProps) {
   }
 
   const actions = sheet?.kind === 'actions' ? sheet.entry : null
-  const closeSheet = () => setSheet(null)
+  const closeSheet = useCallback(() => setSheet(null), [])
   const tars = mailbox?.inboxTars ?? []
   const total = formatByteCount(entries.reduce((sum, entry) => sum + entry.bytes, 0))
   const locationNote = systemPlace ? t('运行时代码的修改会在下次更新时被覆盖。')

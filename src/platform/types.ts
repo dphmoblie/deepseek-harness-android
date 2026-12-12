@@ -345,6 +345,8 @@ export interface RuntimeCleanupOutcome {
  */
 export interface RuntimeSessionSnapshot {
   id: string
+  /** 旧版元数据未记录备份范围时省略，不能据此断言是否包含附件。 */
+  kind?: 'full' | 'light'
   /** ISO8601 时刻，例如 `2023-11-14T22:13:21Z`。 */
   createdAt: string
   bytes: number
@@ -356,8 +358,8 @@ export interface RuntimeSessionSnapshot {
 /**
  * 会话快照总览（四条快照桥方法里三条的返回体）。
  *
- * 上限是 [maxSnapshots] 份 / [maxBytes] 字节（当前原生默认 10 份 / 16 GiB）；超限时原生侧从**最旧**的一份开始淘汰，
- * 所以界面不能假设「刚创建的那份一定还在」。[snapshots] 新的在前，顺序由原生侧决定，前端不重排。
+ * 上限是 [maxSnapshots] 份 / [maxBytes] 字节（当前原生默认 10 份 / 16 GiB）。
+ * 自动轻备份轮换时保留最近的完整备份。[snapshots] 新的在前，顺序由原生侧决定，前端不重排。
  */
 export interface RuntimeSessionSnapshotState {
   maxSnapshots: number
