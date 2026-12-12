@@ -426,7 +426,7 @@ const SETTINGS_HOME_LINKS: SettingsHomeEntry[] = [
     group: 'runtime',
     title: 'Ubuntu 运行时',
     hint: '安装、更新、修复与重置运行环境',
-    keywords: ['ubuntu', '运行时', '环境', '安装', '重置', '修复', '保留数据', '更新', '来源', 'proot', 'linux', 'runtime', 'reset', 'repair', 'install'],
+    keywords: ['ubuntu', '运行时', '环境', '安装', '重置', '修复', '保留数据', '更新', '来源', '旧版', '历史版本', '下载', '降级', 'proot', 'linux', 'runtime', 'reset', 'repair', 'install', 'downgrade'],
     target: { kind: 'view', view: 'environment' },
     icon: <HardDrive size={20} />,
   },

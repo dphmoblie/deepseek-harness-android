@@ -134,15 +134,16 @@ describe('Ubuntu 运行时：独立在线更新', () => {
     manifestSha256: 'b'.repeat(64),
   }
 
-  it('首页发现在线更新后进入 Ubuntu 运行时页，由用户选择版本并确认', async () => {
-    const version = '0.4.8-mobile-800'
-    const onlineSource = {
+  it('首页只查推荐，进入下载页自动列出三个旧版，确认后用所选旧版的清单安装', async () => {
+    const history = ['0.4.8', '0.4.6', '0.3.7'].map((version, index) => ({
+      version,
       manifestUrl: `https://github.com/dphmoblie/deepseek-harness-android/releases/download/v${version}/runtime-manifest.json`,
-      manifestSha256: 'c'.repeat(64),
-    }
-    bridge.getState.mockResolvedValue({ ...readyState, installedVersion: '0.4.8' })
+      manifestSha256: String(index).repeat(64),
+    }))
+    const { version, ...onlineSource } = history[2]
+    bridge.getState.mockResolvedValue({ ...readyState, installedVersion: '0.4.6' })
     bridge.install.mockResolvedValue({ autoSnapshot: { status: 'created', snapshotId } })
-    bridge.listRuntimeReleases.mockResolvedValue({ entries: [{ version, ...onlineSource }] })
+    bridge.listRuntimeReleases.mockResolvedValue({ entries: history })
     let resolveCheck!: (releases: RuntimeReleaseList) => void
     bridge.checkRuntimeUpdate.mockReturnValueOnce(new Promise<RuntimeReleaseList>(resolve => { resolveCheck = resolve }))
 
@@ -160,14 +161,17 @@ describe('Ubuntu 运行时：独立在线更新', () => {
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Ubuntu 运行时' })).toBeVisible()
     expect(bridge.getAppUpdateState).toHaveBeenCalledWith(true)
-    expect(bridge.listRuntimeReleases).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog', { name: '更新 Ubuntu 运行环境' })).toBeNull()
     const versions = await screen.findByRole('combobox', { name: '在线可用版本' })
-    expect(versions).toHaveValue(onlineRelease.version)
-    fireEvent.click(screen.getByRole('button', { name: '刷新可用版本' }))
     expect(await screen.findByRole('option', { name: version })).toBeVisible()
+    expect(bridge.listRuntimeReleases).toHaveBeenCalledTimes(1)
+    expect(within(versions).getAllByRole('option').map(item => item.textContent))
+      .toEqual([onlineRelease.version, ...history.map(item => item.version)])
     expect(versions).toHaveValue(onlineRelease.version)
     fireEvent.change(versions, { target: { value: version } })
+    fireEvent.click(screen.getByRole('button', { name: '刷新可用版本' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '刷新可用版本' })).toBeEnabled())
+    expect(versions).toHaveValue(version)
     fireEvent.click(screen.getByRole('button', { name: '下载并更新运行环境' }))
 
     const dialog = screen.getByRole('dialog', { name: '更新 Ubuntu 运行环境' })
@@ -213,7 +217,7 @@ describe('Ubuntu 运行时：独立在线更新', () => {
     bridge.getAppUpdateState.mockRejectedValue(new Error('offline'))
     bridge.getAppUpdateLocalState.mockRejectedValue(new Error('unavailable'))
     const alternativeVersion = '0.4.7'
-    bridge.listRuntimeReleases.mockResolvedValue({ entries: [
+    bridge.listRuntimeReleases.mockRejectedValueOnce(new Error('目录暂不可用')).mockResolvedValue({ entries: [
       { version: onlineRelease.version, ...source },
       { version: alternativeVersion, ...source },
     ] })
@@ -224,7 +228,8 @@ describe('Ubuntu 运行时：独立在线更新', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Ubuntu 运行时' })).toBeVisible()
     const versions = screen.getByRole('combobox', { name: '在线可用版本' })
     expect(versions).toHaveValue(onlineRelease.version)
-    expect(bridge.listRuntimeReleases).not.toHaveBeenCalled()
+    expect(await screen.findByText('目录暂不可用')).toBeVisible()
+    expect(screen.getByRole('button', { name: '下载并更新运行环境' })).toBeEnabled()
     fireEvent.click(screen.getByRole('button', { name: '刷新可用版本' }))
     expect(await screen.findByRole('option', { name: alternativeVersion })).toBeVisible()
     expect(versions).toHaveValue(onlineRelease.version)
@@ -238,6 +243,37 @@ describe('Ubuntu 运行时：独立在线更新', () => {
       manifestUrl: onlineRelease.manifestUrl,
       manifestSha256: onlineRelease.manifestSha256,
     }))
+  })
+
+  it('历史目录仍在加载时可以确认首页已校验的推荐版本，不重复请求', async () => {
+    bridge.checkRuntimeUpdate.mockResolvedValue({ entries: [onlineRelease] })
+    let finish!: (list: RuntimeReleaseList) => void
+    bridge.listRuntimeReleases.mockReturnValueOnce(new Promise<RuntimeReleaseList>(resolve => { finish = resolve }))
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: '更新运行环境' }))
+    expect(await screen.findByRole('button', { name: '刷新可用版本' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: '下载并更新运行环境' }))
+    const dialog = await screen.findByRole('dialog', { name: '更新 Ubuntu 运行环境' })
+    act(() => { finish({ entries: [{ version: '0.4.7', ...source }] }) })
+    await waitFor(() => expect(screen.getByRole('button', { name: '刷新可用版本', hidden: true })).toBeEnabled())
+    expect(dialog).toHaveTextContent(`即将安装运行时 ${onlineRelease.version}`)
+    expect(bridge.listRuntimeReleases).toHaveBeenCalledTimes(1)
+    expect(bridge.install).not.toHaveBeenCalled()
+  })
+
+  it('部分清单失败时仍能选择已校验的旧版，刷新补齐后保留选择', async () => {
+    bridge.listRuntimeReleases.mockResolvedValueOnce({ partial: true, entries: [{ version: '0.4.7', ...source }] })
+      .mockResolvedValueOnce({ entries: [onlineRelease, { version: '0.4.7', ...source }] })
+    render(<App />)
+    await openSettingsPage('Ubuntu 运行时')
+    const versions = await screen.findByRole('combobox', { name: '在线可用版本' })
+    expect(versions).toHaveValue('0.4.7')
+    expect(screen.getByText('部分版本未能加载，可刷新重试。')).toBeVisible()
+    expect(screen.getByRole('button', { name: '下载并更新运行环境' })).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: '刷新可用版本' }))
+    expect(await screen.findByRole('option', { name: onlineRelease.version })).toBeVisible()
+    expect(screen.queryByText('部分版本未能加载，可刷新重试。')).toBeNull()
+    expect(versions).toHaveValue('0.4.7')
   })
 
   it('首页在线检查失败时仍可打开对话，恢复联网后重试', async () => {
@@ -275,8 +311,8 @@ describe('Ubuntu 运行时：独立在线更新', () => {
     ] })
     render(<App />)
     await openSettingsPage('Ubuntu 运行时')
-    fireEvent.click(screen.getByRole('button', { name: '仅更新运行环境' }))
     await screen.findByRole('combobox', { name: '在线可用版本' })
+    expect(bridge.listRuntimeReleases).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: '下载并更新运行环境' }))
   }
 
@@ -309,7 +345,7 @@ describe('Ubuntu 运行时：独立在线更新', () => {
     render(<App />)
     await openSettingsPage('Ubuntu 运行时')
 
-    const update = screen.getByRole('button', { name: '仅更新运行环境' })
+    const update = screen.getByRole('button', { name: '选择在线版本（含旧版）' })
     expect(update).toBeDisabled()
     fireEvent.click(update)
     expect(bridge.listRuntimeReleases).not.toHaveBeenCalled()
@@ -951,7 +987,7 @@ describe('版本管理：Harness 版本安装期间不能排队启动', () => {
     fireEvent.click(screen.getByRole('button', { name: /Ubuntu 运行时/ }))
 
     expect(await screen.findByRole('button', { name: '启动' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '仅更新运行环境' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '选择在线版本（含旧版）' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: '保留数据修复' })).toBeNull()
     expect(screen.getByText(/完成前不能启动、修复或重置运行环境/u)).toBeVisible()
 

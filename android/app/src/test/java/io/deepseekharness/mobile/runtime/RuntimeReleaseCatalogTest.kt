@@ -5,14 +5,47 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.URI
+import java.util.Collections
 
 class RuntimeReleaseCatalogTest {
     private val stable = Release("0.4.8", "2026-12-08T09:38:44Z", 'a', hasApk = true)
     private val standalone = Release("0.4.8-mobile-759", "2026-12-08T12:45:03Z", 'b')
-    private val requests = mutableListOf<String>()
+    private val requests = Collections.synchronizedList(mutableListOf<String>())
     private val tagLookups = mutableListOf<String>()
+
+    @Test
+    fun downloadListKeepsOlderReleasesInOrderAndSkipsDuplicatesAndMismatchedArchives() {
+        val latest = Release("0.4.9", "2026-12-11T12:00:00Z", 'c')
+        val older = Release("0.4.6", "2026-12-05T12:00:00Z", 'd')
+        val oldest = Release("0.3.7", "2026-11-05T12:00:00Z", 'e')
+        val mismatched = standalone.copy(manifestArchiveSize = 22)
+        val listing = catalog(latest, stable, mismatched, older, stable, oldest).list()
+
+        assertFalse(listing.partial)
+        val rows = listing.entries
+        assertEquals(listOf(latest, stable, older, oldest).map { it.version },
+            (0 until rows.length()).map { rows.getJSONObject(it).getString("version") })
+        assertEquals(oldest.manifestUrl, rows.getJSONObject(3).getString("manifestUrl"))
+        assertEquals(MANIFEST_DIGEST, rows.getJSONObject(3).getString("manifestSha256"))
+    }
+
+    @Test
+    fun failedManifestLeavesOtherDownloadsAvailableAndIsReportedWhenNoneRemain() {
+        val timeout = RuntimeFailure("DOWNLOAD_TIMEOUT", "timeout")
+        val unavailable = standalone.copy(failure = timeout)
+        val rejected = Release("0.4.6", "2026-12-05T12:00:00Z", 'd',
+            failure = RuntimeFailure("MANIFEST_DIGEST_MISMATCH", "invalid"))
+        val listing = catalog(unavailable, stable, rejected).list()
+
+        assertTrue(listing.partial)
+        assertEquals(1, listing.entries.length())
+        assertEquals(stable.version, listing.entries.getJSONObject(0).getString("version"))
+        assertEquals(timeout, assertThrows(RuntimeFailure::class.java) { catalog(unavailable, rejected).list() })
+        assertEquals(0, catalog(rejected).list().entries.length())
+    }
 
     @Test
     fun offersTheSameBaseStandaloneUpdateRegardlessOfCatalogOrder() {
@@ -159,6 +192,7 @@ class RuntimeReleaseCatalogTest {
         fetchManifest = { asset ->
             val release = (releases.asList() + tagFallback).first { it.manifestUrl == asset.url }
             requests += release.version
+            release.failure?.let { throw it }
             release.manifest()
         },
     )
@@ -171,6 +205,7 @@ class RuntimeReleaseCatalogTest {
         val manifestVersion: String = version,
         val manifestArchiveSize: Long = 10,
         val manifestRuntimeId: String = "ubuntu-24.04-arm64-deepseek-harness",
+        val failure: RuntimeFailure? = null,
     ) {
         private val url = "${GitHubReleases.DOWNLOAD_URL_PREFIX}v$version"
         private val rootfsUrl = "$url/rootfs.bundle"

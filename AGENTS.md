@@ -273,6 +273,20 @@ Harness 运行时本身只认 `zh`/`en`，`RuntimeStore.syncHarnessLocale` 集�
 - 保留 `dsh-app-boot` 对同一次包遍历中真实路径的复用。`O_PATH` 加 `/proc/self/fd` 的候选曾在真机验证中出现启动超时，已由 `826d0cbe` 回退。Node 编译缓存、延迟加载 MCP 和复用缺失目录查询在同机对比中没有稳定收益。跨启动重放模块解析曾单次测到 **4.06 秒**，继续试验时需要覆盖运行时替换、Harness 版本切换、插件增删和符号链接变化，避免重用过期结果。
 - 回归入口为 `scripts/build-embedded-runtime.selfcheck.py`、`scripts/check-runtime-dedupe.test.mjs`、`scripts/webview-compat.test.mjs`、`scripts/sandbox-runner.test.mjs`、`MobileAuthPreloadTest.kt`，以及 Android CI 的 ARM64 鉴权和原生终端冒烟。启动提速以同一设备多次测得的 `HARNESS_START.elapsed_ms` 为准，单独记录包含自检的首次启动。
 
+## 19. 最新版之外，至少保留 3 个可从云端重新下载的旧版 Ubuntu 运行时
+
+- 用户更新后可能遇到兼容问题，也可能已经删除本机旧包。即使没有本地缓存或「上一版本」，停止服务后仍须能从
+  「设置 → Ubuntu 运行时 → 在线可用版本」选择旧版，确认、备份后重新下载安装。首次安装保留「选择在线版本（含旧版）」入口，按需联网。
+- GitHub Releases 至少保留最近 **3 个不同的可用旧版**，最新版另计。每版必须保留原标签、公开下载地址、
+  `runtime-manifest.json` 和对应的 `rootfs.bundle`，清单与镜像的 SHA-256 校验都不能省略。只有 APK、
+  npm Harness 包、本地回退副本或会过期的 CI 产物均不计数。**3 个是下限，不是自动清理阈值**：
+  发布新版本不要覆盖、隐藏或删除旧资产，旧启动器也可能固定引用这些地址和摘要。
+- 首页 `RuntimeReleaseCatalog.checkUpdate()` 只推荐一个更新，不能在启动时拉取完整目录。已安装时从首页在线更新或设置进入
+  Ubuntu 运行时页，`OnlineRuntimeInstall` 在可操作时自动读取 `RuntimeReleaseCatalog.list()`。不能只显示推荐项等用户点刷新，
+  也不能按「比已安装版本新」过滤。单份清单请求失败仍展示其余已验证版本并提示重试；全部请求失败要报错。
+- 发布、清理或修改目录时，核对至少 3 个旧版**在应用内可选**、清单与镜像匹配且下载地址可用。失效或撤回的版本不计数，
+  数量不足时停止清理并补齐可用旧版。回归入口：`src/App.versions.test.tsx`、`src/App.test.tsx`、`RuntimeReleaseCatalogTest.kt`。
+
 ## 改动前先跑这些
 
 本机 pnpm 不可用时用 node 直调（PATH 前置 `node` 目录）：

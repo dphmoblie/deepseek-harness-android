@@ -562,6 +562,8 @@ export interface RuntimeReleaseEntry {
 /** 原生侧已知的运行时可用版本；新的在前，顺序由原生侧决定，前端不重排。 */
 export interface RuntimeReleaseList {
   entries: RuntimeReleaseEntry[]
+  /** 部分清单请求失败，仅展示已通过校验的版本。 */
+  partial?: boolean
 }
 
 /** 一个可安装的应用自身更新（APK）。[notes] 是给用户看的更新说明。 */

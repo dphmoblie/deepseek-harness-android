@@ -2289,7 +2289,7 @@ export function validateRuntimeReleaseList(value: unknown): RuntimeReleaseList {
     return { version, manifestUrl, manifestSha256, ...notes, ...(dshVersion === undefined ? {} : { dshVersion }) }
   })
 
-  return { entries }
+  return list.partial === undefined ? { entries } : { entries, partial: requiredBoolean(list.partial, '运行时目录部分加载标记') }
 }
 
 function appVersionCode(value: unknown): number {
