@@ -1278,6 +1278,42 @@ export interface AccessibilityAutomationRuleInput {
 /** 规则的写入方式：`create` 要求 id 不存在，`update` 要求 id 已存在；不做隐式搬迁。 */
 export type AccessibilityAutomationRuleWriteMode = 'create' | 'update'
 
+/** 试运行只接受手填的单个节点；所属包固定，不能指定设备、窗口或执行选项。 */
+export interface AutomationMatchSample {
+  activityName?: string
+  text?: string
+  viewId?: string
+  desc?: string
+  className?: string
+  clickable: boolean
+  enabled: boolean
+  editable: boolean
+  width: number
+  height: number
+}
+
+export interface AutomationMatchRequest {
+  packageName: string
+  rule: AccessibilityAutomationRuleInput
+  sample: AutomationMatchSample
+}
+
+export const AUTOMATION_MATCH_LIMITS = {
+  maxPatternsPerList: 16,
+  size: { min: 0, max: 16384 },
+} as const
+
+/** 只允许展示这组判定码，不接收匹配器的原因原文、动作参数、坐标或异常。 */
+export const AUTOMATION_MATCH_CODES = [
+  'MATCHED', 'CLICK_CENTER_FALLBACK', 'RULE_DISABLED', 'ACTIVITY_UNKNOWN',
+  'ACTIVITY_NOT_ALLOWED', 'ACTIVITY_EXCLUDED', 'MATCH_DELAY_PENDING', 'NODE_NOT_FOUND',
+  'UNSUPPORTED_PATTERN', 'INVALID_INPUT', 'UNAVAILABLE',
+] as const
+
+export interface AutomationMatchResult {
+  code: typeof AUTOMATION_MATCH_CODES[number]
+}
+
 /**
  * 一条规则的**全文**（选择器与动作参数），给编辑表单预填。
  *
@@ -2093,6 +2129,8 @@ export interface RuntimeBridge {
    * 因此这里不提供「省略即前台包」的兜底。
    */
   getAccessibilityAutomationRules: (packageName: string) => Promise<AccessibilityAutomationRules>
+  /** 应用内手填样本试运行。校验完整草稿与有限节点，只返回判定码，不读取页面、保存或执行。 */
+  testAccessibilityAutomationRule: (options: AutomationMatchRequest) => Promise<AutomationMatchResult>
   /**
    * 单条规则的启用 / 停用（只改 `enabled` 一个字段，其余内容原样写回）。
    *

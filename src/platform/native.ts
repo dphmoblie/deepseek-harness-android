@@ -43,6 +43,7 @@ import {
   type AccessibilityAutomationAction,
   type AccessibilityAutomationRuleInput,
   type AccessibilityAutomationRuleWriteMode,
+  type AutomationMatchRequest,
 } from './types'
 import {
   assertAppOrientationMode,
@@ -72,6 +73,7 @@ import {
   assertAccessibilityAutomationAction,
   assertAccessibilityAutomationAppConfigInput,
   assertAccessibilityAutomationRuleInput,
+  assertAutomationMatchRequest,
   assertAccessibilityPackageName,
   assertAccessibilityRuleId,
   assertAccessibilityRuleWriteMode,
@@ -81,6 +83,7 @@ import {
   validateAccessibilityAutomationRules,
   validateAccessibilityAutomationRuns,
   validateAccessibilityAutomationState,
+  validateAutomationMatchResult,
   validateAccessibilityPasswordInput,
   validateDeviceShellAccess,
   validateDeviceCommand,
@@ -239,6 +242,8 @@ interface NativeRuntimePlugin {
   getAccessibilityAutomationRules(options: { packageName: string }): Promise<unknown>
   /** 读一条规则的全文（选择器与动作参数），给编辑表单预填；只读，白名单外的包也读得出。 */
   getAccessibilityAutomationRule(options: { packageName: string; ruleId: string }): Promise<unknown>
+  /** 只评估手填样本，不能传入执行开关。 */
+  testAccessibilityAutomationRule(options: AutomationMatchRequest): Promise<unknown>
   /** 启用 / 停用一条规则；白名单外的包原生侧拒写。 */
   setAccessibilityAutomationRuleEnabled(options: {
     packageName: string
@@ -578,6 +583,15 @@ function createNativeBridge(): RuntimeBridge {
           validateAccessibilityAutomationRuleDetail(value, owner, id),
         ),
       ),
+    // 不把原生异常、未知判定或包含附加内容的回执透传给表单。
+    testAccessibilityAutomationRule: async options => {
+      const request = assertAutomationMatchRequest(options)
+      try {
+        return validateAutomationMatchResult(await NativeRuntime.testAccessibilityAutomationRule(request))
+      } catch {
+        return { code: 'UNAVAILABLE' }
+      }
+    },
     // 单条规则的启用 / 停用：白名单校验在原生侧（写规则必须过白名单），这里只保证参数形态正确。
     setAccessibilityAutomationRuleEnabled: ({ packageName, ruleId, enabled }) => Promise.resolve()
       .then(() => ({

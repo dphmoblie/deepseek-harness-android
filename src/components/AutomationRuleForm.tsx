@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Loader2, Plus, Trash2, TriangleAlert } from 'lucide-react'
 import { t } from '../i18n'
 import { triggerHaptic } from '../platform/haptics'
@@ -17,7 +17,9 @@ import type {
   AccessibilityAutomationRuleWriteMode,
   AccessibilityAutomationSelectorInput,
   AccessibilityAutomationSwipeDirection,
+  RuntimeBridge,
 } from '../platform/types'
+import { AutomationRuleTrial } from './AutomationRuleTrial'
 import './AutomationRuleForm.css'
 
 /**
@@ -104,6 +106,7 @@ interface AutomationRuleFormProps {
   busy: boolean
   /** 上一次写入（或读回）失败的原因；原样展示，不吞掉也不改写。 */
   error: string | null
+  onTestMatch?: RuntimeBridge['testAccessibilityAutomationRule']
   onSubmit: (rule: AccessibilityAutomationRuleInput) => void
   onCancel: () => void
 }
@@ -676,7 +679,7 @@ function ActionFields({ draft, disabled, onChange }: {
   }
 }
 
-export function AutomationRuleForm({ packageName, rule, mode, defaults, busy, error, onSubmit, onCancel }: AutomationRuleFormProps) {
+export function AutomationRuleForm({ packageName, rule, mode, defaults, busy, error, onTestMatch, onSubmit, onCancel }: AutomationRuleFormProps) {
   /**
    * 草稿只在挂载时建立一次：新建从「每应用参数」读到的初值（没读到就是原生默认值）起手，
    * 编辑一律从读回的整条规则起手——**编辑忽略 `defaults`**：参数读数与这条已经存在的规则
@@ -734,9 +737,12 @@ export function AutomationRuleForm({ packageName, rule, mode, defaults, busy, er
     }
   }, [localError, error])
 
+  // 两个入口使用完全相同的草稿转换；试运行只读快照，不进入保存与启用确认流程。
+  const readRule = useCallback(() => draftToRule(draft, packageName), [draft, packageName])
+
   const submit = (): void => {
     try {
-      const next = draftToRule(draft, packageName)
+      const next = readRule()
       setLocalError(null)
       triggerHaptic('success')
       onSubmit(next)
@@ -944,6 +950,8 @@ export function AutomationRuleForm({ packageName, rule, mode, defaults, busy, er
           onChange={update => patch({ action: { ...draft.action, ...update } })}
         />
       </fieldset>
+
+      <AutomationRuleTrial key={packageName} readRule={readRule} busy={busy} onTestMatch={onTestMatch} />
 
       {(localError !== null || error !== null) && (
         <p className="automation-rule-failure" role="alert" data-testid="automation-rule-form-error" ref={errorRef}>

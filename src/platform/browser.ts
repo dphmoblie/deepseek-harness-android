@@ -59,7 +59,7 @@ import type {
 } from './types'
 import { ALWAYS_ALLOWED_ACCESSIBILITY_PACKAGES, DIAGNOSTIC_RETENTION_DEFAULT, HIGH_RISK_PERMISSION_CATEGORIES, MAX_STORAGE_DIRECTORIES, MODEL_PROVIDER_IDS } from './types'
 import { validateSelfCheckOperation, type SelfCheckOperation, type SelfCheckReport } from '../runtimeSelfCheck'
-import { assertMailboxSubdirectory, assertAccessibilityAutomationAction, assertAccessibilityAutomationAppConfigInput, assertAccessibilityAutomationRuleInput, assertAccessibilityPackageName, assertAccessibilityRuleId, assertAccessibilityRuleWriteMode, assertBooleanFlag, assertRuntimeVersionDeleteTarget, assertRuntimeVersionPinTarget, assertRuntimeVersionSwitchTarget, assertSessionId, assertStorageDirPath, assertStorageGuestPath, validateAccessibilityPasswordInput, validateDeviceCommand, validateDeviceCommandParam, validateHighRiskPermissionsUpdate, validateSettings, validateSettingsUpdate, validateRuntimeSource, validatePluginCleanupRequest } from './validation'
+import { assertMailboxSubdirectory, assertAccessibilityAutomationAction, assertAccessibilityAutomationAppConfigInput, assertAccessibilityAutomationRuleInput, assertAutomationMatchRequest, assertAccessibilityPackageName, assertAccessibilityRuleId, assertAccessibilityRuleWriteMode, assertBooleanFlag, assertRuntimeVersionDeleteTarget, assertRuntimeVersionPinTarget, assertRuntimeVersionSwitchTarget, assertSessionId, assertStorageDirPath, assertStorageGuestPath, validateAccessibilityPasswordInput, validateDeviceCommand, validateDeviceCommandParam, validateHighRiskPermissionsUpdate, validateSettings, validateSettingsUpdate, validateRuntimeSource, validatePluginCleanupRequest } from './validation'
 
 const SETTINGS_KEY = 'dsh-mobile-settings-v1'
 /** 文档里的固定投递区路径；浏览器预览只用来**展示**，不声称它可用（见 getMailboxState）。 */
@@ -518,6 +518,11 @@ export function createBrowserBridge(): RuntimeBridge {
         throw new Error('浏览器预览没有无障碍规则存储')
       })
     },
+    // 浏览器没有原生匹配器，不能把预览伪装成一次真实判定。
+    testAccessibilityAutomationRule: options => Promise.resolve().then(() => {
+      assertAutomationMatchRequest(options)
+      return { code: 'UNAVAILABLE' as const }
+    }),
     setAccessibilityAutomationRuleEnabled: (options: {
       packageName: string
       ruleId: string

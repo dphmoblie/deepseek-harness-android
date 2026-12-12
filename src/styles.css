@@ -704,6 +704,9 @@ button:disabled {
 .mobile-header {
   z-index: 20;
   display: flex;
+  /* 品牌和状态标签都保留完整文字；大字号或窄屏下放不下时整组换行。 */
+  flex-wrap: wrap;
+  row-gap: 4px;
   align-items: center;
   justify-content: space-between;
   min-height: 3.625rem;
@@ -4860,6 +4863,14 @@ html[lang="en"] .screen-heading h1, html[lang="ko"] .screen-heading h1, html[lan
 }
 .settings-categories button[aria-selected="true"] { background: var(--blue-soft); color: var(--blue); border-color: var(--blue); }
 .settings-screen .screen-heading > div, .settings-screen .section-title > div { min-width: 0; }
+.settings-screen .screen-heading > .icon-button { flex: none; }
+/* 大字号下给英文长单词留出整行空间，不挤压返回按钮。 */
+@media (max-width: 390px) {
+  html[lang="en"] .settings-screen .screen-heading h1 {
+    font-size: min(1.6875rem, 34px);
+    letter-spacing: 0;
+  }
+}
 .settings-screen :is(h1, h2, h3, .button, .status-chip) { overflow-wrap: anywhere; }
 .settings-screen .button { white-space: normal; }
 @media (max-width: 560px) {
