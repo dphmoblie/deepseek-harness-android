@@ -4,12 +4,33 @@ import { t } from '../i18n'
 import { withAlpha } from '../ui/cssColor'
 import './AppearancePreview.css'
 
+// 按周长千分比叠出渐隐光尾，卡片换行时无需测量尺寸或逐帧更新组件。
+const outline = { width: '100%', height: '100%', rx: 14, pathLength: 1000 }
+
+function PreviewGlow() {
+  return (
+    <svg className="appearance-preview-glow" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth={1}>
+      <rect {...outline} opacity={0.28} />
+      <g>
+        <rect {...outline} strokeDasharray="0 0 240 760" opacity={0.09} />
+        <rect {...outline} strokeDasharray="0 35 200 765" opacity={0.16} />
+        <rect {...outline} strokeDasharray="0 70 160 770" opacity={0.26} />
+        <rect {...outline} strokeDasharray="0 105 120 775" opacity={0.4} />
+        <rect {...outline} strokeDasharray="0 140 80 780" opacity={0.65} />
+        <rect {...outline} strokeDasharray="0 155 60 785" stroke="white" opacity={0.32} />
+        <rect {...outline} strokeDasharray="0 180 24 796" stroke="white" opacity={0.54} />
+      </g>
+    </svg>
+  )
+}
+
 /** 直接复用外壳样式和根字号。只展示排版样张，不创建可点击、可输入的控件。 */
-export function AppearancePreview({ resolved, accentLabel }: { resolved: 'light' | 'dark'; accentLabel: string }) {
+export function AppearancePreview({ resolved, accentLabel, glow }: { resolved: 'light' | 'dark'; accentLabel: string; glow: boolean }) {
   const Icon = resolved === 'dark' ? Moon : Sun
   const display = t('当前显示：{0}', t(resolved === 'dark' ? '深色' : '浅色'))
   return (
-    <div className="appearance-preview appearance-preview-pattern" role="img" aria-label={`${display} · ${accentLabel}`}>
+    <div className={`appearance-preview ${glow ? 'appearance-preview-framed' : 'appearance-preview-pattern'}`} role="img" aria-label={`${display} · ${accentLabel}`}>
+      {glow && <PreviewGlow />}
       <div className="settings-subsection appearance-preview-card" aria-hidden="true">
         <div className="appearance-preview-heading">
           <strong><Icon size={16} />{display}</strong>

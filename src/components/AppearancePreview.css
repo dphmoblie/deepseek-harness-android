@@ -23,13 +23,50 @@
   user-select: none;
 }
 
-.appearance-preview-pattern {
+.appearance-preview-pattern,
+.appearance-preview-framed::before {
   background-image: repeating-linear-gradient(120deg, transparent 0, transparent 18px, var(--blue-line) 18px, var(--blue-line) 30px);
+}
+
+/* 纹理仅铺在卡片下方，卡片底色和不透明度沿用 settings-subsection；流光单独绘制。 */
+.appearance-preview-framed { position: relative; }
+.appearance-preview-framed::before {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  border-radius: var(--radius-control);
+}
+
+.appearance-preview-glow {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: calc(100% - 8px);
+  height: calc(100% - 8px);
+  overflow: visible;
+  color: var(--blue);
+}
+
+.appearance-preview-glow > g {
+  stroke-dashoffset: -148;
+  filter: drop-shadow(0 0 2px currentColor);
+}
+
+@keyframes appearance-preview-travel {
+  from { stroke-dashoffset: -148; }
+  to { stroke-dashoffset: -1148; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-effects='rich'] .appearance-preview-glow > g {
+    animation: appearance-preview-travel 5s linear infinite;
+  }
 }
 
 .appearance-options + .appearance-preview { margin-top: 14px; }
 
 .appearance-preview .appearance-preview-card {
+  position: relative;
   margin: 8px;
   padding: 10px;
   border-radius: var(--radius-control);

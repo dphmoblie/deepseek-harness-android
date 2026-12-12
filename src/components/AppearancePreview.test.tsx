@@ -13,6 +13,7 @@ vi.mock('../platform/native', () => ({ runtimeBridge: bridge }))
 const slide = (name: RegExp, value: number) => fireEvent.change(screen.getByRole('slider', { name }), { target: { value } })
 const pick = (name: string) => fireEvent.click(screen.getByRole('radio', { name }))
 const root = document.documentElement
+const glowSelector = 'svg.appearance-preview-glow'
 
 beforeEach(() => {
   beforeEachAppTest()
@@ -37,9 +38,12 @@ describe('外观实时预览', () => {
     expect(preview.querySelector('.button-primary')).toHaveTextContent('Aa')
     expect(preview.querySelector('input, button, a, [tabindex]')).toBeNull()
     expect(screen.queryByRole('img', { name: 'DSH 主题' })).toBeNull()
+    expect(preview.querySelector(glowSelector)).toBeNull()
     pick('深色')
+    expect(preview.querySelector(glowSelector)).toBeInTheDocument()
     pick('薄荷绿')
     expect(preview).toHaveAccessibleName('当前显示：深色 · 薄荷绿')
+    expect(preview.querySelector(glowSelector)).toHaveAttribute('aria-hidden', 'true')
     fireEvent.change(screen.getByLabelText('自定义强调色'), { target: { value: '#ffffff' } })
     expect(preview).toHaveAccessibleName('当前显示：深色 · 自定义颜色')
     expect(root.style.getPropertyValue('--on-blue')).toBe('#000000')
@@ -50,6 +54,31 @@ describe('外观实时预览', () => {
     expect(bridge.setAppTheme).toHaveBeenCalledTimes(2) // 挂载与手动切换各一次
     expect(bridge.saveSettings).not.toHaveBeenCalled()
     expect(bridge.applyHarnessTheme).not.toHaveBeenCalled()
+  })
+
+  it('显示与配色预览沿用外壳卡片，切换配色和调整控件不改变已保存的卡片不透明度', () => {
+    appearance.saveCard({ ...appearance.DEFAULT_CARD, opacity: 63, controlOpacity: 82 })
+    root.removeAttribute('style') // 排除保存时写入的样式，验证挂载时从存储恢复。
+    render(<AppearanceSettings scope="appearance" />)
+    const expectShell = (controlOpacity: number) => {
+      const preview = screen.getByRole('img', { name: /当前显示/ })
+      const card = preview.querySelector<HTMLElement>('.settings-subsection.appearance-preview-card')
+      expect(card).toBeInTheDocument()
+      for (const element of [preview, card]) {
+        expect(element?.style.opacity).toBe('')
+        expect(element?.style.getPropertyValue('--card-opacity')).toBe('')
+      }
+      expect(root.style.getPropertyValue('--card-opacity')).toBe('63%')
+      expect(root.style.getPropertyValue('--control-opacity')).toBe(`${controlOpacity}%`)
+    }
+    expectShell(82)
+    pick('深色')
+    expectShell(82)
+    pick('薄荷绿')
+    expectShell(82)
+    slide(/按钮与输入框不透明度/, 55)
+    expectShell(55)
+    expect(appearance.readCard()).toMatchObject({ opacity: 63, controlOpacity: 55 })
   })
 
   it('留存自定义色、提取色或回退预置色时，预览与单选标记一致', () => {
@@ -76,10 +105,12 @@ describe('外观实时预览', () => {
   })
 
   it('背景页只读一次背景，卡片与文字使用已生效的根变量，失败不假装已更改', async () => {
+    saveThemeMode('dark')
     const load = vi.fn().mockResolvedValue(new Blob(['test'], { type: 'video/mp4' }))
     render(<AppearanceSettings scope="background" loadBackground={load} />)
     await screen.findByText('已选背景，重选将替换')
-    const preview = screen.getByRole('img')
+    const preview = screen.getByRole('img', { name: /当前显示：深色/ })
+    expect(preview.querySelector(glowSelector)).toBeNull()
     slide(/卡片不透明度/, 61)
     slide(/卡片背景模糊/, 12)
     fireEvent.change(screen.getByLabelText('卡片背景色'), { target: { value: '#183254' } })
@@ -107,6 +138,7 @@ describe('外观实时预览', () => {
     render(<AppearanceSettings scope="dsh" loadBackground={load} />)
     await screen.findByText('已选：video/mp4')
     const preview = screen.getByRole('img', { name: 'DSH 主题' })
+    expect(preview.querySelector(glowSelector)).toBeNull()
     expect(screen.queryByRole('img', { name: /当前显示/ })).toBeNull()
     slide(/侧边栏不透明度/, 20)
     slide(/主界面不透明度/, 50)
