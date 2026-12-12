@@ -35,7 +35,7 @@
   inset: 8px;
   overflow: hidden;
   border-radius: var(--radius-control);
-  opacity: 0.26;
+  opacity: 0.38;
   background-image: repeating-linear-gradient(120deg, transparent 0, transparent 16px, var(--blue-line) 21px, var(--blue-line) 25px, transparent 30px);
 }
 
@@ -55,7 +55,7 @@
       background:
         linear-gradient(110deg, transparent 32%, rgb(255 255 255 / 20%) 50%, transparent 68%),
         linear-gradient(110deg, transparent 12%, var(--blue) 50%, transparent 88%);
-      animation: appearance-preview-sheen 11s linear -3.5s infinite;
+      animation: appearance-preview-sheen 7s linear -3.5s infinite;
     }
   }
 }
