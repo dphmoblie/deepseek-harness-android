@@ -27,9 +27,74 @@
   background-image: repeating-linear-gradient(120deg, transparent 0, transparent 18px, var(--blue-line) 18px, var(--blue-line) 30px);
 }
 
+.appearance-preview-framed { position: relative; }
+
+/* 只降低纹理层的对比度，不改变主题卡片、文字和外圈流光的不透明度。 */
+.appearance-preview-stripes {
+  position: absolute;
+  inset: 8px;
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  opacity: 0.38;
+  background-image: repeating-linear-gradient(120deg, transparent 0, transparent 16px, var(--blue-line) 21px, var(--blue-line) 25px, transparent 30px);
+}
+
+/* 固定斜纹，只在遮罩内平移宽光带。旧版内核与减少动效模式保留静态底纹。 */
+@media (prefers-reduced-motion: no-preference) {
+  @supports (mask-image: linear-gradient(black, transparent)) {
+    html[data-effects='rich'] .appearance-preview-stripes {
+      background: var(--blue-line);
+      mask-image: repeating-linear-gradient(120deg, transparent 0, transparent 16px, black 21px, black 25px, transparent 30px);
+    }
+
+    html[data-effects='rich'] .appearance-preview-stripes::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      opacity: 0.7;
+      background:
+        linear-gradient(110deg, transparent 32%, rgb(255 255 255 / 20%) 50%, transparent 68%),
+        linear-gradient(110deg, transparent 12%, var(--blue) 50%, transparent 88%);
+      animation: appearance-preview-sheen 7s linear -3.5s infinite;
+    }
+  }
+}
+
+@keyframes appearance-preview-sheen {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+
+.appearance-preview-glow {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: calc(100% - 8px);
+  height: calc(100% - 8px);
+  overflow: visible;
+  color: var(--blue);
+}
+
+.appearance-preview-glow > g {
+  stroke-dashoffset: -148;
+  filter: drop-shadow(0 0 2px currentColor);
+}
+
+@keyframes appearance-preview-travel {
+  from { stroke-dashoffset: -148; }
+  to { stroke-dashoffset: -1148; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-effects='rich'] .appearance-preview-glow > g {
+    animation: appearance-preview-travel 5s linear infinite;
+  }
+}
+
 .appearance-options + .appearance-preview { margin-top: 14px; }
 
 .appearance-preview .appearance-preview-card {
+  position: relative;
   margin: 8px;
   padding: 10px;
   border-radius: var(--radius-control);
