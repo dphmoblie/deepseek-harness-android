@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { RootEngineStatus, RuntimeBridge } from '../platform/types'
 import { RootEngineCard } from './RootEngineCard'
@@ -162,6 +162,52 @@ describe('根通道卡片', () => {
     /* 选择必须回到设备的真实取值（这里仍是关），不能停在我以为它变成了的那个值上。 */
     expect(radio(/关闭/).checked).toBe(true)
     expect(getRootEngineStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('写入中恢复焦点不抢占写入结果，完成后仍可正常刷新', async () => {
+    let finish!: (value: RootEngineStatus) => void
+    const writing = new Promise<RootEngineStatus>(resolve => { finish = resolve })
+    const getRootEngineStatus = vi.fn().mockResolvedValue(status())
+    card({ getRootEngineStatus, setRootEngineMode: () => writing })
+
+    fireEvent.click(await screen.findByRole('radio', { name: /严格护栏/ }))
+    fireEvent(window, new Event('focus'))
+    expect(radio(/关闭/)).toBeDisabled()
+    await act(async () => {
+      finish(status({ enabled: true, mode: 'read_write', usable: true, kernelSuStatus: 'ready', reason: 'READY' }))
+      await writing
+    })
+    expect(radio(/严格护栏/)).toBeChecked()
+    expect(radio(/关闭/)).toBeEnabled()
+    expect(getRootEngineStatus).toHaveBeenCalledTimes(1)
+
+    fireEvent(window, new Event('focus'))
+    await waitFor(() => expect(radio(/关闭/)).toBeChecked())
+    expect(getRootEngineStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('写入和失败回读期间的刷新不会吞掉错误或抢走设备真实档位', async () => {
+    let fail!: (error: Error) => void
+    let recover!: (value: RootEngineStatus) => void
+    const writing = new Promise<RootEngineStatus>((_, reject) => { fail = reject })
+    const reading = new Promise<RootEngineStatus>(resolve => { recover = resolve })
+    const getRootEngineStatus = vi.fn().mockResolvedValueOnce(status()).mockReturnValueOnce(reading).mockResolvedValue(status())
+    card({ getRootEngineStatus, setRootEngineMode: () => writing })
+
+    fireEvent.click(await screen.findByRole('radio', { name: /最大放行/ }))
+    fireEvent(document, new Event('visibilitychange'))
+    fail(new Error('模式未保存'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('保存 Root 通道设置失败：模式未保存')
+    fireEvent(window, new Event('focus'))
+    expect(radio(/关闭/)).toBeDisabled()
+    await act(async () => {
+      recover(status({ enabled: true, mode: 'read_write', kernelSuStatus: 'needs_action', reason: 'KERNELSU_PERMISSION_REQUIRED' }))
+      await reading
+    })
+    expect(getRootEngineStatus).toHaveBeenCalledTimes(2)
+    expect(radio(/严格护栏/)).toBeChecked()
+    expect(radio(/最大放行/)).toBeEnabled()
+    expect(screen.getByRole('alert')).toHaveTextContent('模式未保存')
   })
 
   it('手动重启会调用原生电源动作，并把结果如实显示', async () => {

@@ -1644,6 +1644,7 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, s
 }
 
 interface TerminalScreenProps {
+  initialKind: TerminalKind
   bridge: typeof runtimeBridge
   fontSize: number
   /** 版本/运行时长操作期间不创建新的终端会话，避免原生请求排队。 */
@@ -1658,8 +1659,8 @@ interface TerminalScreenProps {
   shizuku: ShizukuState
 }
 
-function TerminalScreen({ bridge, fontSize, operationBusy, onAuthorize, onBack, onConnect, onError, onOpenEnvironment, onOpenShizuku, runtime, shizuku }: TerminalScreenProps) {
-  const [kind, setKind] = useState<TerminalKind>('ubuntu')
+function TerminalScreen({ bridge, fontSize, initialKind, operationBusy, onAuthorize, onBack, onConnect, onError, onOpenEnvironment, onOpenShizuku, runtime, shizuku }: TerminalScreenProps) {
+  const [kind, setKind] = useState<TerminalKind>(initialKind)
   const [epoch, setEpoch] = useState(0)
   // Ubuntu 终端只依赖 rootfs 已安装（bash 由 PRoot 直接启动，不经过 dsh web）：
   // dsh web 启动失败（phase=error）时也必须能进终端手动排查，而不是被闸在门外。
@@ -2732,7 +2733,8 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
    * 只看密钥相关字段（含清除标记），不把字号、开关之类算进来：这个按钮的语义是
    * 「把刚填的密钥存下来」，不是替代离开页面时的整页保存。
    */
-  const credentialDirty = Object.entries(credentialDrafts).some(([providerId, value]) => settledCredentials.providers[providerId] !== value)
+  const providerKeyPending = (id: ModelProviderId) => credentialDrafts[id] !== undefined && settledCredentials.providers[id] !== credentialDrafts[id]
+  const credentialDirty = MODEL_PROVIDERS.some(provider => providerKeyPending(provider.id))
     || Object.entries(customCredentials).some(([providerId, value]) => settledCredentials.custom[providerId] !== value)
     || clearedProviders.length > 0
     || clearedCustomProviders.length > 0
@@ -2994,7 +2996,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
                 && !clearedProviders.includes(provider.id)
               const clearing = clearedProviders.includes(provider.id)
               const status = inApp
-                ? (draft ? t("待保存") : t("已配置"))
+                ? (providerKeyPending(provider.id) ? t("待保存") : t("已配置"))
                 : clearing ? t("保存后清除")
                   : inHarness ? t("已在 Harness 中配置") : t("未配置")
               return (
@@ -3057,7 +3059,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
               {busy === 'save-settings' ? <Loader2 className="spin" size={16} /> : <Save size={16} />}
               {busy === 'save-settings' ? t('保存中…') : t('保存密钥')}
             </button>
-            {credentialSaveState === 'saved' && (
+            {credentialSaveState === 'saved' && !credentialDirty && (
               <span className="credential-save-status success" role="status">
                 <CheckCircle2 size={15} />{t('已保存')}
               </span>
@@ -6046,9 +6048,6 @@ export function App() {
     const draftRevisionAtStart = settingsDraftRevision.current
     const settled = settledCredentials.current
     const { providerApiKeys, customProviderApiKeys, ...restSettings } = nextSettings
-    // 「清除密钥」要把已落盘的记录也删掉：清完再填回同一个值必须重新提交，不能被当成没改过。
-    for (const providerId of nextSettings.clearProviderApiKeys ?? []) delete settled.providers[providerId]
-    for (const providerId of nextSettings.clearCustomProviderApiKeys ?? []) delete settled.custom[providerId]
     // 剔掉「已落盘且没再改动」的凭据：输入框里留着那份原文只是为了不让用户以为字丢了。
     // 手动保存也走这条路 —— 草稿里的密钥活到进程结束，不剔掉就会每点一次「保存」重传一遍。
     const pendingProviders = providerApiKeys === undefined ? undefined : omitSettled(providerApiKeys, settled.providers)
@@ -6067,6 +6066,9 @@ export function App() {
       if (!isCurrent()) return
       savedSuccessfully = true
       setSettings(saved)
+      // 仅在清除成功后忘记原快照。失败或被拒时，原凭据仍然有效。
+      for (const id of nextSettings.clearProviderApiKeys ?? []) delete settled.providers[id]
+      for (const id of nextSettings.clearCustomProviderApiKeys ?? []) delete settled.custom[id]
       if (pendingProviders !== undefined && Object.keys(pendingProviders).length > 0) {
         settled.providers = { ...settled.providers, ...pendingProviders }
       }
@@ -6640,7 +6642,7 @@ export function App() {
       case 'companion':
         return <CompanionPanel onBack={() => backToView('settings')} />
       case 'terminal':
-        return <TerminalScreen bridge={runtimeBridge} fontSize={settings?.terminalFontSize ?? 14} operationBusy={versionOperationBusy} onAuthorize={requestShizukuPermission} onBack={() => backToView(previousViewRef.current ?? 'settings-device-shizuku')} onConnect={connectShizuku} onError={terminalError} onOpenEnvironment={() => setActiveView('environment')} onOpenShizuku={openShizuku} runtime={runtime} shizuku={shizuku} />
+        return <TerminalScreen initialKind={previousViewRef.current === 'settings-device-shizuku' ? 'device' : 'ubuntu'} bridge={runtimeBridge} fontSize={settings?.terminalFontSize ?? 14} operationBusy={versionOperationBusy} onAuthorize={requestShizukuPermission} onBack={() => backToView(previousViewRef.current ?? 'settings-device-shizuku')} onConnect={connectShizuku} onError={terminalError} onOpenEnvironment={() => setActiveView('environment')} onOpenShizuku={openShizuku} runtime={runtime} shizuku={shizuku} />
       case 'plugins':
       case 'plugins-import':
         return <PluginSettings

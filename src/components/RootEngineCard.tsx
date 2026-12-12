@@ -78,26 +78,27 @@ export function RootEngineCard({ bridge = runtimeBridge }: { bridge?: RuntimeBri
   const [powerBusy, setPowerBusy] = useState<'reboot' | 'powerOff' | null>(null)
   const [powerNotice, setPowerNotice] = useState<string | null>(null)
   const [powerError, setPowerError] = useState<string | null>(null)
-  const requestId = useRef(0)
-  const mutationId = useRef(0)
-  const mounted = useRef(true)
+  const readId = useRef(0)
+  const pendingWrite = useRef<symbol | null>(null)
 
-  const refresh = useCallback(async () => {
-    const currentRequest = ++requestId.current
+  const refresh = useCallback(async (owner: symbol | null = null) => {
+    // 写入期间只允许这次写失败后的回读，焦点恢复和轮询都不能抢占它。
+    if (pendingWrite.current !== owner) return
+    const currentRead = ++readId.current
     try {
       const next = await bridge.getRootEngineStatus()
-      if (currentRequest !== requestId.current) return
+      if (currentRead !== readId.current) return
       setLoad(previous => (previous.status === 'ready' && sameStatus(previous.value, next)
         ? previous
         : { status: 'ready', value: next }))
     } catch {
-      if (currentRequest !== requestId.current) return
+      if (currentRead !== readId.current) return
       setLoad(previous => (previous.status === 'failed' ? previous : { status: 'failed' }))
     }
   }, [bridge])
 
   useEffect(() => {
-    mounted.current = true
+    setBusy(false)
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'visible') void refresh()
     }
@@ -111,36 +112,41 @@ export function RootEngineCard({ bridge = runtimeBridge }: { bridge?: RuntimeBri
     document.addEventListener('visibilitychange', refreshWhenVisible)
     window.addEventListener('focus', refreshWhenVisible)
     return () => {
-      mounted.current = false
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', refreshWhenVisible)
       window.removeEventListener('focus', refreshWhenVisible)
-      requestId.current += 1
-      mutationId.current += 1
+      readId.current += 1
+      pendingWrite.current = null
     }
   }, [refresh])
 
   const value = load.status === 'ready' ? load.value : null
 
   const change = useCallback(async (mode: RootEngineStatus['mode'], guardProfile: RootGuardProfile) => {
-    const mutationRequest = ++requestId.current
-    const currentMutation = ++mutationId.current
+    if (pendingWrite.current !== null) return
+    const write = Symbol()
+    pendingWrite.current = write
+    // 使写入前已发出的旧读数失效；后续读取不再决定写入结果是否有效。
+    readId.current += 1
     setBusy(true)
     setWriteError(null)
     try {
       /* 原生侧保存后会顺手丢弃两个探测器的缓存，所以这一条返回的就是重测结果，
          不必再补一次查询——补了反而会出现两次状态变化、白渲染一遍。 */
       const next = await bridge.setRootEngineMode(mode, guardProfile)
-      if (mutationRequest !== requestId.current) return
+      if (pendingWrite.current !== write) return
       setLoad({ status: 'ready', value: next })
     } catch (error) {
-      if (mutationRequest !== requestId.current) return
+      if (pendingWrite.current !== write) return
       setWriteError(error instanceof Error ? error.message : String(error))
       /* 写失败也重读一次：界面上的选择必须反映**设备上真实的**取值，
          不能停在我以为它变成了的那个值上。 */
-      await refresh()
+      await refresh(write)
     } finally {
-      if (mounted.current && currentMutation === mutationId.current) setBusy(false)
+      if (pendingWrite.current === write) {
+        pendingWrite.current = null
+        setBusy(false)
+      }
     }
   }, [bridge, refresh])
 

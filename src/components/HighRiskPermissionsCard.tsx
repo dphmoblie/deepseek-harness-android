@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
 import { ShieldAlert } from 'lucide-react'
 import { t } from '../i18n'
 import { runtimeBridge } from '../platform/native'
+import { errorMessage } from '../ui/messages'
 import {
   HIGH_RISK_PERMISSION_CATEGORIES,
   type HighRiskPermissionCategory,
@@ -194,6 +195,15 @@ const TIER_LABELS: Record<HighRiskCategoryMeta['tier'], string> = {
   critical: '极危',
 }
 
+const PERMISSIONS_BY_TIER = (['critical', 'high', 'elevated'] as const).map(tier => ({
+  tier,
+  items: HIGH_RISK_CATEGORY_GROUPS.flatMap(group => group.items.filter(item => item.tier === tier)),
+}))
+
+function allCategories(allowed: boolean): HighRiskPermissionsUpdate {
+  return { categories: Object.fromEntries(HIGH_RISK_PERMISSION_CATEGORIES.map(id => [id, allowed])) }
+}
+
 type PermissionsLoad =
   | { status: 'loading' }
   | { status: 'ready'; value: HighRiskPermissions }
@@ -206,50 +216,74 @@ function samePermissions(a: HighRiskPermissions, b: HighRiskPermissions): boolea
 
 export function HighRiskPermissionsCard({ bridge = runtimeBridge }: { bridge?: RuntimeBridge }) {
   const [load, setLoad] = useState<PermissionsLoad>({ status: 'loading' })
+  const [pending, setPending] = useState<HighRiskPermissions | null>(null)
   const [busy, setBusy] = useState(false)
-  const [writeError, setWriteError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
   const requestId = useRef(0)
+  const writing = useRef(false)
+  const confirmId = useId()
 
-  const refresh = useCallback(async () => {
-    const currentRequest = ++requestId.current
+  const refresh = useCallback(async (currentRequest = ++requestId.current) => {
     try {
       const next = await bridge.getHighRiskPermissions()
       if (currentRequest !== requestId.current) return
+      setPending(null)
       setLoad(previous => (previous.status === 'ready' && samePermissions(previous.value, next)
         ? previous
         : { status: 'ready', value: next }))
+      return next
     } catch {
       if (currentRequest !== requestId.current) return
-      setLoad(previous => (previous.status === 'failed' ? previous : { status: 'failed' }))
+      setPending(null)
+      setLoad({ status: 'failed' })
     }
   }, [bridge])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // 切换桥接实例时，旧快照、在途复核与授权意图都不能带到新设备。
+    setLoad({ status: 'loading' })
+    setPending(null)
+    setError(null)
+    writing.current = false
+    setBusy(false)
     void refresh()
     return () => {
       requestId.current += 1
     }
   }, [refresh])
 
-  const applyUpdate = useCallback(async (update: HighRiskPermissionsUpdate) => {
+  const applyUpdate = async (update: HighRiskPermissionsUpdate, confirmed?: HighRiskPermissions) => {
+    // 从复核到写入只允许一笔操作，防止按钮禁用前的重复触发。
+    if (writing.current) return
+    writing.current = true
     const currentRequest = ++requestId.current
+    setPending(null)
     setBusy(true)
-    setWriteError(null)
+    setError(null)
     try {
+      if (confirmed) {
+        // 必须逐项核对，放行总数相同也可能是另一组权限。读不到时不写入。
+        const latest = await refresh(currentRequest)
+        if (!latest || currentRequest !== requestId.current) return
+        if (!samePermissions(confirmed, latest)) {
+          setError(t('高危权限已变化，未执行全部开启。请核对后重新确认。'))
+          return
+        }
+      }
       const next = await bridge.setHighRiskPermissions(update)
       if (currentRequest !== requestId.current) return
       setLoad({ status: 'ready', value: next })
-    } catch (error) {
+    } catch (failure) {
       if (currentRequest !== requestId.current) return
-      setWriteError(error instanceof Error ? error.message : String(error))
-      setBusy(false)
-      void refresh()
+      setError(confirmed ? t('保存失败，请重试') : t('保存高危操作设置失败：{0}', errorMessage(failure)))
+      void refresh(currentRequest)
     } finally {
       if (currentRequest === requestId.current) {
+        writing.current = false
         setBusy(false)
       }
     }
-  }, [bridge, refresh])
+  }
 
   const value = load.status === 'ready' ? load.value : null
   const totalCount = HIGH_RISK_PERMISSION_CATEGORIES.length
@@ -257,12 +291,18 @@ export function HighRiskPermissionsCard({ bridge = runtimeBridge }: { bridge?: R
     ? 0
     : HIGH_RISK_PERMISSION_CATEGORIES.filter(cat => value.categories[cat]).length
 
-  const setAllCategories = useCallback((allowed: boolean) => {
-    const all = Object.fromEntries(
-      HIGH_RISK_PERMISSION_CATEGORIES.map(cat => [cat, allowed]),
-    ) as Record<HighRiskPermissionCategory, boolean>
-    void applyUpdate({ categories: all })
-  }, [applyUpdate])
+  // 关闭总开关会保留勾选，但不代表这些权限仍在放行。
+  const tiers = PERMISSIONS_BY_TIER.map(({ tier, items }) => ({
+    tier,
+    total: items.length,
+    allowed: value?.enabled ? items.filter(item => value.categories[item.id]).length : 0,
+  }))
+
+  function requestEnableAll() {
+    if (!value || writing.current || pending) return
+    setError(null)
+    setPending({ enabled: value.enabled, categories: { ...value.categories } })
+  }
 
   const statusChipLabel = load.status === 'loading'
     ? t('读取中')
@@ -289,8 +329,17 @@ export function HighRiskPermissionsCard({ bridge = runtimeBridge }: { bridge?: R
         <p className="settings-note">{t('正在读取高危操作控制设置…')}</p>
       )}
 
+      {error !== null && <p role="alert">{error}</p>}
+
       {value !== null && (
         <>
+          <div className="settings-inline-actions">
+            {tiers.map(({ tier, allowed, total }) => (
+              <span key={tier} className={`high-risk-tier-badge tier-${tier}`}>
+                {t('{0}：已放行 {1} / {2} 项', t(TIER_LABELS[tier]), allowed, total)}
+              </span>
+            ))}
+          </div>
           <label className="toggle-row">
             <span>
               <strong>{t('允许放行高危操作（总开关）')}</strong>
@@ -305,6 +354,11 @@ export function HighRiskPermissionsCard({ bridge = runtimeBridge }: { bridge?: R
               checked={value.enabled}
               disabled={busy}
               onChange={event => {
+                // 总开关恢复全部已勾选项也属于一次性放行全部权限。
+                if (event.target.checked && enabledCount === totalCount) {
+                  requestEnableAll()
+                  return
+                }
                 void applyUpdate({ enabled: event.target.checked })
               }}
             />
@@ -314,8 +368,8 @@ export function HighRiskPermissionsCard({ bridge = runtimeBridge }: { bridge?: R
             <button
               className="button button-secondary compact-button"
               type="button"
-              disabled={busy || !value.enabled || enabledCount === totalCount}
-              onClick={() => setAllCategories(true)}
+              disabled={busy || pending !== null || !value.enabled || enabledCount === totalCount}
+              onClick={requestEnableAll}
             >
               {t('全部开启')}
             </button>
@@ -323,11 +377,49 @@ export function HighRiskPermissionsCard({ bridge = runtimeBridge }: { bridge?: R
               className="button button-secondary compact-button"
               type="button"
               disabled={busy || !value.enabled || enabledCount === 0}
-              onClick={() => setAllCategories(false)}
+              onClick={() => { void applyUpdate(allCategories(false)) }}
             >
               {t('全部关闭')}
             </button>
+            {busy && <span role="status">{t('保存中…')}</span>}
           </div>
+
+          {pending !== null && (
+            <div
+              className="inline-alert danger"
+              role="alertdialog"
+              aria-labelledby={confirmId}
+              aria-describedby={`${confirmId}-summary ${confirmId}-tiers ${confirmId}-risk`}
+              onKeyDown={event => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setPending(null)
+                }
+              }}
+            >
+              <div>
+                <strong id={confirmId}>{t('确认开启全部 {0} 项高危权限？', totalCount)}</strong>
+                <span id={`${confirmId}-summary`}>{t('本次新增放行 {0} 项。', totalCount - (value.enabled ? enabledCount : 0))}</span>
+                <span id={`${confirmId}-tiers`} className="settings-inline-actions">
+                  {tiers.map(({ tier, allowed, total }) => (
+                    <span key={tier}>{t('{0}：新增 {1} 项', t(TIER_LABELS[tier]), total - allowed)}</span>
+                  ))}
+                </span>
+                <span id={`${confirmId}-risk`}>{t('放行后，AI 操作可能导致数据丢失、敏感信息泄露或设备无法启动。Root 审批规则不变。')}</span>
+              </div>
+              <button className="button button-secondary compact-button" type="button" autoFocus onClick={() => setPending(null)}>
+                {t('取消')}
+              </button>
+              <button
+                className="button button-danger-quiet compact-button"
+                type="button"
+                onClick={() => { void applyUpdate(pending.enabled ? allCategories(true) : { enabled: true }, pending) }}
+              >
+                {t('确认全部开启')}
+              </button>
+            </div>
+          )}
 
           {HIGH_RISK_CATEGORY_GROUPS.map(group => {
             const groupEnabledCount = group.items.filter(item => value.categories[item.id]).length
@@ -374,10 +466,6 @@ export function HighRiskPermissionsCard({ bridge = runtimeBridge }: { bridge?: R
             )
           })}
         </>
-      )}
-
-      {writeError !== null && (
-        <p role="alert">{t('保存高危操作设置失败：{0}', writeError)}</p>
       )}
 
       {load.status === 'failed' && (

@@ -56,6 +56,16 @@ describe('Shizuku 版本显示', () => {
     expect(within(section).getByText('连接可用')).toBeVisible()
   })
 
+  it('设备入口直接选择设备终端，未连接时不回退到 Ubuntu', async () => {
+    await openShizukuPage({ connected: false })
+    fireEvent.click(screen.getByRole('button', { name: '打开设备 Shell' }))
+    expect(await screen.findByRole('tab', { name: '设备 Shell', selected: true })).toBeVisible()
+    expect(screen.getByText('Shizuku 连接未就绪')).toBeVisible()
+    expect(screen.queryByTestId('terminal-panel')).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: 'Ubuntu' }))
+    expect(screen.getByRole('tab', { name: 'Ubuntu', selected: true })).toBeVisible()
+  })
+
   it('原生还没返回应用版本时只显示服务端 API 版本，不编造', async () => {
     const section = await openShizukuPage({ appVersion: undefined })
 
