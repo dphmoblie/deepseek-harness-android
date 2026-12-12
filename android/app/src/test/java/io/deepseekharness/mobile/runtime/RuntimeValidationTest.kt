@@ -198,11 +198,16 @@ class RuntimeValidationTest {
     fun parsesOnlyKnownPageNetworkAccessWireValues() {
         assertEquals(PageNetworkAccess.APP, PageNetworkAccess.parse("app"))
         assertEquals(PageNetworkAccess.HTTP, PageNetworkAccess.parse("http"))
+        assertEquals(PageNetworkAccess.HTTPS, PageNetworkAccess.parse("https"))
         assertEquals(PageNetworkAccess.ALL, PageNetworkAccess.parse("all"))
         assertNull(PageNetworkAccess.parse("lan"))
+        for (mode in PageNetworkAccess.entries) {
+            assertEquals(mode, PageNetworkAccess.fromStored(mode.wireValue))
+        }
         // 缺键或存了脏值都按最严档处理：读不出来只能收紧，不能放宽。
         assertEquals(PageNetworkAccess.APP, PageNetworkAccess.fromStored(null))
         assertEquals(PageNetworkAccess.APP, PageNetworkAccess.fromStored("lan"))
+        assertEquals(PageNetworkAccess.APP, PageNetworkAccess.fromStored("HTTPS"))
     }
 
     @Test

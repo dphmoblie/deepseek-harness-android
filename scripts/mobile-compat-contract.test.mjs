@@ -750,6 +750,25 @@ test('Shizuku UserService uses the reserved removal transaction and stops with t
   assert.match(nativePlugin, /if \(confirmation != "RESET_RUNTIME"\)[\s\S]*?RuntimeHost\.cancelDeviceCommands\(\)\s*controller\.reset\(confirmation\)/)
 })
 
+test('重置只在确认后尝试自动备份，把本次结论交给原有状态载荷和快照审计', async () => {
+  const mobile = resolve(appRoot, 'android/app/src/main/java/io/deepseekharness/mobile')
+  const controller = await readFile(resolve(mobile, 'runtime/MobileRuntimeController.kt'), 'utf8')
+  const plugin = await readFile(resolve(mobile, 'MobileRuntimePlugin.kt'), 'utf8')
+  const reset = controller.match(/fun reset\(confirmation: String\?\)[\s\S]*?\n    }/)?.[0] ?? ''
+  const bridge = plugin.match(/fun reset\(call: PluginCall\)[\s\S]*?\n    }/)?.[0] ?? ''
+  const audit = plugin.match(/private fun recordAutoSnapshotAudit\([\s\S]*?\n    }/)?.[0] ?? ''
+
+  assert.match(reset, /if \(confirmation != "RESET_RUNTIME"\)[\s\S]*?throw RuntimeFailure\("RESET_CONFIRMATION_INVALID"[\s\S]*?supervisor\.requestStartCancellation\(\)/)
+  // 中断恢复不能读取半成品运行时；没有尝试时不能伪造 skipped 或复用上次结论。
+  assert.match(reset, /var autoSnapshot: RuntimeAutoSnapshotOutcome\? = null\s*if \(!installer\.hasInterruptedPromotion\(\)\) \{\s*autoSnapshot = snapshots\.createBeforeUpdate\(\)/)
+  assert.match(reset, /plugins\.checkpointBeforeUpdate\(\)[\s\S]*?\n            }\s*installer\.resetWorkspace\(\)\s*RuntimeResetResult\(status\.snapshot\(\), autoSnapshot\)/)
+  assert.match(bridge, /audited\(AuditEvent\.RUNTIME_RESET\)[\s\S]*?throw RuntimeFailure\("RESET_CONFIRMATION_INVALID"[\s\S]*?RuntimeHost\.cancelDeviceCommands\(\)\s*controller\.reset\(confirmation\)/)
+  assert.match(bridge, /result\.state\.toJs\(\)\.withResetAutoSnapshot\(result\.autoSnapshot, ::recordAutoSnapshotAudit\)/)
+  // 标识和用户提示只给前端；审计与诊断仅使用受控状态、错误码和统计值。
+  assert.match(audit, /AuditEvent\.RUNTIME_SNAPSHOT[\s\S]*?DiagnosticEvent\.RUNTIME_SNAPSHOT/)
+  assert.doesNotMatch(audit, /\.(?:snapshotId|evictedIds|id|directory|absolutePath|message|toJs)\b/)
+})
+
 test('副屏新动作与细分错误码从插件面一直通到设备 Shell（少一环 AI 就调不到）', async () => {
   const plugin = await readFile(resolve(
     appRoot,
@@ -1152,9 +1171,10 @@ test('页面网络访问档位只放行 http-https，默认档不放行外部地
   assert.match(policy, /if \(mainFrame\) return false/)
   // file://、content://、intent:// 这些协议不因为放开网络而可用。
   assert.match(policy, /scheme != "http" && scheme != "https"/)
-  // 三档递进且最严档默认拒绝；把 APP 分支改成 true 就等于全局放开。
+  // 两个单协议档必须相互独立，默认仍拒绝额外的网络请求。
   assert.match(policy, /PageNetworkAccess\.APP -> false/)
   assert.match(policy, /PageNetworkAccess\.HTTP -> scheme == "http"/)
+  assert.match(policy, /PageNetworkAccess\.HTTPS -> scheme == "https"/)
   assert.match(policy, /PageNetworkAccess\.ALL -> true/)
 
   const access = await readFile(resolve(

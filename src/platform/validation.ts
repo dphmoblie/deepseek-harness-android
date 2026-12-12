@@ -423,12 +423,11 @@ export function validateRuntimeSource(source: RuntimeSource): RuntimeSource {
 /**
  * 页面网络访问档位：省略按 `app` 处理（旧存储/旧桥接的行为与升级前一致）。
  *
- * 只接受三个受控值：写进原生后它会直接决定 WebView 放行哪些请求，不能把任意字符串
- * 透传下去，也不在类型不符时猜一个值。
+ * 档位直接决定 WebView 放行哪些请求，只接受与原生枚举完全一致的值。
  */
 function pageNetworkAccessOf(value: unknown): PageNetworkAccess {
   if (value === undefined) return 'app'
-  if (value !== 'app' && value !== 'http' && value !== 'all') throw new Error('网络访问设置格式无效')
+  if (value !== 'app' && value !== 'http' && value !== 'https' && value !== 'all') throw new Error('网络访问设置格式无效')
   return value
 }
 

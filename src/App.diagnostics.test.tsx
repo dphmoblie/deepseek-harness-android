@@ -49,6 +49,46 @@ describe('诊断与日志', () => {
     expect(harnessExportToggle).not.toBeChecked()
   })
 
+  it('读取失败不显示默认开关，重试成功后才允许编辑', async () => {
+    bridge.getDiagnosticLogState.mockRejectedValueOnce(new Error('读取失败'))
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('诊断与自检', '日志记录与导出')
+    expect(await screen.findByRole('alert')).toHaveTextContent('读取失败')
+    expect(screen.queryByRole('switch', { name: /记录诊断日志/ })).toBeNull()
+    expect(screen.queryByRole('spinbutton', { name: /保留天数/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByRole('switch', { name: /记录诊断日志/ })).toBeChecked()
+    expect(screen.getByRole('spinbutton', { name: /保留天数/ })).toHaveValue(3)
+    expect(bridge.setDiagnosticLogSettings).not.toHaveBeenCalled()
+  })
+
+  it('保留天数写入失败后恢复上次已保存的读数', async () => {
+    bridge.setDiagnosticLogSettings.mockRejectedValueOnce(new Error('保存失败'))
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('诊断与自检', '日志记录与导出')
+    const input = await screen.findByRole('spinbutton', { name: '保留天数' })
+    fireEvent.change(input, { target: { value: '1' } })
+    fireEvent.blur(input)
+    await waitFor(() => expect(input).toHaveValue(3))
+    expect(bridge.setDiagnosticLogSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it('保留天数按回车只提交一次，并注明清理范围', async () => {
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('诊断与自检', '日志记录与导出')
+    const input = await screen.findByRole('spinbutton', { name: '保留天数' })
+    expect(screen.getByText(/不影响 Harness 运行日志和导出的副本/)).toBeVisible()
+    input.focus()
+    fireEvent.change(input, { target: { value: '2' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(bridge.setDiagnosticLogSettings).toHaveBeenCalledWith(true, 2, true))
+    expect(bridge.setDiagnosticLogSettings).toHaveBeenCalledTimes(1)
+    expect(input).not.toHaveFocus()
+  })
+
   it('保留天数输入框允许编辑，失焦时拒绝空值和越界值', async () => {
     render(<App />)
     await arriveAtSettingsHome()

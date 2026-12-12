@@ -197,7 +197,7 @@ interface NativeRuntimePlugin {
   testModelConnectivity(options: { providerId: string; baseUrl?: string; apiKey?: string; api?: string }): Promise<unknown>
   listModelCatalog(options: { providerId: string; baseUrl?: string; apiKey?: string; api?: string }): Promise<unknown>
   stopRuntime(): Promise<RuntimeState>
-  reset(options: { confirmation: string }): Promise<RuntimeState>
+  reset(options: { confirmation: string }): Promise<unknown>
   createTerminal(options: { kind: TerminalKind; columns: number; rows: number }): Promise<{ sessionId: string }>
   writeTerminal(options: { sessionId: string; dataBase64: string }): Promise<void>
   resizeTerminal(options: { sessionId: string; columns: number; rows: number }): Promise<void>
@@ -446,7 +446,15 @@ function createNativeBridge(): RuntimeBridge {
     stopRuntime: () => NativeRuntime.stopRuntime().then(validateRuntimeState),
     reset: confirmation => {
       if (confirmation !== 'RESET_RUNTIME') return Promise.reject(new Error('重置确认无效'))
-      return NativeRuntime.reset({ confirmation }).then(validateRuntimeState)
+      return NativeRuntime.reset({ confirmation }).then(result => {
+        const state = validateRuntimeState(result)
+        try {
+          return { ...state, ...validateRuntimeInstallResult(result) }
+        } catch {
+          // 只隔离可选回执的错误；运行时状态本身仍必须通过完整校验。
+          return { ...state, snapshotReceiptInvalid: true as const }
+        }
+      })
     },
     createTerminal: (kind, columns, rows) => {
       assertTerminalKind(kind)

@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.system.Os
 import io.deepseekharness.mobile.BuildConfig
+import io.deepseekharness.mobile.runtime.RuntimeFailure
 import io.deepseekharness.mobile.runtime.utf8TailWithin
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -17,6 +18,7 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 
@@ -24,7 +26,7 @@ import java.time.LocalDate
 data class DiagnosticState(
     /** 收集开关；关闭时不写入任何新记录。 */
     val enabled: Boolean,
-    /** 保留天数（1..30）。 */
+    /** 除 UTC 当天外，往前保留的天数（1..30）。 */
     val retentionDays: Int,
     /** 导出时是否附带经过凭据脱敏处理的 Harness 运行日志尾部；默认开启。 */
     val includeHarnessLog: Boolean = true,
@@ -81,45 +83,80 @@ internal const val DIAGNOSTIC_DIRECTORY_NAME = "diagnostics"
  * 存储：`noBackupFilesDir/diagnostics/`，目录 0700、文件 0600，不参与备份。
  * 导出：`cacheDir/diagnostics/`，仅供 FileProvider 分享，可被系统随时回收。
  */
-class DiagnosticLog(context: Context) {
-    private val appContext = context.applicationContext
-    private val directory: Path = appContext.noBackupFilesDir.toPath().resolve(DIAGNOSTIC_DIRECTORY_NAME)
-    private val exportDirectory: Path = appContext.cacheDir.toPath().resolve(DIAGNOSTIC_DIRECTORY_NAME)
-    private val preferences: SharedPreferences =
-        appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-
-    @Volatile
-    private var lastPrunedDate: LocalDate? = null
-
-    /** 默认开启：排障优先；用户显式关闭后保持关闭，不再自动打开。 */
-    fun enabled(): Boolean = preferences.getBoolean(KEY_ENABLED, true)
-
-    fun retentionDays(): Int = DiagnosticPolicy.clampRetentionDays(
-        preferences.getInt(KEY_RETENTION_DAYS, DiagnosticPolicy.DEFAULT_RETENTION_DAYS),
+class DiagnosticLog internal constructor(
+    noBackupFilesDir: Path,
+    cacheDir: Path,
+    private val packageName: String,
+    private val preferences: SharedPreferences,
+    private val clock: Clock = Clock.systemUTC(),
+    private val chmodOriginal: (String, Int) -> Unit = Os::chmod,
+    private val deleteOriginal: (Path) -> Boolean = Files::deleteIfExists,
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.noBackupFilesDir.toPath(),
+        context.applicationContext.cacheDir.toPath(),
+        context.applicationContext.packageName,
+        context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE),
     )
 
-    /** 导出是否包含 Harness 运行日志尾部；默认开启，用户可关闭。 */
-    fun includeHarnessLog(): Boolean = preferences.getBoolean(KEY_INCLUDE_HARNESS_LOG, true)
+    private val directory = noBackupFilesDir.resolve(DIAGNOSTIC_DIRECTORY_NAME)
+    private val exportDirectory = cacheDir.resolve(DIAGNOSTIC_DIRECTORY_NAME)
 
-    /**
-     * 更新收集设置。关闭时不删除已有文件——用户可能先关掉再导出；
-     * 需要立即清除请调用 [clear]。真实删除仍受保留策略约束。
-     */
-    @Synchronized
-    fun setSettings(enabled: Boolean, retentionDays: Int, includeHarnessLog: Boolean = includeHarnessLog()): DiagnosticState {
-        val days = DiagnosticPolicy.clampRetentionDays(retentionDays)
+    /** 默认开启：排障优先；用户显式关闭后保持关闭，不再自动打开。 */
+    fun enabled(): Boolean = synchronized(PROCESS_LOCK) {
+        preferences.getBoolean(KEY_ENABLED, true)
+    }
+
+    fun retentionDays(): Int = synchronized(PROCESS_LOCK) {
+        DiagnosticPolicy.clampRetentionDays(
+            preferences.getInt(KEY_RETENTION_DAYS, DiagnosticPolicy.DEFAULT_RETENTION_DAYS),
+        )
+    }
+
+    /** 导出是否包含 Harness 运行日志尾部；默认开启，用户可关闭。 */
+    fun includeHarnessLog(): Boolean = synchronized(PROCESS_LOCK) {
+        preferences.getBoolean(KEY_INCLUDE_HARNESS_LOG, true)
+    }
+
+    private fun commitSettings(enabled: Boolean, days: Int, includeHarnessLog: Boolean): Boolean =
         preferences.edit()
             .putBoolean(KEY_ENABLED, enabled)
             .putInt(KEY_RETENTION_DAYS, days)
             .putBoolean(KEY_INCLUDE_HARNESS_LOG, includeHarnessLog)
-            .apply()
-        // 设置变化本身是排障时最需要看到的信息之一；记录发生在写入开关生效之后。
-        record(
-            DiagnosticLevel.INFO,
-            DiagnosticEvent.LOG_SETTINGS,
-            mapOf("enabled" to enabled.toString(), "days" to days.toString(), "harness_log" to includeHarnessLog.toString()),
-        )
-        return state()
+            .commit()
+
+    /** 保存成功后立即应用保留策略。关闭只停止新增记录，不等同于 [clear]。 */
+    @Synchronized
+    fun setSettings(
+        enabled: Boolean,
+        retentionDays: Int,
+        includeHarnessLog: Boolean = includeHarnessLog(),
+    ): DiagnosticState = synchronized(PROCESS_LOCK) {
+        val days = DiagnosticPolicy.clampRetentionDays(retentionDays)
+        val previousEnabled = enabled()
+        val previousDays = retentionDays()
+        val previousInclude = includeHarnessLog()
+        if (!runCatching { commitSettings(enabled, days, includeHarnessLog) }.getOrDefault(false)) {
+            // 偏好写盘失败时内存值可能已经改变；在放行其他写入前尽力恢复，不能按未保存的期限删原件。
+            runCatching { commitSettings(previousEnabled, previousDays, previousInclude) }
+            throw RuntimeFailure("SETTINGS_WRITE_FAILED", "无法保存诊断日志设置")
+        }
+
+        // 先撤销当天的成功标记，失败时其他实例的下一次写入也能重试。
+        lastPruned = null
+        val instant = clock.instant()
+        if (enabled) {
+            record(
+                DiagnosticLevel.INFO,
+                DiagnosticEvent.LOG_SETTINGS,
+                mapOf("enabled" to enabled.toString(), "days" to days.toString(), "harness_log" to includeHarnessLog.toString()),
+                instant,
+            )
+        } else {
+            // 关闭收集时只检查已存在的原件，不创建目录、不写设置事件。
+            pruneIfNeeded(DiagnosticPolicy.utcDate(instant))
+        }
+        state()
     }
 
     /** 写入一条诊断记录；开关关闭时不做任何事（也不创建目录）。 */
@@ -127,11 +164,11 @@ class DiagnosticLog(context: Context) {
         level: DiagnosticLevel,
         event: DiagnosticEvent,
         fields: Map<String, String> = emptyMap(),
-        instant: Instant = Instant.now(),
+        instant: Instant = clock.instant(),
     ) {
-        if (!enabled()) return
         synchronized(PROCESS_LOCK) {
             try {
+                if (!enabled()) return
                 ensurePrivateDirectory()
                 val today = DiagnosticPolicy.utcDate(instant)
                 pruneIfNeeded(today)
@@ -142,10 +179,9 @@ class DiagnosticLog(context: Context) {
         }
     }
 
-    @Synchronized
-    fun state(): DiagnosticState {
+    fun state(): DiagnosticState = synchronized(PROCESS_LOCK) {
         val entries = listEntries()
-        return DiagnosticState(
+        DiagnosticState(
             enabled = enabled(),
             retentionDays = retentionDays(),
             includeHarnessLog = includeHarnessLog(),
@@ -157,11 +193,11 @@ class DiagnosticLog(context: Context) {
 
     /** 删除全部诊断日志。目录不存在时视为已清空。 */
     @Synchronized
-    fun clear(): DiagnosticState {
+    fun clear(): DiagnosticState = synchronized(PROCESS_LOCK) {
         try {
             listEntries().forEach { (name, _, _) ->
                 try {
-                    Files.deleteIfExists(directory.resolve(name))
+                    deleteOriginal(directory.resolve(name))
                 } catch (_: Throwable) {
                     // 单个文件删除失败不阻断其余清理；下次保留策略会再试。
                 }
@@ -169,8 +205,8 @@ class DiagnosticLog(context: Context) {
         } catch (_: Throwable) {
             // 目录不可读时保持现状。
         }
-        lastPrunedDate = null
-        return state()
+        lastPruned = null
+        state()
     }
 
     /**
@@ -303,53 +339,58 @@ class DiagnosticLog(context: Context) {
         if (!attributes.isDirectory || attributes.isSymbolicLink) {
             throw IOException("Invalid diagnostics directory")
         }
-        Os.chmod(directory.toString(), DIRECTORY_MODE)
+        chmodOriginal(directory.toString(), DIRECTORY_MODE)
     }
 
-    /** 保留策略 + 容量上限。按 UTC 日期判断，每天最多执行一次完整扫描。 */
+    /** 普通写入按 UTC 日节流；设置保存后重新检查。只在进程锁内调用。 */
     private fun pruneIfNeeded(today: LocalDate) {
-        if (lastPrunedDate == today) return
+        val key = directory to today
+        if (lastPruned == key) return
         try {
-            val entries = listEntries()
+            var completed = true
+            val entries = listEntries { completed = false }
             val victims = DiagnosticPolicy.retentionCandidates(
                 entries.map { it.first },
                 today,
                 retentionDays(),
             ) + DiagnosticPolicy.sizeCandidates(entries.map { it.first to it.second })
-            var completed = true
             victims.forEach { name ->
                 try {
-                    Files.deleteIfExists(directory.resolve(name))
+                    deleteOriginal(directory.resolve(name))
                 } catch (_: Throwable) {
                     completed = false
                 }
             }
-            if (completed) lastPrunedDate = today
+            if (completed) lastPruned = key
         } catch (_: Throwable) {
             // 清理失败只会让日志多留一会儿，下次写入时重试。
         }
     }
 
     /** 目录内 (文件名, 字节数, 最后修改毫秒)；无法读取的条目被跳过。 */
-    private fun listEntries(): List<Triple<String, Long, Long>> = try {
+    private fun listEntries(onFailure: () -> Unit = {}): List<Triple<String, Long, Long>> = try {
+        // 关闭收集时不会调用 ensurePrivateDirectory，扫描本身也必须拒绝目录链接。
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) throw IOException("诊断目录不可用")
         Files.newDirectoryStream(directory).use { stream ->
             stream.mapNotNull { path ->
                 try {
+                    val name = path.fileName.toString()
+                    if (DiagnosticPolicy.parseFileDate(name) == null) return@mapNotNull null
                     val attributes = Files.readAttributes(
                         path,
                         BasicFileAttributes::class.java,
                         LinkOption.NOFOLLOW_LINKS,
                     )
                     if (!attributes.isRegularFile || attributes.isSymbolicLink) return@mapNotNull null
-                    val name = path.fileName.toString()
-                    if (DiagnosticPolicy.parseFileDate(name) == null) return@mapNotNull null
                     Triple(name, attributes.size(), attributes.lastModifiedTime().toMillis())
                 } catch (_: Throwable) {
+                    onFailure()
                     null
                 }
             }
         }
     } catch (_: Throwable) {
+        onFailure()
         emptyList()
     }
 
@@ -376,7 +417,7 @@ class DiagnosticLog(context: Context) {
             )
         }
         channel.use {
-            Os.chmod(path.toString(), FILE_MODE)
+            chmodOriginal(path.toString(), FILE_MODE)
             val buffer = ByteBuffer.wrap(line.toByteArray(StandardCharsets.UTF_8))
             while (buffer.hasRemaining()) it.write(buffer)
             it.force(true)
@@ -393,7 +434,7 @@ class DiagnosticLog(context: Context) {
     /** 供插件构造 FileProvider URI 使用。 */
     fun exportedFile(export: DiagnosticExport): java.io.File = java.io.File(export.absolutePath)
 
-    fun fileProviderAuthority(): String = "${appContext.packageName}$AUTHORITY_SUFFIX"
+    fun fileProviderAuthority(): String = "$packageName$AUTHORITY_SUFFIX"
 
     private companion object {
         const val PREFERENCES = "diagnostic_log_settings"
@@ -404,5 +445,7 @@ class DiagnosticLog(context: Context) {
         const val DIRECTORY_MODE = 0b111_000_000 // 0700
         const val FILE_MODE = 0b110_000_000 // 0600
         val PROCESS_LOCK = Any()
+        // 同进程的启动器、前台服务等各持有自己的 DiagnosticLog，共用原件目录和清理进度。
+        var lastPruned: Pair<Path, LocalDate>? = null
     }
 }

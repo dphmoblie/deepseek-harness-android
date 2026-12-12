@@ -346,6 +346,18 @@ private fun JSONObject.toJsObject(): JSObject {
     return result
 }
 
+/** 保留旧版重置的顶层状态字段；未尝试备份时不追加回执，也不记快照审计。 */
+internal fun JSObject.withResetAutoSnapshot(
+    outcome: RuntimeAutoSnapshotOutcome?,
+    audit: (RuntimeAutoSnapshotOutcome) -> Unit,
+): JSObject = apply {
+    if (outcome != null) {
+        put("autoSnapshot", outcome.toJs())
+        // 审计只走既有脱敏出口。补读快照统计失败不能把已完成的重置报成失败。
+        runCatching { audit(outcome) }
+    }
+}
+
 /**
  * 本进程是否已经记录过「上次非正常结束」。
  *
@@ -1734,7 +1746,9 @@ class MobileRuntimePlugin : Plugin() {
                     throw RuntimeFailure("RESET_CONFIRMATION_INVALID", "重置确认文本无效")
                 }
                 RuntimeHost.cancelDeviceCommands()
-                controller.reset(confirmation).toJs()
+                controller.reset(confirmation).let { result ->
+                    result.state.toJs().withResetAutoSnapshot(result.autoSnapshot, ::recordAutoSnapshotAudit)
+                }
             }
         }
     }

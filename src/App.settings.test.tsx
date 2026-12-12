@@ -1434,7 +1434,7 @@ describe('页面网络访问', () => {
     await openSettingsPage('运行与网络', '网络与浏览方式')
 
     const group = await screen.findByRole('radiogroup', { name: '网络访问' })
-    expect(within(group).getAllByRole('radio')).toHaveLength(3)
+    expect(within(group).getAllByRole('radio')).toHaveLength(4)
     // 默认档位等同于引入设置前的行为：页面只能连本机。
     expect(screen.getByRole('radio', { name: /仅本应用内/ })).toBeChecked()
     expect(screen.getByRole('radio', { name: /全部网络连接/ })).not.toBeChecked()
@@ -1450,20 +1450,33 @@ describe('页面网络访问', () => {
     ))
   })
 
-  it('已存档位会回显，改别的设置时不会被顺手打回默认', async () => {
-    bridge.getSettings.mockResolvedValue({ ...settings, pageNetworkAccess: 'http' })
+  it('可仅开放 HTTPS，保存时不升级为全部网络连接', async () => {
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('运行与网络', '网络与浏览方式')
+    const secure = await screen.findByRole('radio', { name: /允许 HTTPS 连接/ })
+    fireEvent.click(secure)
+    expect(secure).toBeChecked()
+    expect(screen.getByRole('radio', { name: /允许 HTTP 连接/ })).not.toBeChecked()
+    expect(screen.getByText('额外允许 HTTPS 资源，不开放明文 HTTP')).toBeVisible()
+    await pressSave()
+    await waitFor(() => expect(bridge.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ pageNetworkAccess: 'https' })))
+  })
+
+  it.each(['http', 'https'] as const)('已存档位 %s 会回显，改别的设置时不会被顺手打回默认', async pageNetworkAccess => {
+    bridge.getSettings.mockResolvedValue({ ...settings, pageNetworkAccess })
     render(<App />)
     await arriveAtSettingsHome()
     await openSettingsPage('运行与网络', '网络与浏览方式')
 
-    expect(await screen.findByRole('radio', { name: /允许 HTTP 连接/ })).toBeChecked()
+    expect(await screen.findByRole('radio', { name: pageNetworkAccess === 'https' ? /允许 HTTPS 连接/ : /允许 HTTP 连接/ })).toBeChecked()
 
     // 换到另一页改一个不相关的开关：设置区共享同一份草稿，保存时档位必须原样带上。
     await openSettingsPage('外观与显示', '显示与配色')
     fireEvent.click(await screen.findByRole('switch', { name: /保持屏幕常亮/ }))
     await pressSave()
     await waitFor(() => expect(bridge.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
-      pageNetworkAccess: 'http',
+      pageNetworkAccess,
       keepScreenAwake: false,
     })))
   })

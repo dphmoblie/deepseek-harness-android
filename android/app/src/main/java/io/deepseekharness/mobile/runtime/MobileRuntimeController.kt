@@ -24,6 +24,12 @@ class RuntimeLibraryResult(
     val autoSnapshot: RuntimeAutoSnapshotOutcome?,
 )
 
+/** 快照结论只属于本次重置，不进入常规状态查询或进度事件。 */
+class RuntimeResetResult(
+    val state: RuntimeStateSnapshot,
+    val autoSnapshot: RuntimeAutoSnapshotOutcome?,
+)
+
 /** 重启恢复时 Shizuku 自动连接的受控结果，不携带远程异常文本。 */
 enum class ShizukuReconnectResult { NOT_ELIGIBLE, CONNECTED, FAILED }
 
@@ -782,7 +788,7 @@ class MobileRuntimeController(
         }
     }
 
-    fun reset(confirmation: String?): RuntimeStateSnapshot {
+    fun reset(confirmation: String?): RuntimeResetResult {
         ensureOpen()
         if (confirmation != "RESET_RUNTIME") {
             throw RuntimeFailure("RESET_CONFIRMATION_INVALID", "重置确认文本无效")
@@ -794,9 +800,10 @@ class MobileRuntimeController(
                 { supervisor.stop() },
                 { terminals.closeAllAndWait() },
             )
-            // 已有记录时交给重置流程处理，避免备份或插件脚本写入半成品运行时。
+            // 有中断记录时不碰半成品运行时；未尝试用 null，空数据和备份失败由快照入口返回受控结论。
+            var autoSnapshot: RuntimeAutoSnapshotOutcome? = null
             if (!installer.hasInterruptedPromotion()) {
-                runCatching { snapshots.createBeforeUpdate() }
+                autoSnapshot = snapshots.createBeforeUpdate()
                 if (store.installedManifest() != null) {
                     runCatching {
                         supervisor.preparePluginManagement()
@@ -805,7 +812,7 @@ class MobileRuntimeController(
                 }
             }
             installer.resetWorkspace()
-            status.snapshot()
+            RuntimeResetResult(status.snapshot(), autoSnapshot)
         }
     }
 

@@ -275,6 +275,10 @@ const VERSION_PAGE_ICONS = {
 } satisfies Record<VersionDetailPage, typeof HardDrive>
 const VERSION_DETAIL_PAGES = Object.keys(VERSION_PAGE_ICONS) as VersionDetailPage[]
 
+function isSupportPage(page: SettingsPage): boolean {
+  return page === 'diagnostics' || page === 'about' || SETTINGS_PAGE_META[page].parent === 'diagnostics'
+}
+
 function settingsPageOf(view: AppView): SettingsPage | null {
   const entry = SETTINGS_PAGES.find(page => SETTINGS_PAGE_META[page].view === view)
   return entry ?? null
@@ -322,7 +326,7 @@ interface SettingsHomeEntry {
  *
  * 裸字符串在渲染时统一经 `t()` 翻译，词典同步由 `src/App.settingsHome.test.tsx` 与 `src/i18n.keys.test.ts` 兜底。
  */
-const SETTINGS_HOME_ENTRIES: SettingsHomeEntry[] = [
+const SETTINGS_HOME_LINKS: SettingsHomeEntry[] = [
   // —— 基础设置：模型连接、语言与外观显示
   {
     id: 'models',
@@ -432,7 +436,7 @@ const SETTINGS_HOME_ENTRIES: SettingsHomeEntry[] = [
     title: SETTINGS_PAGE_META.versions.title,
     hint: SETTINGS_PAGE_META.versions.hint,
     keywords: ['版本', 'version', '运行时版本', '上一版本', '回退', '切回', '切换', '回滚', '降级', '升级', '更新', '测试版', 'beta', '快照', '备份', '残留', '清理', 'dsh', 'apk', 'previous', 'rollback', 'switch', 'snapshot', 'update'],
-    target: { kind: 'view', view: 'versions' },
+    target: { kind: 'page', page: 'versions' },
     icon: <RotateCcw size={20} />,
   },
   {
@@ -605,9 +609,23 @@ const SETTINGS_HOME_ENTRIES: SettingsHomeEntry[] = [
   },
 ]
 
-/**
- * 按功能词本地匹配入口：支持搜索首页入口与全部二级/三级子项，不发请求、不改运行状态。
- */
+// 未单独配置过关键词的子页面也按登记表进入搜索，避免新增页面只有逐级点击才能找到。
+const SETTINGS_HOME_ENTRIES = [...SETTINGS_HOME_LINKS]
+for (const page of SETTINGS_PAGES) {
+  const { parent, title, hint } = SETTINGS_PAGE_META[page]
+  if (!parent || SETTINGS_HOME_LINKS.some(link => link.target.kind === 'page' && link.target.page === page)) continue
+  const group = SETTINGS_HOME_LINKS.find(link => link.target.kind === 'page' && link.target.page === parent)?.group
+  if (!group) continue
+  const versionPage = VERSION_DETAIL_PAGES.find(candidate => candidate === page)
+  const Icon = versionPage ? VERSION_PAGE_ICONS[versionPage] : Plus
+  SETTINGS_HOME_ENTRIES.push({
+    id: page, group, title, hint, breadcrumb: SETTINGS_PAGE_META[parent].title,
+    subEntry: true, icon: <Icon size={20} />, target: { kind: 'page', page },
+    keywords: page === 'versions-snapshots' ? ['快照', 'backup', 'snapshot'] : [],
+  })
+}
+
+/** 按功能词本地匹配入口，不发请求、不改运行状态。 */
 function matchesSettingsHomeQuery(entry: SettingsHomeEntry, query: string): boolean {
   const tokens = query.toLowerCase().split(/\s+/).filter(token => token !== '')
   if (tokens.length === 0) return true
@@ -804,7 +822,8 @@ const EMPTY_KEEP_ALIVE: KeepAliveState = {
   lastIntent: 'unknown',
 }
 
-/** 诊断日志状态未知时的占位值：按“未收集、无文件”处理，不显示虚假计数。 */
+/** 读取中为 undefined，失败为 null；占位值只用于初始化输入，不能显示或提交。 */
+type DiagnosticRead = DiagnosticLogState | null | undefined
 const EMPTY_DIAGNOSTIC: DiagnosticLogState = {
   enabled: false,
   retentionDays: DIAGNOSTIC_RETENTION_DEFAULT,
@@ -1437,16 +1456,17 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
 }
 
 /**
- * 页面网络访问的三档，顺序即界面顺序（从最严到最宽）。
+ * 页面网络访问的四档；HTTP 与 HTTPS 各自独立。
  *
  * 文案与 `HarnessPageNetworkPolicy` 的行为一一对应；改动档位时两边要一起改，
  * 否则用户在设置里看到的描述会与真实放行范围不符。
  */
 const PAGE_NETWORK_ACCESS_OPTIONS: Array<{ value: PageNetworkAccess; label: string; hint: string }> = [
   { value: 'app', label: '仅本应用内', hint: '仅访问本机 Harness 与插件市场' },
+  { value: 'https', label: '允许 HTTPS 连接', hint: '额外允许 HTTPS 资源，不开放明文 HTTP' },
   // 这一档只放开明文：公网 https 仍然拒绝，想放得全得选下一档。
   { value: 'http', label: '允许 HTTP 连接', hint: '额外允许明文 HTTP，不含公网 HTTPS' },
-  { value: 'all', label: '全部网络连接', hint: '允许访问任意主机与协议' },
+  { value: 'all', label: '全部网络连接', hint: '额外允许 HTTP 和 HTTPS 资源，不允许页面跳转到外部网站' },
 ]
 
 function pageNetworkAccessLabel(value: PageNetworkAccess | undefined): string {
@@ -1743,7 +1763,7 @@ interface SettingsHomeScreenProps {
   launchBlocked: boolean
   keepAlive: KeepAliveState
   runtime: RuntimeState
-  diagnostic: DiagnosticLogState
+  diagnostic: DiagnosticRead
   shizuku: ShizukuState
   onLaunch: () => void
   onOpenPage: (page: SettingsPage) => void
@@ -1815,7 +1835,7 @@ function SettingsHomeScreen({ busy, launchBlocked, diagnostic, keepAlive, runtim
     : entry.id === 'device-shell'
       ? (!shizuku.installed ? t("未安装") : shizuku.connected ? t("已连接") : shizuku.permission === 'granted' ? t("已授权") : t("待授权"))
       : entry.id === 'diagnostics'
-        ? (diagnostic.enabled ? t("记录中") : t("已关闭"))
+        ? (diagnostic == null ? t('未知') : diagnostic.enabled ? t("记录中") : t("已关闭"))
         : ''
 
   const openEntry = (entry: SettingsHomeEntry): void => {
@@ -2084,7 +2104,8 @@ interface SettingsScreenProps {
   settingsRestarting: boolean
   settingsReadStatus: 'idle' | 'loading' | 'failed'
   /** 诊断日志状态：与设置草稿独立，由原生侧直接管理。 */
-  diagnostic: DiagnosticLogState
+  diagnostic: DiagnosticRead
+  onReloadDiagnostic: () => void
   /** 未保存的设置草稿；null 表示设置还没读到，页面显示读取中。 */
   draft: SettingsDraft | null
   keepAlive: KeepAliveState
@@ -2107,7 +2128,7 @@ interface SettingsScreenProps {
   onBack: () => void
   onClearDiagnostic: () => void
   onConnect: () => void
-  onDiagnosticSettings: (enabled: boolean, retentionDays: number, includeHarnessLog: boolean) => void
+  onDiagnosticSettings: (enabled: boolean, retentionDays: number, includeHarnessLog: boolean) => Promise<boolean>
   /**
    * 改写草稿。[dirty] 为假表示这次只改「正在看什么」（例如点击供应商卡片），
    * 草稿里的值没有变化，不应妨碍后台刷新同步。
@@ -2173,7 +2194,52 @@ interface SettingsScreenProps {
   onShareDiagnostic: () => void
 }
 
-function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsRestarting, diagnostic, draft, keepAlive, loadDiagnosticLog, loadHarnessLog, lastStop, overlayBall, overlayBallUpdating, overlayBallReadFailed, onDraftChange, onSetOverlayBallEnabled, page, runSelfCheck, runtime, settingsReadStatus, shizuku, onAuthorize, onBack, onClearAccessibilityPassword, onClearDiagnostic, onConnect, onDiagnosticSettings, onLaunch, onLaunchConfirmed, onOpenAccessibilitySettings, onOpenDisclaimer, onOpenExternalHarness, externalBrowsers, onSelectExternalBrowser, onOpenOverlaySettings, onOpenPermissions, onOpenPromotedNotificationSettings, onOpenRootEngine, onOpenShizuku, onOpenDeviceShell, onOpenSubpage, onOpenShellView, onReloadSettings, onRequestNotificationPermission, onResetAccessibilityPassword, onSaveAccessibilityPackages, onSaveAccessibilityPassword, onSaveCredentials, settledCredentials, onSetAccessibilityRuntime, onSetAutomationRuleEnabled, onShareDiagnostic }: SettingsScreenProps) {
+function SettingsPageFrame({ page, busy, onBack, children }: Pick<SettingsScreenProps, 'page' | 'busy' | 'onBack'> & { children: ReactNode }) {
+  const parentPage = SETTINGS_PAGE_META[page].parent
+  const headingEyebrow = parentPage === undefined
+    ? t("设置")
+    : `${t("设置")} / ${t(SETTINGS_PAGE_META[parentPage].title)}`
+  const backButtonLabel = parentPage === undefined ? t("返回设置") : t("返回上一级")
+
+  return (
+    <div className="screen settings-screen">
+      <div className="screen-heading management-heading">
+        <div>
+          <p className="eyebrow">{headingEyebrow}</p>
+          <div className="heading-title-row">
+            <h1>{t(SETTINGS_PAGE_META[page].title)}</h1>
+            {busy === 'save-settings' && (
+              <span className="auto-save-pill saving" role="status">
+                <Loader2 size={13} className="spin" /> {t("保存中...")}
+              </span>
+            )}
+          </div>
+        </div>
+        <button className="icon-button" type="button" aria-label={backButtonLabel} title={backButtonLabel} onClick={onBack}>
+          <ArrowLeft size={19} />
+        </button>
+      </div>
+
+      {/*
+        * 单行输入里的回车一律不当「保存整页」：Android 输入法的完成键就是回车，
+        * 而整页表单一次提交会先跑浏览器自带的字段校验（WebView 里那条气泡贴着输入框不散，
+        * 看起来就像一直在报错）。回车留给输入法收候选；页面上也没有保存按钮，
+        * 写盘只发生在离开这一页或切到后台时。
+        */}
+      <form className="settings-form" onKeyDown={event => {
+        if (event.key !== 'Enter') return
+        const target = event.target as HTMLElement
+        if (target.tagName === 'TEXTAREA' || target.tagName === 'BUTTON') return
+        event.preventDefault()
+      }} onSubmit={event => { event.preventDefault() }}>
+        {children}
+      </form>
+    </div>
+  )
+}
+
+function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsRestarting, diagnostic: diagnosticState, onReloadDiagnostic, draft, keepAlive, loadDiagnosticLog, loadHarnessLog, lastStop, overlayBall, overlayBallUpdating, overlayBallReadFailed, onDraftChange, onSetOverlayBallEnabled, page, runSelfCheck, runtime, settingsReadStatus, shizuku, onAuthorize, onBack, onClearAccessibilityPassword, onClearDiagnostic, onConnect, onDiagnosticSettings, onLaunch, onLaunchConfirmed, onOpenAccessibilitySettings, onOpenDisclaimer, onOpenExternalHarness, externalBrowsers, onSelectExternalBrowser, onOpenOverlaySettings, onOpenPermissions, onOpenPromotedNotificationSettings, onOpenRootEngine, onOpenShizuku, onOpenDeviceShell, onOpenSubpage, onOpenShellView, onReloadSettings, onRequestNotificationPermission, onResetAccessibilityPassword, onSaveAccessibilityPackages, onSaveAccessibilityPassword, onSaveCredentials, settledCredentials, onSetAccessibilityRuntime, onSetAutomationRuleEnabled, onShareDiagnostic }: SettingsScreenProps) {
+  const diagnostic = diagnosticState ?? EMPTY_DIAGNOSTIC
   const [confirmDiagnosticExport, setConfirmDiagnosticExport] = useState(false)
   // 只覆盖用户改过的字段。空名单和关闭开关也是有效输入，只有 undefined 才跟随原生快照。
   const [editedPackages, setEditedPackages] = useState<string>()
@@ -2339,7 +2405,11 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
       setDiagnosticRetentionDraft(String(diagnostic.retentionDays))
       return
     }
-    if (retentionDays !== diagnostic.retentionDays) onDiagnosticSettings(diagnostic.enabled, retentionDays, diagnostic.includeHarnessLog)
+    if (retentionDays !== diagnostic.retentionDays) {
+      void onDiagnosticSettings(diagnostic.enabled, retentionDays, diagnostic.includeHarnessLog).then(saved => {
+        if (!saved) setDiagnosticRetentionDraft(String(diagnostic.retentionDays))
+      })
+    }
   }
 
   /**
@@ -2604,6 +2674,172 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
       })
       .catch(error => setAutomationAppConfigError(errorMessage(error)))
       .finally(() => setAutomationAppConfigWriting(false))
+  }
+
+  // 诊断使用独立的原生状态，反馈只需要应用信息。两者都不应被通用设置的读取失败锁住。
+  if (isSupportPage(page)) {
+    return (
+      <SettingsPageFrame page={page} busy={busy} onBack={onBack}>
+        {automationDisclaimer !== null && (
+          <AutomationDisclaimer
+            mode={automationDisclaimer.mode}
+            onConfirm={confirmAutomationDisclaimer}
+            onCancel={() => setAutomationDisclaimer(null)}
+          />
+        )}
+        {page === 'diagnostics' && (
+        <div className="settings-subsection" aria-labelledby="diagnostics-subpages">
+          <div className="section-title">
+            <span className="section-icon"><ScrollText size={19} /></span>
+            <div><h3 id="diagnostics-subpages">{t("诊断与自检")}</h3><p>{t("排查运行问题、导出日志与检测设备能力")}</p></div>
+          </div>
+          <SettingsPageRow icon={<ScrollText size={20} />} page="diagnostics-log" onOpen={onOpenSubpage} />
+          <SettingsPageRow icon={<Gauge size={20} />} page="diagnostics-capability" onOpen={onOpenSubpage} />
+        </div>
+        )}
+        {page === 'diagnostics-log' && (
+        <>
+        {diagnosticState == null ? (
+          <section className="settings-section" aria-label={t('诊断日志')}>
+            {diagnosticState === null ? <>
+              <p role="alert">{t('读取失败')}</p>
+              <button type="button" className="button button-secondary" onClick={onReloadDiagnostic}><RefreshCw size={16} />{t('重试')}</button>
+            </> : <p role="status">{t('正在读取诊断日志…')}</p>}
+          </section>
+        ) : <section className="settings-section" aria-labelledby="diagnostic-settings">
+          <div className="section-title section-title-action">
+            <span className="section-icon"><ScrollText size={19} /></span>
+            <div><h2 id="diagnostic-settings">{t("诊断日志")}</h2><p>{t("记录内部状态码与计数，仅保存在本机")}</p></div>
+            <span className={`status-chip ${diagnostic.enabled ? 'success' : ''}`}>
+              {diagnostic.enabled ? t("记录中") : t("已关闭")}
+            </span>
+          </div>
+          <label className="toggle-row">
+            <span>
+              <strong>{t("记录诊断日志")}</strong>
+              <small>{t("仅保存在本机，用于排查启动、网络与服务异常")}</small>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={diagnostic.enabled}
+              disabled={busy !== null}
+              onChange={event => void onDiagnosticSettings(event.target.checked, diagnostic.retentionDays, diagnostic.includeHarnessLog)}
+            />
+          </label>
+          <label className="toggle-row">
+            <span>
+              <strong>{t("导出时附带 Harness 运行日志")}</strong>
+              <small>{t("会自动隐藏密钥与令牌，但仍可能包含文件路径、网址或对话内容")}</small>
+            </span>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={diagnostic.includeHarnessLog}
+              disabled={busy !== null}
+              onChange={event => void onDiagnosticSettings(diagnostic.enabled, diagnostic.retentionDays, event.target.checked)}
+            />
+          </label>
+          <label className="field">
+            <span>{t("保留天数")}</span>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={DIAGNOSTIC_RETENTION_MIN}
+              max={DIAGNOSTIC_RETENTION_MAX}
+              step={1}
+              value={diagnosticRetentionDraft}
+              aria-label={t("保留天数")}
+              disabled={busy !== null}
+              onChange={event => setDiagnosticRetentionDraft(event.target.value)}
+              onBlur={commitDiagnosticRetention}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  event.currentTarget.blur()
+                }
+              }}
+            />
+            <small className="field-help">{t("范围 {0} 到 {1} 天", DIAGNOSTIC_RETENTION_MIN, DIAGNOSTIC_RETENTION_MAX)}</small>
+            <small className="field-help">{t('仅保留 UTC 当天和此前指定天数的诊断日志。保存后立即尝试清理过期记录，不影响 Harness 运行日志和导出的副本。')}</small>
+          </label>
+          <div className="settings-status-list">
+            <div className="settings-status-row">
+              <span>{t("日志文件")}</span>
+              <strong>{t("{0} 个文件 · {1}", diagnostic.fileCount, formatBytes(diagnostic.totalBytes))}</strong>
+            </div>
+            <div className="settings-status-row">
+              <span>{t("最近记录")}</span>
+              <strong>{formatRecordedAt(diagnostic.lastEntryAtMillis) || t("从未记录")}</strong>
+            </div>
+          </div>
+          <p className="settings-note">
+            {diagnostic.includeHarnessLog
+              ? t("仅自动脱敏模型密钥、授权头等凭据，仍可能包含文件路径、URL 与会话内容；本地存放到期自动清理。")
+              : t("仅含内部状态码与计数，不含路径、URL 或凭据，到期自动清理。")}
+          </p>
+          <div className="settings-inline-actions">
+            <button className="button button-secondary" type="button" onClick={() => diagnostic.includeHarnessLog ? setConfirmDiagnosticExport(true) : onShareDiagnostic()} disabled={busy !== null || (diagnostic.fileCount === 0 && !(diagnostic.includeHarnessLog && diagnostic.harnessLogAvailable === true))}>
+              {busy === 'diagnostic-share' ? <Loader2 className="spin" size={18} /> : <Share2 size={18} />}{t("导出并分享")}</button>
+            <button className="button button-danger-quiet" type="button" onClick={onClearDiagnostic} disabled={busy !== null || diagnostic.fileCount === 0}>
+              {busy === 'diagnostic-clear' ? <Loader2 className="spin" size={18} /> : <Trash2 size={18} />}{t("清空日志")}</button>
+          </div>
+          {confirmDiagnosticExport && <div role="alertdialog" aria-labelledby="diagnostic-export-confirm">
+            <p className="settings-note" id="diagnostic-export-confirm"><strong>{t("确认导出包含运行日志的诊断文件？")}</strong> {t("运行日志仅自动脱敏凭据，仍可能包含文件路径、URL、会话内容、工具参数或代码片段。")}</p>
+            <button className="button button-primary" type="button" onClick={() => { setConfirmDiagnosticExport(false); onShareDiagnostic() }} disabled={busy !== null}>{t("继续导出")}</button>
+            <button className="button button-secondary" type="button" onClick={() => setConfirmDiagnosticExport(false)} disabled={busy !== null}>{t("取消导出")}</button>
+          </div>}
+        </section>}
+        {/* 诊断日志正文可直接在应用内查看；运行日志是否随导出附带由上方开关控制。 */}
+        <DiagnosticLogPanel loadDiagnosticLog={loadDiagnosticLog} />
+        <HarnessLogPanel loadHarnessLog={loadHarnessLog} />
+        </>
+        )}
+        {page === 'diagnostics-capability' && (
+        <>
+        <RuntimeSelfCheckPanel runSelfCheck={runSelfCheck} runtime={runtime} />
+        {/* 设备能力清单：纯只读检测与指路；Shizuku 与 Root 的写操作统一放在「设备控制」。 */}
+        <DeviceCapabilityCard onOpenDeviceShell={onOpenDeviceShell} onOpenRootEngine={onOpenRootEngine} />
+        </>
+        )}
+        {page === 'about' && (
+        <>
+        <section className="settings-section" aria-labelledby="feedback-title">
+          <div className="section-title">
+            <span className="section-icon"><MessageSquare size={19} /></span>
+            <div>
+              <h2 id="feedback-title">{t('问题反馈')}</h2>
+              <p>{t('提交问题时建议附上版本号与复现步骤，分享日志前请确认不含敏感信息')}</p>
+            </div>
+          </div>
+          <p>QQ {t('交流群')}：1108895375</p>
+          <div className="settings-inline-actions">
+            <a className="button button-secondary" href="https://github.com/dphmoblie/deepseek-harness-android/issues" target="_blank" rel="noopener noreferrer">
+              <ExternalLink size={18} />{t('前往 GitHub 提交反馈')}
+            </a>
+          </div>
+        </section>
+        <section className="settings-section" aria-labelledby="legal-notices-title">
+          <div className="section-title">
+            <span className="section-icon"><FileText size={19} /></span>
+            <div>
+              <h2 id="legal-notices-title">{t('条款与使用说明')}</h2>
+              <p>{t('集中查看应用免责条款与无障碍自动化说明')}</p>
+            </div>
+          </div>
+          <div className="settings-inline-actions">
+            <button className="button button-secondary" type="button" onClick={onOpenDisclaimer}>
+              <FileText size={18} />{t('查看免责条款')}
+            </button>
+            <button className="button button-secondary" type="button" onClick={() => setAutomationDisclaimer({ mode: 'read' })}>
+              <ShieldCheck size={18} />{t('查看自动化使用说明')}
+            </button>
+          </div>
+        </section>
+        </>
+        )}
+      </SettingsPageFrame>
+    )
   }
 
   if (settingsReadStatus === 'failed') {
@@ -2913,43 +3149,8 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
     }
   }
 
-  const parentPage = SETTINGS_PAGE_META[page].parent
-  const headingEyebrow = parentPage === undefined
-    ? t("设置")
-    : `${t("设置")} / ${t(SETTINGS_PAGE_META[parentPage].title)}`
-  const backButtonLabel = parentPage === undefined ? t("返回设置") : t("返回上一级")
-
   return (
-    <div className="screen settings-screen">
-      <div className="screen-heading management-heading">
-        <div>
-          <p className="eyebrow">{headingEyebrow}</p>
-          <div className="heading-title-row">
-            <h1>{t(SETTINGS_PAGE_META[page].title)}</h1>
-            {busy === 'save-settings' && (
-              <span className="auto-save-pill saving" role="status">
-                <Loader2 size={13} className="spin" /> {t("保存中...")}
-              </span>
-            )}
-          </div>
-        </div>
-        <button className="icon-button" type="button" aria-label={backButtonLabel} title={backButtonLabel} onClick={onBack}>
-          <ArrowLeft size={19} />
-        </button>
-      </div>
-
-      {/*
-        * 单行输入里的回车一律不当「保存整页」：Android 输入法的完成键就是回车，
-        * 而整页表单一次提交会先跑浏览器自带的字段校验（WebView 里那条气泡贴着输入框不散，
-        * 看起来就像一直在报错）。回车留给输入法收候选；页面上也没有保存按钮，
-        * 写盘只发生在离开这一页或切到后台时。
-        */}
-      <form className="settings-form" onKeyDown={event => {
-        if (event.key !== 'Enter') return
-        const target = event.target as HTMLElement
-        if (target.tagName === 'TEXTAREA' || target.tagName === 'BUTTON') return
-        event.preventDefault()
-      }} onSubmit={event => { event.preventDefault() }}>
+    <SettingsPageFrame page={page} busy={busy} onBack={onBack}>
         {page === 'models' && (
         <fieldset className="settings-model-fieldset" disabled={inputLocked}>
         <section className="settings-section" aria-labelledby="model-settings">
@@ -3450,7 +3651,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
             <span className="section-icon"><Wifi size={19} /></span>
             <div><h2 id="page-network-settings">{t("网络访问")}</h2><p>{t("限制 Harness 对话页面的联网范围")}</p></div>
           </div>
-          {/* 三档从最严到最宽，默认「仅本应用内」= 引入该设置前的行为。 */}
+          {/* 默认只允许固定来源，额外放行的两种协议互不包含。 */}
           <div className="network-access-options" role="radiogroup" aria-label={t("网络访问")}>
             {PAGE_NETWORK_ACCESS_OPTIONS.map(option => {
               const active = (settings.pageNetworkAccess ?? 'app') === option.value
@@ -4064,152 +4265,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
           <VirtualScreenSettings bridge={runtimeBridge} embedded />
         )}
 
-        {page === 'diagnostics' && (
-        <div className="settings-subsection" aria-labelledby="diagnostics-subpages">
-          <div className="section-title">
-            <span className="section-icon"><ScrollText size={19} /></span>
-            <div><h3 id="diagnostics-subpages">{t("诊断与自检")}</h3><p>{t("排查运行问题、导出日志与检测设备能力")}</p></div>
-          </div>
-          <SettingsPageRow icon={<ScrollText size={20} />} page="diagnostics-log" onOpen={onOpenSubpage} />
-          <SettingsPageRow icon={<Gauge size={20} />} page="diagnostics-capability" onOpen={onOpenSubpage} />
-        </div>
-        )}
-        {page === 'diagnostics-log' && (
-        <>
-        <section className="settings-section" aria-labelledby="diagnostic-settings">
-          <div className="section-title section-title-action">
-            <span className="section-icon"><ScrollText size={19} /></span>
-            <div><h2 id="diagnostic-settings">{t("诊断日志")}</h2><p>{t("记录内部状态码与计数，仅保存在本机")}</p></div>
-            <span className={`status-chip ${diagnostic.enabled ? 'success' : ''}`}>
-              {diagnostic.enabled ? t("记录中") : t("已关闭")}
-            </span>
-          </div>
-          <label className="toggle-row">
-            <span>
-              <strong>{t("记录诊断日志")}</strong>
-              <small>{t("仅保存在本机，用于排查启动、网络与服务异常")}</small>
-            </span>
-            <input
-              type="checkbox"
-              role="switch"
-              checked={diagnostic.enabled}
-              disabled={busy !== null}
-              onChange={event => onDiagnosticSettings(event.target.checked, diagnostic.retentionDays, diagnostic.includeHarnessLog)}
-            />
-          </label>
-          <label className="toggle-row">
-            <span>
-              <strong>{t("导出时附带 Harness 运行日志")}</strong>
-              <small>{t("会自动隐藏密钥与令牌，但仍可能包含文件路径、网址或对话内容")}</small>
-            </span>
-            <input
-              type="checkbox"
-              role="switch"
-              checked={diagnostic.includeHarnessLog}
-              disabled={busy !== null}
-              onChange={event => onDiagnosticSettings(diagnostic.enabled, diagnostic.retentionDays, event.target.checked)}
-            />
-          </label>
-          <label className="field">
-            <span>{t("保留天数")}</span>
-            <input
-              type="number"
-              inputMode="numeric"
-              min={DIAGNOSTIC_RETENTION_MIN}
-              max={DIAGNOSTIC_RETENTION_MAX}
-              step={1}
-              value={diagnosticRetentionDraft}
-              aria-label={t("保留天数")}
-              disabled={busy !== null}
-              onChange={event => setDiagnosticRetentionDraft(event.target.value)}
-              onBlur={commitDiagnosticRetention}
-              onKeyDown={event => {
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  commitDiagnosticRetention()
-                  event.currentTarget.blur()
-                }
-              }}
-            />
-            <small className="field-help">{t("范围 {0} 到 {1} 天", DIAGNOSTIC_RETENTION_MIN, DIAGNOSTIC_RETENTION_MAX)}</small>
-          </label>
-          <div className="settings-status-list">
-            <div className="settings-status-row">
-              <span>{t("日志文件")}</span>
-              <strong>{t("{0} 个文件 · {1}", diagnostic.fileCount, formatBytes(diagnostic.totalBytes))}</strong>
-            </div>
-            <div className="settings-status-row">
-              <span>{t("最近记录")}</span>
-              <strong>{formatRecordedAt(diagnostic.lastEntryAtMillis) || t("从未记录")}</strong>
-            </div>
-          </div>
-          <p className="settings-note">
-            {diagnostic.includeHarnessLog
-              ? t("仅自动脱敏模型密钥、授权头等凭据，仍可能包含文件路径、URL 与会话内容；本地存放到期自动清理。")
-              : t("仅含内部状态码与计数，不含路径、URL 或凭据，到期自动清理。")}
-          </p>
-          <div className="settings-inline-actions">
-            <button className="button button-secondary" type="button" onClick={() => diagnostic.includeHarnessLog ? setConfirmDiagnosticExport(true) : onShareDiagnostic()} disabled={busy !== null || (diagnostic.fileCount === 0 && !(diagnostic.includeHarnessLog && diagnostic.harnessLogAvailable === true))}>
-              {busy === 'diagnostic-share' ? <Loader2 className="spin" size={18} /> : <Share2 size={18} />}{t("导出并分享")}</button>
-            <button className="button button-danger-quiet" type="button" onClick={onClearDiagnostic} disabled={busy !== null || diagnostic.fileCount === 0}>
-              {busy === 'diagnostic-clear' ? <Loader2 className="spin" size={18} /> : <Trash2 size={18} />}{t("清空日志")}</button>
-          </div>
-          {confirmDiagnosticExport && <div role="alertdialog" aria-labelledby="diagnostic-export-confirm">
-            <p className="settings-note" id="diagnostic-export-confirm"><strong>{t("确认导出包含运行日志的诊断文件？")}</strong> {t("运行日志仅自动脱敏凭据，仍可能包含文件路径、URL、会话内容、工具参数或代码片段。")}</p>
-            <button className="button button-primary" type="button" onClick={() => { setConfirmDiagnosticExport(false); onShareDiagnostic() }} disabled={busy !== null}>{t("继续导出")}</button>
-            <button className="button button-secondary" type="button" onClick={() => setConfirmDiagnosticExport(false)} disabled={busy !== null}>{t("取消导出")}</button>
-          </div>}
-        </section>
-        {/* 诊断日志正文可直接在应用内查看；运行日志是否随导出附带由上方开关控制。 */}
-        <DiagnosticLogPanel loadDiagnosticLog={loadDiagnosticLog} />
-        <HarnessLogPanel loadHarnessLog={loadHarnessLog} />
-        </>
-        )}
-        {page === 'diagnostics-capability' && (
-        <>
-        <RuntimeSelfCheckPanel runSelfCheck={runSelfCheck} runtime={runtime} />
-        {/* 设备能力清单：纯只读检测与指路；Shizuku 与 Root 的写操作统一放在「设备控制」。 */}
-        <DeviceCapabilityCard onOpenDeviceShell={onOpenDeviceShell} onOpenRootEngine={onOpenRootEngine} />
-        </>
-        )}
-        {page === 'about' && (
-        <>
-        <section className="settings-section" aria-labelledby="feedback-title">
-          <div className="section-title">
-            <span className="section-icon"><MessageSquare size={19} /></span>
-            <div>
-              <h2 id="feedback-title">{t('问题反馈')}</h2>
-              <p>{t('提交问题时建议附上版本号与复现步骤，分享日志前请确认不含敏感信息')}</p>
-            </div>
-          </div>
-          <p>QQ {t('交流群')}：1108895375</p>
-          <div className="settings-inline-actions">
-            <a className="button button-secondary" href="https://github.com/dphmoblie/deepseek-harness-android/issues" target="_blank" rel="noopener noreferrer">
-              <ExternalLink size={18} />{t('前往 GitHub 提交反馈')}
-            </a>
-          </div>
-        </section>
-        <section className="settings-section" aria-labelledby="legal-notices-title">
-          <div className="section-title">
-            <span className="section-icon"><FileText size={19} /></span>
-            <div>
-              <h2 id="legal-notices-title">{t('条款与使用说明')}</h2>
-              <p>{t('集中查看应用免责条款与无障碍自动化说明')}</p>
-            </div>
-          </div>
-          <div className="settings-inline-actions">
-            <button className="button button-secondary" type="button" onClick={onOpenDisclaimer}>
-              <FileText size={18} />{t('查看免责条款')}
-            </button>
-            <button className="button button-secondary" type="button" onClick={() => setAutomationDisclaimer({ mode: 'read' })}>
-              <ShieldCheck size={18} />{t('查看自动化使用说明')}
-            </button>
-          </div>
-        </section>
-        </>
-        )}
-      </form>
-    </div>
+    </SettingsPageFrame>
   )
 }
 
@@ -4411,7 +4467,15 @@ export function App() {
   const [lastMailboxExport, setLastMailboxExport] = useState<MailboxExportResult | null>(null)
   const [archiveTransfer, setArchiveTransfer] = useState<'import' | 'export' | null>(null)
   const archiveTransferInFlight = useRef(false)
-  const [diagnostic, setDiagnostic] = useState<DiagnosticLogState>(EMPTY_DIAGNOSTIC)
+  const [diagnostic, setDiagnostic] = useState<DiagnosticRead>(undefined)
+  const diagnosticReadRevision = useRef(0)
+  const readDiagnostic = useCallback(() => {
+    const revision = ++diagnosticReadRevision.current
+    setDiagnostic(undefined)
+    void runtimeBridge.getDiagnosticLogState()
+      .then(next => { if (revision === diagnosticReadRevision.current) setDiagnostic(next) })
+      .catch(() => { if (revision === diagnosticReadRevision.current) setDiagnostic(null) })
+  }, [])
   const [booting, setBooting] = useState(true)
   /**
    * 首次启动应用级免责条款门禁：未同意当前版本条款前阻止进入主界面与任何后台预启动；
@@ -5122,19 +5186,16 @@ export function App() {
         // 投递区属于可选能力（无存储权限时是预期降级），错误由设置页单独显示。
       })
 
-    void runtimeBridge.getDiagnosticLogState()
-      .then(next => { if (!cancelled) setDiagnostic(next) })
-      .catch(() => {
-        // 诊断日志状态读取失败不阻塞界面。
-      })
+    readDiagnostic()
 
     return () => {
       cancelled = true
+      diagnosticReadRevision.current += 1
       if (removeProgress !== undefined) void removeProgress()
       if (removeSettingsRestart !== undefined) void removeSettingsRestart()
       void progressHandlePromise
     }
-  }, [finishSettingsRestart, noteLivePhase, notify, readAccessibility, readCurrentFilesDirectory, readOverlayBall])
+  }, [finishSettingsRestart, noteLivePhase, notify, readAccessibility, readCurrentFilesDirectory, readDiagnostic, readOverlayBall])
 
   /*
    * 预启动本机服务（用户显式开启「打开应用时预启动服务」时才做）。
@@ -5841,6 +5902,10 @@ export function App() {
    */
 
   const openSettings = useCallback((page: SettingsPage) => {
+    if (isSupportPage(page) || page === 'versions' || SETTINGS_PAGE_META[page].parent === 'versions') {
+      setActiveView(SETTINGS_PAGE_META[page].view)
+      return
+    }
     // 最新设置读完之前不展示可编辑的旧草稿，避免迟到响应清空刚输入的内容。
     settingsPageReadPending.current = true
     setSettingsReadStatus('loading')
@@ -5854,7 +5919,7 @@ export function App() {
 
   /** 更新诊断日志采集开关与保留天数；原生侧会再次夹取保留范围。 */
   const saveDiagnosticSettings = useCallback((enabled: boolean, retentionDays: number, includeHarnessLog: boolean) => {
-    void run('diagnostic-settings', async isCurrent => {
+    return run('diagnostic-settings', async isCurrent => {
       const next = await runtimeBridge.setDiagnosticLogSettings(enabled, retentionDays, includeHarnessLog)
       if (isCurrent()) setDiagnostic(next)
     })
@@ -6014,19 +6079,28 @@ export function App() {
     stopRequested.current = true
     triggerHaptic('warning')
     void run('reset', async isCurrent => {
-      const next = await runtimeBridge.reset('RESET_RUNTIME')
+      const { autoSnapshot, snapshotReceiptInvalid, ...next } = await runtimeBridge.reset('RESET_RUNTIME')
       if (!isCurrent()) return
       setRuntime(next)
       setResetOpen(false)
       setActiveView('conversation')
-      // Reset success is authoritative; an optional keep-alive read must not keep
-      // the confirmation dialog open when the service/Binder is slow or unavailable.
+      const message = t('运行环境已重置')
+      if (snapshotReceiptInvalid) {
+        notify(`${message} · ${t('无法确认重置前的备份结果，请在数据备份中核对')}`, 'info')
+      } else if (autoSnapshot?.status === 'failed') {
+        notify(`${message} · ${t('自动数据备份失败：{0}', autoSnapshot.message ?? t('原因未提供'))}`, 'error')
+      } else if (autoSnapshot?.status === 'skipped') {
+        notify(`${message} · ${t('重置前已跳过备份：{0}', autoSnapshot.message ?? t('原因未提供'))}`, 'info')
+      } else {
+        notify(autoSnapshot?.status === 'created' ? `${message} · ${t('重置前已自动备份数据')}` : message, 'success')
+      }
+      // 重置确认框立即关闭，不等待可选的保活状态回读。
       const resetKeepAliveRevision = ++keepAliveReadRevision.current
       void runtimeBridge.getKeepAliveState()
         .then(latest => { if (isCurrent() && resetKeepAliveRevision === keepAliveReadRevision.current) setKeepAlive(latest) })
         .catch(() => { /* keep the last known auxiliary state */ })
-    }, t("运行环境已重置"))
-  }, [run, setActiveView])
+    })
+  }, [notify, run, setActiveView])
 
   /**
    * 已经落盘的凭据值。
@@ -6718,7 +6792,7 @@ export function App() {
         /** 三级页的返回键回它的二级页；二级页照旧回设置首页。 */
         const parentPage = SETTINGS_PAGE_META[page].parent
         const backTarget: AppView = parentPage === undefined ? 'settings' : SETTINGS_PAGE_META[parentPage].view
-        return <SettingsScreen key={`${page}-${settingsReadStatus}`} accessibility={accessibility} busy={busy} harnessVersionBusy={versionOperationBusy} settingsRestarting={settingsRestarting} diagnostic={diagnostic} draft={settingsDraft} keepAlive={keepAlive} lastStop={lastStop} loadDiagnosticLog={loadDiagnosticLog} loadHarnessLog={loadHarnessLog} overlayBall={overlayBall} overlayBallUpdating={overlayBallUpdating} overlayBallReadFailed={overlayBallReadFailed} onDraftChange={updateSettingsDraft} onSetOverlayBallEnabled={setOverlayBallEnabled} page={page} runSelfCheck={runSelfCheck} runtime={runtime} settingsReadStatus={settingsReadStatus} shizuku={shizuku} onAuthorize={requestShizukuPermission} onBack={() => backToView(backTarget)} onClearDiagnostic={clearDiagnostic} onConnect={connectShizuku} onDiagnosticSettings={saveDiagnosticSettings} onLaunch={() => launchHarness()} onLaunchConfirmed={() => launchHarnessConfirmed()} onOpenAccessibilitySettings={openAccessibilitySettings} onOpenDisclaimer={openDisclaimerViewer} onOpenExternalHarness={openExternalHarness} externalBrowsers={externalBrowsers} onSelectExternalBrowser={selectExternalBrowser} onOpenOverlaySettings={openOverlaySettings} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenPromotedNotificationSettings={openPromotedNotificationSettings} onOpenRootEngine={() => setActiveView('settings-device-root')} onOpenShizuku={openShizuku} onOpenDeviceShell={() => setActiveView('settings-device-shizuku')} onOpenSubpage={target => setActiveView(SETTINGS_PAGE_META[target].view)} onOpenShellView={() => setActiveView('terminal')} onReloadSettings={() => openSettings(page)} onRequestNotificationPermission={requestNotificationPermission} onSaveCredentials={() => saveSettingsDraft()} settledCredentials={settledCredentials.current} onSaveAccessibilityPackages={saveAccessibilityPackages} onSaveAccessibilityPassword={saveAccessibilityPassword} onSetAccessibilityRuntime={setAccessibilityRuntime} onSetAutomationRuleEnabled={setAccessibilityRuleEnabled} onClearAccessibilityPassword={clearAccessibilityPassword} onResetAccessibilityPassword={resetAccessibilityPassword} onShareDiagnostic={shareDiagnostic} />
+        return <SettingsScreen key={isSupportPage(page) ? page : `${page}-${settingsReadStatus}`} accessibility={accessibility} busy={busy} harnessVersionBusy={versionOperationBusy} settingsRestarting={settingsRestarting} diagnostic={diagnostic} onReloadDiagnostic={readDiagnostic} draft={settingsDraft} keepAlive={keepAlive} lastStop={lastStop} loadDiagnosticLog={loadDiagnosticLog} loadHarnessLog={loadHarnessLog} overlayBall={overlayBall} overlayBallUpdating={overlayBallUpdating} overlayBallReadFailed={overlayBallReadFailed} onDraftChange={updateSettingsDraft} onSetOverlayBallEnabled={setOverlayBallEnabled} page={page} runSelfCheck={runSelfCheck} runtime={runtime} settingsReadStatus={settingsReadStatus} shizuku={shizuku} onAuthorize={requestShizukuPermission} onBack={() => backToView(backTarget)} onClearDiagnostic={clearDiagnostic} onConnect={connectShizuku} onDiagnosticSettings={saveDiagnosticSettings} onLaunch={() => launchHarness()} onLaunchConfirmed={() => launchHarnessConfirmed()} onOpenAccessibilitySettings={openAccessibilitySettings} onOpenDisclaimer={openDisclaimerViewer} onOpenExternalHarness={openExternalHarness} externalBrowsers={externalBrowsers} onSelectExternalBrowser={selectExternalBrowser} onOpenOverlaySettings={openOverlaySettings} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenPromotedNotificationSettings={openPromotedNotificationSettings} onOpenRootEngine={() => openSettings('device-root')} onOpenShizuku={openShizuku} onOpenDeviceShell={() => openSettings('device-shizuku')} onOpenSubpage={target => setActiveView(SETTINGS_PAGE_META[target].view)} onOpenShellView={() => setActiveView('terminal')} onReloadSettings={() => openSettings(page)} onRequestNotificationPermission={requestNotificationPermission} onSaveCredentials={() => saveSettingsDraft()} settledCredentials={settledCredentials.current} onSaveAccessibilityPackages={saveAccessibilityPackages} onSaveAccessibilityPassword={saveAccessibilityPassword} onSetAccessibilityRuntime={setAccessibilityRuntime} onSetAutomationRuleEnabled={setAccessibilityRuleEnabled} onClearAccessibilityPassword={clearAccessibilityPassword} onResetAccessibilityPassword={resetAccessibilityPassword} onShareDiagnostic={shareDiagnostic} />
       }
     }
   })()

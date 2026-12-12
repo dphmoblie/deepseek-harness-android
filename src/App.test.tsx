@@ -463,7 +463,13 @@ describe('App conversation gate', () => {
     expect(await screen.findByRole('button', { name: '安装运行环境' })).toBeInTheDocument()
   })
 
-  it('closes the reset dialog when reset succeeds even if keep-alive status hangs', async () => {
+  it.each([
+    [{ autoSnapshot: { status: 'created', snapshotId: 'snap-1700000000000-00000001' } }, '重置前已自动备份数据'],
+    [{ autoSnapshot: { status: 'failed', code: 'SNAPSHOT_FAILED', message: '无法生成会话快照' } }, '自动数据备份失败：无法生成会话快照'],
+    [{ autoSnapshot: { status: 'skipped', code: 'SNAPSHOT_EMPTY', message: '当前没有可备份的会话数据' } }, '重置前已跳过备份：当前没有可备份的会话数据'],
+    [{ snapshotReceiptInvalid: true }, '无法确认重置前的备份结果，请在数据备份中核对'],
+  ] as const)('保活回读挂起时仍关闭重置弹窗并区分备份结果：%j', async (receipt, notice) => {
+    bridge.reset.mockResolvedValueOnce({ ...notInstalledState, ...receipt })
     render(<App />)
     await arriveAtSettingsHome()
 
@@ -476,6 +482,8 @@ describe('App conversation gate', () => {
     await waitFor(() => expect(bridge.reset).toHaveBeenCalledWith('RESET_RUNTIME'))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(await screen.findByRole('button', { name: '安装运行环境' })).toBeInTheDocument()
+    expect(await screen.findByText(`运行环境已重置 · ${notice}`)).toBeVisible()
+    expect(bridge.reset).toHaveBeenCalledTimes(1)
   })
 
   it('提供保留数据的运行环境修复入口，不走清空重置', async () => {

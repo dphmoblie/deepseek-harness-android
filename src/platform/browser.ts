@@ -291,10 +291,8 @@ export function createBrowserBridge(): RuntimeBridge {
         prewarmHarness: settings.prewarmHarness === undefined
           ? currentSettings.prewarmHarness ?? false
           : validated.prewarmHarness,
-        // 网络访问同理：省略时保留已存档位，不能被一次局部保存打回「仅本应用内」。
-        pageNetworkAccess: settings.pageNetworkAccess === undefined
-          ? currentSettings.pageNetworkAccess ?? 'app'
-          : validated.pageNetworkAccess,
+        // 校验后省略表示保留原档位；显式传入 app 则收回额外的网络访问权限。
+        pageNetworkAccess: validated.pageNetworkAccess ?? currentSettings.pageNetworkAccess,
         configuredModelProviders: MODEL_PROVIDER_IDS.filter(provider => configuredProviders.has(provider)),
         configuredCustomModelProviders: [...configuredCustomProviders],
       })
