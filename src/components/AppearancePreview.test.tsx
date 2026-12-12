@@ -14,6 +14,7 @@ const slide = (name: RegExp, value: number) => fireEvent.change(screen.getByRole
 const pick = (name: string) => fireEvent.click(screen.getByRole('radio', { name }))
 const root = document.documentElement
 const glowSelector = 'svg.appearance-preview-glow'
+const stripeSelector = '.appearance-preview-stripes'
 
 beforeEach(() => {
   beforeEachAppTest()
@@ -41,6 +42,7 @@ describe('外观实时预览', () => {
     expect(preview.querySelector(glowSelector)).toBeNull()
     pick('深色')
     expect(preview.querySelector(glowSelector)).toBeInTheDocument()
+    expect(preview.querySelector(stripeSelector)).toBeNull()
     pick('薄荷绿')
     expect(preview).toHaveAccessibleName('当前显示：深色 · 薄荷绿')
     expect(preview.querySelector(glowSelector)).toHaveAttribute('aria-hidden', 'true')
@@ -72,13 +74,17 @@ describe('外观实时预览', () => {
       expect(root.style.getPropertyValue('--control-opacity')).toBe(`${controlOpacity}%`)
     }
     expectShell(82)
+    expect(screen.getByRole('img').querySelector(stripeSelector)).toBeNull()
     pick('深色')
     expectShell(82)
+    expect(screen.getByRole('img').querySelector(stripeSelector)).toHaveAttribute('aria-hidden', 'true')
     pick('薄荷绿')
     expectShell(82)
     slide(/按钮与输入框不透明度/, 55)
     expectShell(55)
     expect(appearance.readCard()).toMatchObject({ opacity: 63, controlOpacity: 55 })
+    pick('浅色')
+    expect(screen.getByRole('img').querySelector(stripeSelector)).toBeNull()
   })
 
   it('留存自定义色、提取色或回退预置色时，预览与单选标记一致', () => {
@@ -112,6 +118,7 @@ describe('外观实时预览', () => {
     const preview = screen.getByRole('img', { name: /当前显示：深色/ })
     expect(preview.querySelector(glowSelector)).toBeNull()
     slide(/卡片不透明度/, 61)
+    expect(preview.querySelector(stripeSelector)).toBeNull()
     slide(/卡片背景模糊/, 12)
     fireEvent.change(screen.getByLabelText('卡片背景色'), { target: { value: '#183254' } })
     fireEvent.change(screen.getByLabelText('文字颜色'), { target: { value: '#fcfbd5' } })

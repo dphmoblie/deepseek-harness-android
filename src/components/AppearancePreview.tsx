@@ -24,12 +24,20 @@ function PreviewGlow() {
   )
 }
 
+interface AppearancePreviewProps {
+  resolved: 'light' | 'dark'
+  accentLabel: string
+  glow: boolean
+  translucent: boolean
+}
+
 /** 直接复用外壳样式和根字号。只展示排版样张，不创建可点击、可输入的控件。 */
-export function AppearancePreview({ resolved, accentLabel, glow }: { resolved: 'light' | 'dark'; accentLabel: string; glow: boolean }) {
+export function AppearancePreview({ resolved, accentLabel, glow, translucent }: AppearancePreviewProps) {
   const Icon = resolved === 'dark' ? Moon : Sun
   const display = t('当前显示：{0}', t(resolved === 'dark' ? '深色' : '浅色'))
   return (
     <div className={`appearance-preview ${glow ? 'appearance-preview-framed' : 'appearance-preview-pattern'}`} role="img" aria-label={`${display} · ${accentLabel}`}>
+      {glow && translucent && <span className="appearance-preview-stripes" aria-hidden="true" />}
       {glow && <PreviewGlow />}
       <div className="settings-subsection appearance-preview-card" aria-hidden="true">
         <div className="appearance-preview-heading">

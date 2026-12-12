@@ -362,7 +362,14 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
   // 留存的自定义色不一定在用；来源没有可用颜色时，外壳实际使用的是预置色板。
   const usesPreset = !effectiveAccentColor()
   const accentLabel = usesPreset ? t(preset.label) : source === 'adaptive' ? t('自适应背景色') : t('自定义颜色')
-  const shellPreview = <AppearancePreview resolved={resolved} accentLabel={accentLabel} glow={showAppearance && resolved === 'dark'} />
+  const shellPreview = (
+    <AppearancePreview
+      resolved={resolved}
+      accentLabel={accentLabel}
+      glow={showAppearance && resolved === 'dark'}
+      translucent={card.opacity < 100}
+    />
+  )
 
   return (
     <section
