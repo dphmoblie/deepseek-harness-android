@@ -1,4 +1,4 @@
-import { readLanguage, saveLanguage, t, useLanguage } from './i18n'
+import { readLanguage, t } from './i18n'
 import { useHarnessVersionActivity } from './harnessVersionActivity'
 import { PluginSettings } from './components/PluginSettings'
 import { AppDisclaimer } from './components/AppDisclaimer'
@@ -6,7 +6,7 @@ import { AppBackground } from './components/AppBackground'
 import { LanguageSettings } from './components/LanguageSettings'
 import { SessionManager } from './components/SessionManager'
 import type { DiagnosticRead } from './ui/logs'
-import { FilesScreen, type FilesRoot } from './screens/FilesScreen'
+import { FilesScreen } from './screens/FilesScreen'
 import {
   ROOT_VIEW, viewFromHistoryState, prevViewFromHistoryState, viewFromHash, pushViewEntry,
   replaceViewEntry, type NavDirection, navDirectionOf,
@@ -24,10 +24,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { DeepSeaAtmosphere, WhaleBootStage } from './components/WhaleMascot'
 import { triggerHaptic } from './platform/haptics'
 import { errorMessage, runtimeErrorMessage, type NoticeTone } from './ui/messages'
-import {
-  FILES_STORAGE_DIRECTORY_BUSY_ID, STORAGE_DIR_ADD_BUSY_ID, STORAGE_DIR_CANCELLED, storageDirErrorCode,
-  storageDirMessage, storageDirRemoveBusyId,
-} from './ui/storageDir'
 import { PhaseBadge } from './ui/phase'
 import { AlertTriangle, CheckCircle2, Loader2, Settings2, Wifi, X } from 'lucide-react'
 import { Onboarding, ONBOARDING_STORAGE_KEY } from './components/Onboarding'
@@ -39,18 +35,15 @@ import { AppUpdateReminderDialog } from './components/AppUpdateReminderDialog'
 import { useAppUpdateReminder } from './appUpdateReminder'
 import { runtimeBridge } from './platform/native'
 import { Capacitor } from '@capacitor/core'
-import { observeKeyboardInset } from './keyboardInset'
 import { applyShellFontScale, SHELL_FONT_BASELINE_PX } from './shellFont'
 import { acknowledgeAppDisclaimer, isAppDisclaimerAcknowledged } from './appDisclaimer'
 import type { SelfCheckOperation } from './runtimeSelfCheck'
 import type {
   AccessibilityAutomationAction, AccessibilityAutomationState, AppUpdateChannel, ExternalBrowserState,
-  KeepAliveState, MailboxDirectoryState, MailboxExportResult, MailboxImportResult, MailboxRoot,
-  MailboxState, OverlayBallState, RuntimeInstallResult, RuntimePhase, RuntimeProgress, RuntimeSource,
-  RuntimeSettings, RuntimeSettingsUpdate, RuntimeState, ShizukuState, StorageAccessState,
-  StorageDirectoryState, StorageDirsState,
+  KeepAliveState, OverlayBallState, RuntimeInstallResult, RuntimePhase, RuntimeProgress, RuntimeSource,
+  RuntimeSettings, RuntimeSettingsUpdate, RuntimeState, ShizukuState,
 } from './platform/types'
-import { PENDING_ARCHITECTURE, runnerIssueMessage, runtimeInstalled } from './ui/runtimeStatus'
+import { runnerIssueMessage, runtimeInstalled } from './ui/runtimeStatus'
 import { AppSidebar, BottomNavigation, Brand } from './components/AppNavigation'
 import { ConversationScreen } from './screens/ConversationScreen'
 import { EnvironmentScreen } from './screens/EnvironmentScreen'
@@ -63,6 +56,13 @@ import {
 import type { LastStopReason } from './screens/settings/settingsTypes'
 import { SettingsPageRow } from './screens/settings/SettingsPage'
 import { SettingsScreen } from './screens/settings/SettingsScreen'
+import { BOOT_STATE_TIMEOUT_MS, bridgedRuntimeCode, withTimeout, withBridgeTimeout } from './bridgeCalls'
+import {
+  EMPTY_RUNTIME, EMPTY_KEEP_ALIVE, EMPTY_SHIZUKU, EMPTY_ACCESSIBILITY, mergeRuntimeProgress,
+  sameSnapshot,
+} from './runtimeSnapshots'
+import { useShellEnvironment } from './useShellEnvironment'
+import { useFilesWorkspace } from './useFilesWorkspace'
 
 interface Notice {
   id: number
@@ -70,39 +70,6 @@ interface Notice {
   tone: NoticeTone
 }
 
-const EMPTY_RUNTIME: RuntimeState = {
-  phase: 'not-installed',
-  architecture: PENDING_ARCHITECTURE,
-  updateAvailable: false,
-  downloadedBytes: 0,
-  totalBytes: 0,
-  runnerAvailable: false,
-}
-
-const EMPTY_SHIZUKU: ShizukuState = {
-  installed: false,
-  running: false,
-  permission: 'undetermined',
-  connected: false,
-}
-
-/** 后台保持状态未知时的占位值：一律按“未开启、未运行”处理，不做保活承诺。 */
-const EMPTY_KEEP_ALIVE: KeepAliveState = {
-  keepRuntimeInBackground: false,
-  foregroundServiceActive: false,
-  notificationPermission: 'unsupported',
-  deviceShellReady: false,
-  reconnectRequired: false,
-  lastIntent: 'unknown',
-}
-
-/**
- * 重置确认的考虑时间（秒）。
- *
- * 重置会连同用户数据一起清除，所以确认按钮在这段时间内保持禁用，给用户一个反悔的机会；
- * 但不再要求输入确认词——在手机上敲单词既费力又拦不住真正的误触。
- * 交给原生侧的确认口令（`RESET_RUNTIME`）不变，这里只改交互。
- */
 /**
  * 通知权限申请的兜底超时：系统对话框在极端情况下可能不返回结果，
  * 超时后按“未授予”处理，避免界面一直停留在忙碌状态。
@@ -163,27 +130,6 @@ const RUNTIME_UPDATE_RECHECK_MS = 5 * 60_000
 const INSTALL_WATCHDOG_MS = 15 * 60_000
 
 /**
- * 启动链状态读取的超时。
- *
- * 门屏是否结束只取决于 `getState()` 是否返回。它若卡死，`booting` 永远为真，
- * 用户面对的是一个没有任何按钮的加载页——连「重试」都点不到。
- */
-const BOOT_STATE_TIMEOUT_MS = 15_000
-
-/**
- * 「文件已不在目录里」的两个受控码：投递区与共享目录各一个（两族错误码都是已发布契约，
- * 不能为了省事合成一个）。只有这两个码会触发「重读目录 + 过期说明」，
- * 其余失败（没有可处理的应用、分享缓存不可用、路径非法）原样抛出。
- */
-const DIRECTORY_MISSING_CODES: ReadonlySet<string> = new Set(['MAILBOX_DIRECTORY_NOT_FOUND', 'STORAGE_DIR_NOT_A_DIRECTORY'])
-
-/** 从桥接错误里取受控码；取不到返回空串（当作「不是目录过期」处理）。 */
-function errorCodeOf(error: unknown): string {
-  if (error instanceof Error && 'code' in error && typeof error.code === 'string') return error.code
-  return ''
-}
-
-/**
  * 保存设置后的前台服务生效复核。
  *
  * 「后台保持」与「悬浮球」各有一个前台服务，都由 Android 异步拉起：保存后紧接着读取原生状态
@@ -198,178 +144,13 @@ function recheckForegroundServiceAfterSettle<T>(read: () => Promise<T>, onSettle
   }, FOREGROUND_SERVICE_SETTLE_MS)
 }
 
-function mergeRuntimeProgress(state: RuntimeState, progress: RuntimeProgress): RuntimeState {
-  return {
-    ...state,
-    phase: progress.phase,
-    downloadedBytes: progress.downloadedBytes,
-    totalBytes: progress.totalBytes,
-    errorCode: progress.phase === 'error' ? progress.errorCode : undefined,
-  }
-}
-
-/**
- * 轮询快照的「值相等」判据：逐字段 `Object.is`。
- *
- * 为什么必须有这层比较：**桥调用回来的是新对象**。`src/platform/native.ts` 的每个读取都走
- * Capacitor 桥（JSON 序列化），再过一遍 `src/platform/validation.ts` 的
- * `validateShizukuState` / `validateKeepAliveState` / `validateOverlayBallState`，
- * 而这三个校验函数都以**新的对象字面量**返回。于是「5 秒一次的轮询读到的东西一个字都没变」
- * 这件事，在 React 眼里是三个全新的引用 —— `Object.is` 的免渲染短路永远不命中，
- * 结果就是每 5 秒把当前挂载的整棵视图白渲染一遍。
- *
- * 为什么不引第三方深比较：这里要比的三类快照（`ShizukuState` / `KeepAliveState` /
- * `OverlayBallState`，见 `src/platform/types.ts`）都是**扁平对象**，字段全是布尔/字符串/数字，
- * 逐键 `Object.is` 就是完整语义，不需要再加一个依赖。
- *
- * 键取**并集**而不是只遍历 `previous` 的键：可选字段（`version`、`lastPhase`、
- * `lastUpdatedAtMillis`）在缺省时是「这个键不存在」而不是「值为 undefined」，
- * 只比一侧会漏掉「一侧多出一个字段」的变化。任一侧缺键时另一侧读到 `undefined`，
- * 两侧都缺即相等，正是想要的语义。
- */
-function sameSnapshot<T extends object>(previous: T, next: T): boolean {
-  const keys = new Set([...Object.keys(previous), ...Object.keys(next)])
-  for (const key of keys) {
-    const left = (previous as Record<string, unknown>)[key]
-    const right = (next as Record<string, unknown>)[key]
-    if (!Object.is(left, right)) return false
-  }
-  return true
-}
-
-/**
- * 从桥调用抛出的异常里取出原生错误码；取不到就回 `undefined`。
- *
- * 为什么不能写成 `error instanceof Error && error.code === 'RUNTIME_CLOSED'`：
- * 原生侧的错误码挂在 Capacitor 的 `CapacitorException` 上（`@capacitor/core` 里
- * `this.code = code`），它在真实设备上**未必**是 `Error` 的实例，只保证「是个带 `code` 的对象」。
- * [errorMessage] 早就按后者判断（`'code' in error`），这里必须与它同一口径——
- * 两边对「什么算有码的错误」判断不一致时，会出现「文案认得这个码、重试却不认得」的诡异分裂。
- */
-function bridgedRuntimeCode(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
-  const code = error.code
-  return typeof code === 'string' ? code : undefined
-}
-
-// 读取之前的占位状态：什么都还没读到，因此列表空、密码标记为未设置。
-// 真实取值由 getAccessibilityAutomationState 回填，这里不预置任何包名。
-// 总开关与服务状态取**最保守**的一侧（关着、未连上）：占位值出现在界面上时不能说成「正在跑」。
-const EMPTY_ACCESSIBILITY: AccessibilityAutomationState = {
-  enabled: false,
-  whitelistEnabled: true,
-  allowedPackages: [],
-  alwaysAllowedPackages: [],
-  passwordConfigured: false,
-  automationRuntime: 'off',
-  serviceStatus: 'off',
-}
-
-/**
- * 给可能长时间不返回的系统交互加超时兜底。
- * 只在“超时后可安全降级”的场景使用。
- */
-function withTimeout<T>(promise: Promise<T>, milliseconds: number): Promise<T | null> {
-  return new Promise(resolve => {
-    const timer = window.setTimeout(() => resolve(null), milliseconds)
-    promise.then(
-      value => {
-        window.clearTimeout(timer)
-        resolve(value)
-      },
-      () => {
-        window.clearTimeout(timer)
-        resolve(null)
-      },
-    )
-  })
-}
-
-/**
- * 把桥调用抛出的任意拒绝值规整成 `Error`，并**保留 `code`**。
- *
- * 两个约束必须同时满足：`prefer-promise-reject-errors` 要求拒绝值是 Error；但原生侧的
- * `CapacitorException` 未必是 Error 实例（见 [bridgedRuntimeCode] 的解释），
- * 而 [errorMessage] 正是靠 `'code' in error` 认出它的。直接 `new Error(reason)` 会把 code
- * 丢掉，用户看到的就从「运行时已关闭，旧连接已失效；已尝试重新连接，请再试一次」
- * 退化成一句通用失败文案——比原样透传更糟。
- */
-function toErrorWithCode(reason: unknown): Error {
-  if (reason instanceof Error) return reason
-  const code = typeof reason === 'object' && reason !== null && 'code' in reason && typeof reason.code === 'string'
-    ? reason.code
-    : undefined
-  return Object.assign(new Error(code ?? 'BRIDGE_CALL_FAILED'), code === undefined ? {} : { code })
-}
-
-/**
- * 超时即**失败**的桥调用包装。
- *
- * [withTimeout] 走的是「超时降级成 null」的路线，只适合调用方本来就把 null 当成正常结果
- * （权限询问被系统悄悄吞掉时就该按未授予处理）。启动链上的状态读取不能用那个口径：
- * 「读不到」必须是一条可见的错误，不能伪装成「没有状态」——否则门屏会在没有任何提示的
- * 情况下停在加载页。超时拒绝的错误带 `code`，由 [errorMessage] 统一翻成文案。
- */
-function withBridgeTimeout<T>(promise: Promise<T>, milliseconds: number): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = window.setTimeout(() => {
-      reject(Object.assign(new Error('BRIDGE_TIMEOUT'), { code: 'BRIDGE_TIMEOUT' }))
-    }, milliseconds)
-    promise.then(
-      value => {
-        window.clearTimeout(timer)
-        resolve(value)
-      },
-      error => {
-        window.clearTimeout(timer)
-        reject(toErrorWithCode(error))
-      },
-    )
-  })
-}
-
 interface RuntimeUpdateSuggestion {
   installedVersion: string
   release: InstallableRelease
 }
 
 export function App() {
-  const language = useLanguage()
-  /**
-   * 语言门禁的启动探测：本地没有语言记录时，先问原生再决定要不要弹门禁。
-   *
-   * 语言的**真值是原生偏好**，localStorage 只是缓存：清应用数据、WebView 数据被回收、
-   * 存储被限制，都会让这里读不到，而用户其实早就选过。过去只认 localStorage，
-   * 结果是「原生存着 en，界面却先弹一次语言门禁」；点保存失败时更是永远停在首启。
-   *
-   * 探测期间显示启动页而不是门禁：否则每次冷启动都会先闪一下选择框。
-   */
-  const [languageProbe, setLanguageProbe] = useState(() => readLanguage() === null)
-  useEffect(() => {
-    if (readLanguage() !== null) { setLanguageProbe(false); return }
-    let cancelled = false
-    void runtimeBridge.getAppLanguage()
-      .then(state => {
-        if (cancelled) return
-        // configured=false 是真首启：原生只是回落到 zh-CN，不能替他做选择。
-        if (state.configured && readLanguage() === null) return saveLanguage(state.language)
-      })
-      .catch(() => { /* 旧原生没有这条桥：按「没选过」处理，门禁照常询问。 */ })
-      .finally(() => { if (!cancelled) setLanguageProbe(false) })
-    return () => { cancelled = true }
-  }, [])
-  useEffect(() => { document.documentElement.lang = language ?? 'zh-CN' }, [language])
-  /**
-   * 输入法弹起时把界面整体让出被遮挡的高度（见 [observeKeyboardInset]）。
-   *
-   * 让位写成一个 CSS 变量而不是量某个输入框：终端页、设置页、对话框里的输入框都靠
-   * `.app-shell` 的这条下内边距一起抬起来，输入区最下端就贴在输入法框上沿。
-   */
-  useEffect(() => observeKeyboardInset(
-    window.visualViewport ?? undefined,
-    inset => { document.documentElement.style.setProperty('--keyboard-inset', `${inset}px`) },
-    () => window.innerHeight,
-  ), [])
+  const { language, languageProbe } = useShellEnvironment()
   const [navState, setNavState] = useState<{ view: AppView; dir: NavDirection }>({ view: ROOT_VIEW, dir: 'none' })
   const activeView = navState.view
   const navDir = navState.dir
@@ -489,48 +270,6 @@ export function App() {
   const overlayBallWriteGeneration = useRef(0)
   const [overlayBallReadFailed, setOverlayBallReadFailed] = useState(false)
   const overlayBallReadRevision = useRef(0)
-  /**
-   * 外置投递区状态。null 表示尚未读到快照（界面显示「未读取」，不给可点的按钮）；
-   * [mailboxReadFailed] 单独记录读取失败，避免把「读取失败」显示成「投递区不可用」。
-   */
-  const [mailbox, setMailbox] = useState<MailboxState | null>(null)
-  const [mailboxDirectory, setMailboxDirectory] = useState<MailboxDirectoryState | null>(null)
-  const [mailboxDirectoryReadFailed, setMailboxDirectoryReadFailed] = useState(false)
-  const [storageAccess, setStorageAccess] = useState<StorageAccessState | null>(null)
-  /**
-   * 目录白名单（访客内 `/mnt/user/<序号>` 的唯一来源）。与投递区同一套口径：
-   * null 表示尚未读到快照，读取失败单独记录，绝不把「读取失败」显示成「没有目录」——
-   * 后者会让用户以为自己的选择被清空了。
-   */
-  const [storageDirs, setStorageDirs] = useState<StorageDirsState | null>(null)
-  const storageDirsRef = useRef<StorageDirsState | null>(null)
-  const [mailboxReadFailed, setMailboxReadFailed] = useState(false)
-  const [storageDirsReadFailed, setStorageDirsReadFailed] = useState(false)
-  /**
-   * 「文件管理」页当前浏览的根，以及共享目录那份目录快照。
-   *
-   * 子目录光标只取当前根匹配的快照；共享目录还保留宿主路径以识别被重新分配的槽位。
-   */
-  const [filesRoot, setFilesRoot] = useState<FilesRoot>({ kind: 'mailbox', root: 'inbox' })
-  const filesRootRef = useRef(filesRoot)
-  const filesDirectoryPath = useRef<string | undefined>(undefined)
-  const filesViewWasOpen = useRef(false)
-  const [storageDirectory, setStorageDirectory] = useState<StorageDirectoryState | null>(null)
-  const [storageDirectoryReadFailed, setStorageDirectoryReadFailed] = useState(false)
-  const [failedFilesDirectoryPath, setFailedFilesDirectoryPath] = useState<string>()
-  const mailboxReadRevision = useRef(0)
-  const mailboxDirectoryReadRevision = useRef(0)
-  const storageDirectoryReadRevision = useRef(0)
-  /**
-   * 本次会话内最近一次导入/导出的结果。
-   *
-   * 只放在界面状态里，原生侧不保存历史：重进应用后显示为「本次会话还没有搬运」，
-   * 而不是编造一份上一次的记录。
-   */
-  const [lastMailboxImport, setLastMailboxImport] = useState<MailboxImportResult | null>(null)
-  const [lastMailboxExport, setLastMailboxExport] = useState<MailboxExportResult | null>(null)
-  const [archiveTransfer, setArchiveTransfer] = useState<'import' | 'export' | null>(null)
-  const archiveTransferInFlight = useRef(false)
   const [diagnostic, setDiagnostic] = useState<DiagnosticRead>(undefined)
   const diagnosticReadRevision = useRef(0)
   const readDiagnostic = useCallback(() => {
@@ -783,135 +522,84 @@ export function App() {
   }, [])
 
   /**
-   * 读取投递区、存储权限档与目录白名单。
+   * 执行一个用户动作：互斥、提示、以及**卡死自救**。
    *
-   * 三个载荷一起并行读：它们互相决定对方的显示 —— 投递区是否可用由「所有文件访问」决定，
-   * 目录白名单能不能添加也由它决定，分开读会出现「显示需要授权但按钮可点」这类
-   * 自相矛盾的瞬间。失败时清除旧快照并单独提示读取失败，旧权限不能继续授权写入。
+   * 互斥的意义是防止用户连点造成重复的原生操作；但它同时是一条单点故障链：
+   * 只要有一次桥调用永不返回，`finally` 就永远不会执行，界面从此停在「处理中」，
+   * 连退出都要靠杀进程。真机上这类卡死不是假设（`RUNTIME_CLOSED` 那组错误码就是
+   * 为它准备的），所以这里加一道看门狗：
    *
-   * 三路用同一个版本号收口：它们是**一屏状态**，版本不一致就会出现「投递区是新的、
-   * 白名单是旧的」这种半个屏幕的组合，比整体用上一批快照更难解释。
+   * - 到点后释放互斥并提示超时，**不**去取消底层请求（Capacitor 没有取消语义）；
+   * - 超时使令牌失效；调用方在每次等待后检查令牌，迟到结果不再更新状态、提示或导航；
+   * - 看门狗时长按操作性质给：普通动作 45 秒，安装/更新单独给 15 分钟（真实下载）。
+   *
+   * @param watchdogMs 看门狗时长；`null` 表示不设看门狗（仅限确实无上界的操作）。
+   *
+   * 返回值是「这次操作有没有真的跑完」：`false` 表示被别的操作挡下、或操作自己失败/超时。
+   * 调用方（例如插件页的停止）要据此决定是宣布成功还是让用户重试——把提前退出说成成功，
+   * 用户就会看到一个「已经停好了」的界面和一个其实还在跑的环境。
    */
-  const readMailbox = useCallback(async (isCurrent?: () => boolean) => {
-    const revision = ++mailboxReadRevision.current
+  const run = useCallback(async (
+    id: string,
+    operation: (isCurrent: () => boolean) => Promise<void>,
+    success?: string,
+    guide?: PermissionGuide,
+    watchdogMs: number | null = ACTION_WATCHDOG_MS,
+  ): Promise<boolean> => {
+    if (busyRef.current !== null) return false
+    const token = ++busyToken.current
+    const isCurrent = (): boolean => busyToken.current === token
+    busyRef.current = id
+    setBusy(id)
+    /** 只有令牌仍是自己时才释放：晚到的旧轮次不许动新一轮的锁。 */
+    const release = (): void => {
+      if (busyToken.current !== token) return
+      busyRef.current = null
+      setBusy(null)
+    }
+    let watchdog: number | undefined
+    const timeout = watchdogMs === null ? undefined : new Promise<void>(resolve => {
+      watchdog = window.setTimeout(() => {
+        if (busyToken.current !== token) return
+        // 先释放再提示：提示本身会触发一次渲染，若此时 busy 还在，用户会看到
+        // 「已提示超时、按钮却仍然是禁用的」这种自相矛盾的瞬间。
+        release()
+        busyToken.current += 1
+        notify(runtimeErrorMessage('BRIDGE_TIMEOUT'), 'error')
+        resolve()
+      }, watchdogMs)
+    })
     try {
-      const [nextMailbox, nextStorage, nextDirs] = await withBridgeTimeout(Promise.all([
-        runtimeBridge.getMailboxState(),
-        runtimeBridge.getStorageAccessState(),
-        runtimeBridge.getStorageDirs(),
-      ]), BOOT_STATE_TIMEOUT_MS)
-      if (revision === mailboxReadRevision.current && (isCurrent?.() ?? true)) {
-        setMailbox(nextMailbox)
-        setStorageAccess(nextStorage)
-        storageDirsRef.current = nextDirs
-        setStorageDirs(nextDirs)
-        const root = filesRootRef.current
-        if (!nextMailbox.available) {
-          mailboxDirectoryReadRevision.current += 1
-          setMailboxDirectory(null)
-        }
-        if (root.kind === 'storage' && !nextDirs.entries.some(entry => entry.guestPath === root.guestPath && entry.path === root.path && entry.available)) {
-          storageDirectoryReadRevision.current += 1
-          setStorageDirectory(null)
-        }
-        setMailboxReadFailed(false)
-        setStorageDirsReadFailed(false)
+      const pending = operation(isCurrent)
+      if (timeout === undefined) {
+        await pending
+      } else {
+        pending.catch(() => {})
+        await Promise.race([pending, timeout])
       }
-      return nextMailbox
+      // 超时之后 `busyToken` 已被推进，`isCurrent()` 为假：这种情况按「没跑完」回报。
+      if (!isCurrent()) return false
+      if (success !== undefined) notify(success, 'success')
+      return true
     } catch (error) {
-      if (revision === mailboxReadRevision.current && (isCurrent?.() ?? true)) {
-        mailboxDirectoryReadRevision.current += 1
-        storageDirectoryReadRevision.current += 1
-        setMailbox(null)
-        setStorageAccess(null)
-        storageDirsRef.current = null
-        setStorageDirs(null)
-        setMailboxDirectory(null)
-        setStorageDirectory(null)
-        setMailboxReadFailed(true)
-        setStorageDirsReadFailed(true)
+      // 超时之后才失败的错误不再重复提示：用户已经看到过那条超时说明。
+      if (isCurrent()) {
+        notify(errorMessage(error), 'error')
+        // 权限类操作失败只弹一条会消失的 toast 不足以让用户自助修好：
+        // 由调用方给出对应指引时，同时打开可跳转系统设置/Shizuku 的指引弹窗。
+        if (guide !== undefined) setPermissionGuide(guide)
       }
-      throw error
+      return false
+    } finally {
+      if (watchdog !== undefined) window.clearTimeout(watchdog)
+      release()
     }
-  }, [])
+  }, [notify])
 
-  /** 读取固定投递区根目录下的当前子目录；只接受桥接层返回的受控快照。 */
-  const readMailboxDirectory = useCallback(async (root: MailboxRoot, subdirectory?: string, isCurrent?: () => boolean): Promise<MailboxDirectoryState> => {
-    const revision = ++mailboxDirectoryReadRevision.current
-    try {
-      const next = await withBridgeTimeout(runtimeBridge.getMailboxDirectory(root, subdirectory), BOOT_STATE_TIMEOUT_MS)
-      if (next.root !== root || next.path !== subdirectory) throw new Error('投递区目录响应与请求不一致')
-      const selected = filesRootRef.current
-      if (revision === mailboxDirectoryReadRevision.current && selected.kind === 'mailbox' && selected.root === root && (isCurrent?.() ?? true)) {
-        setMailboxDirectory(next)
-        setMailboxDirectoryReadFailed(false)
-      }
-      return next
-    } catch (error) {
-      const selected = filesRootRef.current
-      if (revision === mailboxDirectoryReadRevision.current && selected.kind === 'mailbox' && selected.root === root && (isCurrent?.() ?? true)) {
-        setMailboxDirectory(null)
-        setMailboxDirectoryReadFailed(true)
-        setFailedFilesDirectoryPath(subdirectory)
-      }
-      throw error
-    }
-  }, [])
-
-  /**
-   * 读取共享目录（白名单里某一条）下的当前子目录；只接受桥接层返回的受控快照。
-   *
-   * 与投递区那条结构相同但**不共用**：两条链路的修订号必须各自独立，否则用户在
-   * 投递区里快速点几下就能把共享目录那次读取的结果丢掉（反之亦然）。
-   */
-  const readStorageDirectory = useCallback(async (guestPath: string, subdirectory?: string, isCurrent?: () => boolean): Promise<StorageDirectoryState> => {
-    const revision = ++storageDirectoryReadRevision.current
-    try {
-      const next = await withBridgeTimeout(runtimeBridge.getStorageDirectory(guestPath, subdirectory), BOOT_STATE_TIMEOUT_MS)
-      if (next.guestPath !== guestPath || next.path !== subdirectory) throw new Error('共享目录响应与请求不一致')
-      const selected = filesRootRef.current
-      const selectedEntry = selected.kind === 'storage'
-        ? storageDirsRef.current?.entries.find(entry => entry.guestPath === selected.guestPath && entry.path === selected.path && entry.available)
-        : undefined
-      if (revision === storageDirectoryReadRevision.current && selected.kind === 'storage' && selected.guestPath === guestPath && selectedEntry?.path === selected.path && (isCurrent?.() ?? true)) {
-        setStorageDirectory(next)
-        setStorageDirectoryReadFailed(false)
-      }
-      return next
-    } catch (error) {
-      const selected = filesRootRef.current
-      if (revision === storageDirectoryReadRevision.current && selected.kind === 'storage' && selected.guestPath === guestPath && (isCurrent?.() ?? true)) {
-        setStorageDirectory(null)
-        setStorageDirectoryReadFailed(true)
-        setFailedFilesDirectoryPath(subdirectory)
-      }
-      throw error
-    }
-  }, [])
-
-  const readCurrentFilesDirectory = useCallback(async (isCurrent: () => boolean = () => true) => {
-    const request = readMailbox(isCurrent)
-    const revision = mailboxReadRevision.current
-    const next = await request
-    if (revision !== mailboxReadRevision.current || !isCurrent()) return
-    const root = filesRootRef.current
-    const path = filesDirectoryPath.current
-    const stillSelected = () => isCurrent() && filesRootRef.current === root && filesDirectoryPath.current === path
-    if (root.kind === 'mailbox' && next.available) {
-      await readMailboxDirectory(root.root, path, stillSelected).catch(() => {})
-    } else if (root.kind === 'storage' && storageDirsRef.current?.entries.some(entry => entry.guestPath === root.guestPath && entry.path === root.path && entry.available)) {
-      await readStorageDirectory(root.guestPath, path, stillSelected).catch(() => {})
-    }
-  }, [readMailbox, readMailboxDirectory, readStorageDirectory])
-
-  // 授权可能发生在首次权限引导或其他页面，进入文件页时补读尚未取得的目录。
-  useEffect(() => {
-    const opened = activeView === 'files' && !filesViewWasOpen.current
-    filesViewWasOpen.current = activeView === 'files'
-    if (!opened || mailbox === null) return
-    const directory = filesRoot.kind === 'mailbox' ? mailboxDirectory : storageDirectory
-    if (directory === null) void readCurrentFilesDirectory().catch(() => {})
-  }, [activeView, filesRoot, mailbox, mailboxDirectory, readCurrentFilesDirectory, storageDirectory])
+  const { readMailbox, readCurrentFilesDirectory, archiveTransferInFlight, filesScreen } = useFilesWorkspace({
+    activeView, run, notify, busyRef, setBusy,
+  })
+  const { archiveTransfer } = filesScreen
 
   /**
    * 视图导航入口（取代直接调用裸的 setState）：只有视图真的变化才写历史并重渲染。
@@ -1512,84 +1200,6 @@ export function App() {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }
   }, [notify, readAccessibility, readCurrentFilesDirectory, readMailbox, readOverlayBall, readSettings, setActiveView])
-
-  /**
-   * 执行一个用户动作：互斥、提示、以及**卡死自救**。
-   *
-   * 互斥的意义是防止用户连点造成重复的原生操作；但它同时是一条单点故障链：
-   * 只要有一次桥调用永不返回，`finally` 就永远不会执行，界面从此停在「处理中」，
-   * 连退出都要靠杀进程。真机上这类卡死不是假设（`RUNTIME_CLOSED` 那组错误码就是
-   * 为它准备的），所以这里加一道看门狗：
-   *
-   * - 到点后释放互斥并提示超时，**不**去取消底层请求（Capacitor 没有取消语义）；
-   * - 超时使令牌失效；调用方在每次等待后检查令牌，迟到结果不再更新状态、提示或导航；
-   * - 看门狗时长按操作性质给：普通动作 45 秒，安装/更新单独给 15 分钟（真实下载）。
-   *
-   * @param watchdogMs 看门狗时长；`null` 表示不设看门狗（仅限确实无上界的操作）。
-   */
-  /**
-   * 跑一次带锁的操作。
-   *
-   * 返回值是「这次操作有没有真的跑完」：`false` 表示被别的操作挡下、或操作自己失败/超时。
-   * 调用方（例如插件页的停止）要据此决定是宣布成功还是让用户重试——把提前退出说成成功，
-   * 用户就会看到一个「已经停好了」的界面和一个其实还在跑的环境。
-   */
-  const run = useCallback(async (
-    id: string,
-    operation: (isCurrent: () => boolean) => Promise<void>,
-    success?: string,
-    guide?: PermissionGuide,
-    watchdogMs: number | null = ACTION_WATCHDOG_MS,
-  ): Promise<boolean> => {
-    if (busyRef.current !== null) return false
-    const token = ++busyToken.current
-    const isCurrent = (): boolean => busyToken.current === token
-    busyRef.current = id
-    setBusy(id)
-    /** 只有令牌仍是自己时才释放：晚到的旧轮次不许动新一轮的锁。 */
-    const release = (): void => {
-      if (busyToken.current !== token) return
-      busyRef.current = null
-      setBusy(null)
-    }
-    let watchdog: number | undefined
-    const timeout = watchdogMs === null ? undefined : new Promise<void>(resolve => {
-      watchdog = window.setTimeout(() => {
-        if (busyToken.current !== token) return
-        // 先释放再提示：提示本身会触发一次渲染，若此时 busy 还在，用户会看到
-        // 「已提示超时、按钮却仍然是禁用的」这种自相矛盾的瞬间。
-        release()
-        busyToken.current += 1
-        notify(runtimeErrorMessage('BRIDGE_TIMEOUT'), 'error')
-        resolve()
-      }, watchdogMs)
-    })
-    try {
-      const pending = operation(isCurrent)
-      if (timeout === undefined) {
-        await pending
-      } else {
-        pending.catch(() => {})
-        await Promise.race([pending, timeout])
-      }
-      // 超时之后 `busyToken` 已被推进，`isCurrent()` 为假：这种情况按「没跑完」回报。
-      if (!isCurrent()) return false
-      if (success !== undefined) notify(success, 'success')
-      return true
-    } catch (error) {
-      // 超时之后才失败的错误不再重复提示：用户已经看到过那条超时说明。
-      if (isCurrent()) {
-        notify(errorMessage(error), 'error')
-        // 权限类操作失败只弹一条会消失的 toast 不足以让用户自助修好：
-        // 由调用方给出对应指引时，同时打开可跳转系统设置/Shizuku 的指引弹窗。
-        if (guide !== undefined) setPermissionGuide(guide)
-      }
-      return false
-    } finally {
-      if (watchdog !== undefined) window.clearTimeout(watchdog)
-      release()
-    }
-  }, [notify])
 
   /**
    * 安装/更新运行时：真正干活的那一步，只在用户确认过之后调用。
@@ -2374,7 +1984,7 @@ export function App() {
     const draft = settingsDraftRef.current
     if (draft === null) return Promise.resolve(false)
     return saveSettings(settingsUpdateFromDraft(draft), options)
-  }, [notify, saveSettings, versionOperationBusy])
+  }, [archiveTransferInFlight, notify, saveSettings, versionOperationBusy])
   flushSettingsDraftRef.current = saveSettingsDraft
   /**
    * 申请前台服务通知权限。
@@ -2528,257 +2138,46 @@ export function App() {
     void run('open-application-settings', () => runtimeBridge.openApplicationSettings())
   }, [run])
 
-  /**
-   * 跳转到系统「所有文件访问」设置页。
-   *
-   * 这是投递区与目录白名单**共用**的解锁入口：该权限不会弹运行时对话框，只能由用户手动开启。
-   * 本回调只负责跳转与重读，不承诺一定授权成功——用户可能直接返回而不开启，
-   * 那时界面仍显示原来的档位。
-   */
-  const openAllFilesAccessSettings = useCallback(() => {
-    void run('open-all-files-access', async isCurrent => {
-      await runtimeBridge.openAllFilesAccessSettings()
-      if (!isCurrent()) return
-      await readCurrentFilesDirectory(isCurrent).catch(() => {
-        // 刚跳出去还没授权时会读到「需要授权」，属正常结果，不当作错误提示。
-      })
-    })
-  }, [readCurrentFilesDirectory, run])
-
-  /** 原生归档搬运可能超过通用看门狗，只在原生调用结算后开放下一次搬运。 */
-  const runArchiveTransfer = useCallback(async (transfer: 'import' | 'export', operation: () => Promise<void>, success: string) => {
-    if (busyRef.current !== null || archiveTransferInFlight.current) return
-    archiveTransferInFlight.current = true
-    setArchiveTransfer(transfer)
-    try {
-      await operation()
-      notify(success, 'success')
-    } catch (error) {
-      notify(errorMessage(error), 'error')
-    } finally {
-      archiveTransferInFlight.current = false
-      setArchiveTransfer(null)
-    }
-  }, [notify])
-
-  /**
-   * 一键导入：当前目录（投递区 inbox/outbox 或已授权共享目录）的 tar → 工作区 `mailbox-import/`。
-   *
-   * 必须由用户点击触发（没有任何自动搬运路径）：导入会替换工作区里的落点目录，
-   * 静默执行会让用户在自己的工作区里看到来历不明的目录。
-   */
-  const importMailbox = useCallback((archiveName?: string, fromInbox = false) => {
-    if (fromInbox) {
-      void runArchiveTransfer('import', async () => {
-        const result = await runtimeBridge.importMailbox(archiveName === undefined ? undefined : { archiveName })
-        setLastMailboxImport(result)
-        void readMailbox().catch(() => {})
-      }, t('归档已导入工作区'))
-      return
-    }
-    if (filesRoot.kind === 'storage') {
-      const entry = storageDirs?.entries.find(item => item.guestPath === filesRoot.guestPath && item.path === filesRoot.path)
-      if (!entry?.available || storageDirectoryReadFailed || storageDirectory?.guestPath !== entry.guestPath) return
-      const guestPath = filesRoot.guestPath
-      const sourceDirectory = storageDirectory.path
-      void runArchiveTransfer('import', async () => {
-        const result = await runtimeBridge.importMailbox({
-          guestPath,
-          ...(archiveName === undefined ? {} : { archiveName }),
-          ...(sourceDirectory === undefined ? {} : { sourceDirectory }),
-        })
-        setLastMailboxImport(result)
-        void readMailbox().catch(() => {
-          // 搬运已成功；状态重读失败不影响结果展示。
-        })
-      }, t("归档已导入工作区"))
-      return
-    }
-    const root = filesRoot.root
-    if (mailbox?.available !== true || mailboxDirectoryReadFailed || mailboxDirectory?.root !== root) return
-    const sourceDirectory = mailboxDirectory.path
-    void runArchiveTransfer('import', async () => {
-      const result = root === 'inbox' && sourceDirectory === undefined && archiveName === undefined
-        ? await runtimeBridge.importMailbox()
-        : await runtimeBridge.importMailbox({
-          root,
-          ...(archiveName === undefined ? {} : { archiveName }),
-          ...(sourceDirectory === undefined ? {} : { sourceDirectory }),
-        })
-      setLastMailboxImport(result)
-      void readMailbox().catch(() => {
-        // 搬运已成功；状态重读失败不影响结果展示。
-      })
-    }, t("投递区已导入工作区"))
-  }, [filesRoot, mailbox, mailboxDirectory, mailboxDirectoryReadFailed, readMailbox, runArchiveTransfer, storageDirectory, storageDirectoryReadFailed, storageDirs])
-
-  /**
-   * 一键导出：工作区 → 当前投递区或共享目录，生成 tar、清单及校验值。
-   * 同样必须由用户点击触发。
-   */
-  const exportMailbox = useCallback(() => {
-    if (filesRoot.kind === 'storage') {
-      const entry = storageDirs?.entries.find(item => item.guestPath === filesRoot.guestPath && item.path === filesRoot.path)
-      if (!entry?.available || storageDirectoryReadFailed || storageDirectory?.guestPath !== entry.guestPath) return
-      const guestPath = filesRoot.guestPath
-      const destinationDirectory = storageDirectory.path
-      void runArchiveTransfer('export', async () => {
-        const result = await runtimeBridge.exportMailbox(undefined, destinationDirectory, { guestPath })
-        setLastMailboxExport(result)
-        void readCurrentFilesDirectory().catch(() => {})
-      }, t("工作区已导出到当前目录"))
-      return
-    }
-    const root = filesRoot.root
-    if (mailbox?.available !== true || mailboxDirectoryReadFailed || mailboxDirectory?.root !== root) return
-    const destinationDirectory = mailboxDirectory.path
-    void runArchiveTransfer('export', async () => {
-      const result = await runtimeBridge.exportMailbox(undefined, destinationDirectory, { root })
-      setLastMailboxExport(result)
-      void readCurrentFilesDirectory().catch(() => {})
-    }, t("工作区已导出到当前目录"))
-  }, [filesRoot, mailbox, mailboxDirectory, mailboxDirectoryReadFailed, readCurrentFilesDirectory, runArchiveTransfer, storageDirectory, storageDirectoryReadFailed, storageDirs])
-
-  /** 重新检查文件与挂载目录可用性：用户在系统设置里授权后手动触发，避免反复进出页面。 */
-  const refreshMailbox = useCallback(() => {
-    void run('mailbox-refresh', readCurrentFilesDirectory)
-  }, [readCurrentFilesDirectory, run])
-
-  /**
-   * 切换「文件管理」页浏览的根。
-   *
-   * 换根只换光标，不动任何文件：「看」永远不写。投递区走既有的受控目录读取，
-   * 共享目录走白名单条目的挂载点（`guestPath` 由白名单提供，界面从不自己拼路径）。
-   */
-  const selectFilesRoot = useCallback((next: FilesRoot) => {
-    void run('files-root', async isCurrent => {
-      filesRootRef.current = next
-      filesDirectoryPath.current = undefined
-      setFilesRoot(next)
-      mailboxDirectoryReadRevision.current += 1
-      storageDirectoryReadRevision.current += 1
-      setMailboxDirectory(null)
-      setStorageDirectory(null)
-      setMailboxDirectoryReadFailed(false)
-      setStorageDirectoryReadFailed(false)
-      if (next.kind === 'mailbox') await readMailboxDirectory(next.root, undefined, isCurrent)
-      else await readStorageDirectory(next.guestPath, undefined, isCurrent)
-    })
-  }, [readMailboxDirectory, readStorageDirectory, run])
-
-  /** 进入当前根下的子目录（不传表示回到该根目录）；路径由桥接层与原生策略再次校验。 */
-  const openFilesDirectory = useCallback((path?: string) => {
-    void run(filesRoot.kind === 'mailbox' ? 'mailbox-directory' : FILES_STORAGE_DIRECTORY_BUSY_ID, async isCurrent => {
-      filesDirectoryPath.current = path
-      if (filesRoot.kind === 'mailbox') await readMailboxDirectory(filesRoot.root, path, isCurrent)
-      else await readStorageDirectory(filesRoot.guestPath, path, isCurrent)
-    })
-  }, [filesRoot, readMailboxDirectory, readStorageDirectory, run])
-
-  /**
-   * 将文件管理页当前条目交给系统：路径只在当前受控根下传递，原生侧再次做 NoFollow
-   * 校验并复制到 FileProvider 缓存，不把宿主绝对路径暴露给 WebView 或其它应用。
-   */
-  const externalFileAction = useCallback((action: 'share' | 'open', path: string) => {
-    const root = filesRootRef.current
-    void run(`external-file-${action}`, async isCurrent => {
-      try {
-        await runtimeBridge.managedFileAction(
-          root.kind === 'mailbox' ? { place: root.root } : { place: 'shared', guestPath: root.guestPath },
-          action,
-          path,
-        )
-      } catch (error) {
-        /*
-         * 「列表里点得到、复制时却打不开」是**目录快照过期**的典型形态：文件被别的应用移走，
-         * 或者工作区导出那一步没真正落到 outbox。此时先把当前目录重读一遍（过期条目随之消失），
-         * 再给一句能自助的说明——原生侧的「文件不存在或不可用」只说了一半，用户没有下一步可做。
-         * 其余失败（没有可处理的应用、分享缓存不可用）原样抛出，不冒充成「文件没了」。
-         */
-        if (!DIRECTORY_MISSING_CODES.has(errorCodeOf(error))) throw error
-        if (isCurrent()) {
-          if (root.kind === 'mailbox') {
-            await readMailboxDirectory(root.root, mailboxDirectory?.root === root.root ? mailboxDirectory.path : undefined, isCurrent).catch(() => {})
-          } else {
-            await readStorageDirectory(root.guestPath, storageDirectory?.guestPath === root.guestPath ? storageDirectory.path : undefined, isCurrent).catch(() => {})
-          }
-        }
-        throw new Error(t("文件已不在当前目录（可能被移走，或从工作区导出没完成），列表已刷新；请重试或重新导出。"))
-      }
-    }, action === 'share' ? t("已打开分享面板") : t("已打开文件"))
-  }, [mailboxDirectory, readMailboxDirectory, readStorageDirectory, run, storageDirectory])
-
-  /**
-   * 在当前目录新建文件夹：名称必须由用户明确输入（避免静默写入公共存储）。
-   *
-   * 校验复用投递区那一个 `assertMailboxSubdirectory`（平台层只有这一份实现），并要求名称是
-   * **单层**的：目标是「当前目录下的一个名字」，写成 `a/b` 会把子目录悄悄建到别处。
-   * 两条链路真正的差别只有最后那次桥调用；原生侧同样是同一份实现（CREATE_NEW 语义，不覆盖）。
-   */
-
-  /**
-   * 目录白名单操作（添加/移除）的统一收口。
-   *
-   * 与 [run] 的差别只有一处，但很关键：**用户取消不是故障**。在 SAF 选择器里点返回会以
-   * `STORAGE_DIR_CANCELLED` 拒绝，那什么都没发生过，弹一条错误提示会让用户以为坏了。
-   * 其余错误码一律换成可操作的中文（见 [STORAGE_DIR_ERROR_MESSAGES]），不把码甩给用户。
-   *
-   * 成功与失败都用**桥返回的最新状态**覆盖本地快照，不做本地增量合并：条目的序号来自
-   * 原生侧的持久化槽位，界面不再按数组位置生成挂载点。
-   */
-  const runStorageDirAction = useCallback(async (id: string, operation: () => Promise<StorageDirsState>): Promise<void> => {
-    if (busyRef.current !== null) return
-    if (filesRootRef.current.kind === 'storage') {
-      storageDirectoryReadRevision.current += 1
-      setStorageDirectory(null)
-    }
-    busyRef.current = id
-    setBusy(id)
-    try {
-      const next = await operation()
-      storageDirsRef.current = next
-      setStorageDirs(next)
-      const root = filesRootRef.current
-      if (root.kind === 'storage' && !next.entries.some(entry => entry.guestPath === root.guestPath && entry.path === root.path && entry.available)) {
-        storageDirectoryReadRevision.current += 1
-        setStorageDirectory(null)
-      }
-      // 这一次是真的拿到了原生快照：顺手清掉读取失败标记，界面不必再让用户手动重试。
-      setStorageDirsReadFailed(false)
-    } catch (error) {
-      const code = storageDirErrorCode(error)
-      if (code !== STORAGE_DIR_CANCELLED) notify(storageDirMessage(code, error), 'error')
-    } finally {
-      busyRef.current = null
-      setBusy(null)
-    }
-  }, [notify])
-
-  /**
-   * 添加一条目录：原生侧弹系统 SAF 目录选择器（`ACTION_OPEN_DOCUMENT_TREE`）。
-   *
-   * 选择与校验全在原生侧（映射、规范化、准入规则都只有那一份实现），这里只负责发起与
-   * 用返回值刷新界面；用户在系统界面里取消时静默返回，什么都不改也不提示。
-   */
-  const addStorageDirectory = useCallback(() => {
-    void runStorageDirAction(STORAGE_DIR_ADD_BUSY_ID, () => runtimeBridge.addStorageDirectory())
-  }, [runStorageDirAction])
-
-  /** 移除一条目录：用宿主路径定位，不能把已经复用的槽位当作原目录。 */
-  const removeStorageDirectory = useCallback((path: string) => {
-    void runStorageDirAction(storageDirRemoveBusyId(path), () => runtimeBridge.removeStorageDirectory(path))
-  }, [runStorageDirAction])
-
   const screen = (() => {
     switch (activeView) {
       case 'conversation':
-        return <ConversationScreen busy={busy} harnessVersionBusy={versionOperationBusy} keepAlive={keepAlive} runtime={runtime} settingsRestarting={settingsRestarting} onInstall={installRuntime} onLaunch={() => launchHarness()} onOpenSession={launchHarness} onStop={stopRuntime} onOpenTerminal={() => setActiveView('terminal')} onlineUpdateAvailable={onlineRuntimeUpdate !== null} onUpdate={requestLauncherRuntimeUpdate} />
+        return (
+          <ConversationScreen
+            busy={busy}
+            harnessVersionBusy={versionOperationBusy}
+            keepAlive={keepAlive}
+            runtime={runtime}
+            settingsRestarting={settingsRestarting}
+            onInstall={installRuntime}
+            onLaunch={() => launchHarness()}
+            onOpenSession={launchHarness}
+            onStop={stopRuntime}
+            onOpenTerminal={() => setActiveView('terminal')}
+            onlineUpdateAvailable={onlineRuntimeUpdate !== null}
+            onUpdate={requestLauncherRuntimeUpdate}
+          />
+        )
       case 'sessions':
         return <SessionManager disabled={settingsRestarting} onBack={() => backToView('conversation')} onOpenHarness={launchHarness} />
       case 'companion':
         return <CompanionPanel onBack={() => backToView('settings')} />
       case 'terminal':
-        return <TerminalScreen initialKind={previousViewRef.current === 'settings-device-shizuku' ? 'device' : 'ubuntu'} bridge={runtimeBridge} fontSize={settings?.terminalFontSize ?? 14} operationBusy={versionOperationBusy} onAuthorize={requestShizukuPermission} onBack={() => backToView(previousViewRef.current ?? 'settings-device-shizuku')} onConnect={connectShizuku} onError={terminalError} onOpenEnvironment={() => setActiveView('environment')} onOpenShizuku={openShizuku} runtime={runtime} shizuku={shizuku} />
+        return (
+          <TerminalScreen
+            initialKind={previousViewRef.current === 'settings-device-shizuku' ? 'device' : 'ubuntu'}
+            bridge={runtimeBridge}
+            fontSize={settings?.terminalFontSize ?? 14}
+            operationBusy={versionOperationBusy}
+            onAuthorize={requestShizukuPermission}
+            onBack={() => backToView(previousViewRef.current ?? 'settings-device-shizuku')}
+            onConnect={connectShizuku}
+            onError={terminalError}
+            onOpenEnvironment={() => setActiveView('environment')}
+            onOpenShizuku={openShizuku}
+            runtime={runtime}
+            shizuku={shizuku}
+          />
+        )
       case 'plugins':
       case 'plugins-import':
         return <PluginSettings
@@ -2791,7 +2190,25 @@ export function App() {
           onGoHome={() => setActiveView('conversation')}
         />
       case 'environment':
-        return <EnvironmentScreen busy={busy} bundledSource={settings === null || settings.manifestUrl.trim() === ''} harnessVersionBusy={versionOperationBusy} runtime={runtime} suggestedRelease={suggestedRuntimeUpdate?.installedVersion === runtime.installedVersion ? suggestedRuntimeUpdate?.release : undefined} settingsRestarting={settingsRestarting} onBack={() => backToView('settings')} onInstall={installRuntime} onInstallOnline={installOnlineRuntime} onReset={() => setResetOpen(true)} onRepair={() => setRepairOpen(true)} onStart={() => launchHarness()} onStop={stopRuntime} onUpdate={requestRuntimeUpdate} pageNetworkAccess={settings?.pageNetworkAccess} />
+        return (
+          <EnvironmentScreen
+            busy={busy}
+            bundledSource={settings === null || settings.manifestUrl.trim() === ''}
+            harnessVersionBusy={versionOperationBusy}
+            runtime={runtime}
+            suggestedRelease={suggestedRuntimeUpdate?.installedVersion === runtime.installedVersion ? suggestedRuntimeUpdate?.release : undefined}
+            settingsRestarting={settingsRestarting}
+            onBack={() => backToView('settings')}
+            onInstall={installRuntime}
+            onInstallOnline={installOnlineRuntime}
+            onReset={() => setResetOpen(true)}
+            onRepair={() => setRepairOpen(true)}
+            onStart={() => launchHarness()}
+            onStop={stopRuntime}
+            onUpdate={requestRuntimeUpdate}
+            pageNetworkAccess={settings?.pageNetworkAccess}
+          />
+        )
       case 'versions':
         return (
           <VersionsPage title={SETTINGS_PAGE_META.versions.title} overview onBack={() => backToView('settings')}>
@@ -2845,9 +2262,23 @@ export function App() {
         />
       )
       case 'files':
-        return <FilesScreen archiveTransfer={archiveTransfer} busy={busy} failedDirectoryPath={failedFilesDirectoryPath} filesRoot={filesRoot} lastMailboxExport={lastMailboxExport} lastMailboxImport={lastMailboxImport} mailbox={mailbox} mailboxDirectory={mailboxDirectory} mailboxDirectoryReadFailed={mailboxDirectoryReadFailed} mailboxReadFailed={mailboxReadFailed} storageAccess={storageAccess} storageDirectory={storageDirectory} storageDirectoryReadFailed={storageDirectoryReadFailed} storageDirs={storageDirs} storageDirsReadFailed={storageDirsReadFailed} onAddStorageDirectory={addStorageDirectory} onBack={() => backToView('settings')} onExternalFileAction={externalFileAction} onExportMailbox={exportMailbox} onImportMailbox={importMailbox} onOpenAllFilesAccess={openAllFilesAccessSettings} onOpenFilesDirectory={openFilesDirectory} onRefreshMailbox={refreshMailbox} onRemoveStorageDirectory={removeStorageDirectory} onSelectFilesRoot={selectFilesRoot} />
+        return <FilesScreen {...filesScreen} busy={busy} onBack={() => backToView('settings')} />
       case 'settings':
-        return <SettingsHomeScreen busy={busy} launchBlocked={versionOperationBusy || settingsRestarting} diagnostic={diagnostic} keepAlive={keepAlive} runtime={runtime} shizuku={shizuku} onLaunch={() => launchHarness()} onOpenPage={openSettings} onOpenView={setActiveView} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenDisclaimer={openDisclaimerViewer} />
+        return (
+          <SettingsHomeScreen
+            busy={busy}
+            launchBlocked={versionOperationBusy || settingsRestarting}
+            diagnostic={diagnostic}
+            keepAlive={keepAlive}
+            runtime={runtime}
+            shizuku={shizuku}
+            onLaunch={() => launchHarness()}
+            onOpenPage={openSettings}
+            onOpenView={setActiveView}
+            onOpenPermissions={() => setFirstRunPermissionsOpen(true)}
+            onOpenDisclaimer={openDisclaimerViewer}
+          />
+        )
       default: {
         const page = settingsPageOf(activeView)
         if (page === null) return null
