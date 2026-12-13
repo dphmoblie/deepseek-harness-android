@@ -230,6 +230,9 @@ object RuntimeCommand {
             // 识别 PRoot 退出后被重新挂父进程的 Harness 子进程。
             add("DSH_PIDFILE=$pidFilePath")
             add("NODE_OPTIONS=--require=$MOBILE_AUTH_PRELOAD_GUEST_PATH")
+            // 官方插件页通过 pnpm 下载约 100 MiB 的平台组件。超时后可选依赖被跳过但安装仍会成功。
+            // 仅给 Harness 会话内的 pnpm 延长单次请求时间，独立版本安装使用自己的 npm 环境。
+            add("PNPM_CONFIG_FETCH_TIMEOUT=270000")
         }
         if (input.secrets.isEmpty || secretsPath == null) {
             // 同样用 sh 包装：env -i HOME=/root 是第一道防线，这里显式 export 是第二道。

@@ -467,10 +467,12 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
   function manifest() {
     const value = read(profile)
     const enabled = value.dsh?.profile?.bundles
-    const disabled = value.dshMobile?.disabledBundles ?? []
-    if (!Array.isArray(enabled) || !Array.isArray(disabled) || enabled.length + disabled.length > 32) fail('PLUGIN_CONFIG_INVALID')
-    const names = [...new Set([...enabled, ...disabled].map(validName))]
-    if (enabled.some(name => disabled.includes(name))) fail('PLUGIN_CONFIG_INVALID')
+    const saved = value.dshMobile?.disabledBundles ?? []
+    if (!Array.isArray(enabled) || !Array.isArray(saved) || enabled.length > 32 || saved.length > 32) fail('PLUGIN_CONFIG_INVALID')
+    // 官方插件页只写 bundles。重新启用时启动器旧的停用记录会留下，按实际加载清单判断。
+    const names = [...new Set([...enabled, ...saved].map(validName))]
+    const disabled = saved.filter(name => !enabled.includes(name))
+    if (enabled.length + disabled.length > 32) fail('PLUGIN_CONFIG_INVALID')
     return { value, enabled, disabled, names }
   }
   function resolvePackage(name) {
@@ -905,7 +907,11 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
       children: overrides().slice(0, SNAPSHOT_CHILDREN_LIMIT).map(row => ({ id: row.id, disabled: row.disabled })),
     }
     atomic(snapshotFile, value)
-    if (token !== value.token) atomic(profile, { ...config.value, dshMobile: { ...config.value.dshMobile, stateToken: value.token } })
+    // list / verify 只读，沿用原有快照写入时机清理过期停用项。
+    const mobile = config.value.dshMobile
+    if (token !== value.token || (mobile?.disabledBundles?.length ?? 0) !== config.disabled.length) {
+      atomic(profile, { ...config.value, dshMobile: { ...mobile, disabledBundles: config.disabled, stateToken: value.token } })
+    }
     return value.token
   }
   /**

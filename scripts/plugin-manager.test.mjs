@@ -251,6 +251,28 @@ test('不启动 Harness 即可列出官方、第三方配置文件及子插件',
   assert.equal(groups[1].children[1].effectiveEnabled, true)
 })
 
+test('官方重新启用启动器停用过的插件后，列表只读，切换前只清理过期的停用项', t => {
+  const { manager, root, profile, write } = fixture(t)
+  write('opt/dsh/node_modules/@deepseek-ai/dsh/package.json', { name: '@deepseek-ai/dsh', version: '0.2.2-rc.5' })
+  manager.setEnabled('test-plugin', false)
+  const updated = JSON.parse(fs.readFileSync(profile))
+  // 官方 writeProfileBundles 仅改 bundles，不认识启动器私有的 disabledBundles。
+  updated.dsh.profile.bundles.push('test-plugin')
+  updated.dshMobile.disabledBundles.push('other')
+  fs.writeFileSync(profile, JSON.stringify(updated))
+  const before = fs.readFileSync(profile)
+  const plugins = manager.list().plugins
+  assert.equal(plugins.find(row => row.id === 'test-plugin').enabled, true)
+  assert.equal(plugins.find(row => row.id === 'other').enabled, false)
+  assert.equal(manager.checkCompatibility().checked, 2)
+  assert.deepEqual(fs.readFileSync(profile), before)
+  manager.checkpoint()
+  assert.deepEqual(JSON.parse(fs.readFileSync(profile)).dshMobile.disabledBundles, ['other'])
+  assert.deepEqual(JSON.parse(fs.readFileSync(stateFileOf(root))).disabledBundles, ['other'])
+  manager.setEnabled('test-plugin', false)
+  assert.equal(manager.list().plugins.find(row => row.id === 'test-plugin').enabled, false)
+})
+
 test('悬空链接按未安装处理，整个插件列表仍可读且能禁用', t => {
   const { manager, root, write } = fixture(t)
   // 镜像自带的第三方插件（dshmarket）在切到不含它的上游 Harness 版本后，镜像期生成的

@@ -287,6 +287,12 @@ Harness 运行时本身只认 `zh`/`en`，`RuntimeStore.syncHarnessLocale` 集�
 - 发布、清理或修改目录时，核对至少 3 个旧版**在应用内可选**、清单与镜像匹配且下载地址可用。失效或撤回的版本不计数，
   数量不足时停止清理并补齐可用旧版。回归入口：`src/App.versions.test.tsx`、`src/App.test.tsx`、`RuntimeReleaseCatalogTest.kt`。
 
+## 20. 官方按需插件的兼容处理放在移动端
+
+- 保留从 npm 下载独立 Harness 的能力。不要为插件问题修改官方前后端、覆写官方包或放宽安装摘要校验。官方安装树与用户的 web 配置目录分开处理。
+- Codex 和 Claude Code 子智能体由用户按需下载。切换 Harness 时，只有 `SHARED_PLUGIN_DEPS` 列出且清单匹配的间接依赖可接到当前运行时。升级 Ubuntu 时，`RuntimeTerminalPluginBackup` 搬运包目录，但只恢复原来启用的组合包，不能把上百个普通依赖都写进 `bundles`。
+- 官方页重新启用时只更新 `dsh.profile.bundles`。启动器读取时以它为准，在保存快照时清理重复的停用项。下载缺少平台组件时参见[插件管理](docs/design/插件管理.md#官方插件下载后无法使用时的排查)。
+
 ## 改动前先跑这些
 
 本机 pnpm 不可用时用 node 直调（PATH 前置 `node` 目录）：

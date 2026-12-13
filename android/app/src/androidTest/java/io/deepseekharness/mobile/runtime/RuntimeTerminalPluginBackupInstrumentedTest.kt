@@ -81,7 +81,7 @@ class RuntimeTerminalPluginBackupInstrumentedTest {
                 parentFile?.mkdirs()
                 writeText(
                     """
-                    {"dependencies":{"third-party":"1.2.3"},"dsh":{"profile":{"bundles":["existing"]}}}
+                    {"dependencies":{"third-party":"1.2.3"},"dsh":{"profile":{"bundles":["existing","third-party"]}}}
                     """.trimIndent(),
                 )
             }
@@ -113,6 +113,34 @@ class RuntimeTerminalPluginBackupInstrumentedTest {
             assertEquals("1.2.3", mergedProfile.getJSONObject("dependencies").getString("third-party"))
         } finally {
             root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun preservesOfficialDownloadsWithoutPromotingTheirDependenciesOrReenablingDisabledBundles() {
+        val source = temporary.newFolder("source")
+        val target = temporary.newFolder("target")
+        val web = "root/.dsh/profiles/web"
+        val codex = "@deepseek-ai/dsh-subagent-codex"
+        val claude = "@deepseek-ai/dsh-subagent-claude-code"
+        val core = "@deepseek-ai/dsh-tool-subagent"
+        for (name in listOf(codex, claude, core, "@openai/codex", "zod")) {
+            val dir = File(source, "$web/node_modules/$name").apply { mkdirs() }
+            File(dir, "package.json").writeText(JSONObject().put("name", name).toString())
+        }
+        File(source, "$web/package.json").writeText(
+            """{"dependencies":{"$codex":"0.2.2-rc.5","$claude":"0.2.2-rc.5"},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","$codex"]}}}""",
+        )
+        val backup = requireNotNull(RuntimeTerminalPluginBackup.backup(temporary.root, source))
+        assertTrue(File(source, "$web/node_modules/$core").isDirectory)
+        assertEquals(4, RuntimeTerminalPluginBackup.restore(backup, target, strict = true))
+        val restored = JSONObject(File(target, "$web/package.json").readText())
+        val active = restored.getJSONObject("dsh").getJSONObject("profile").getJSONArray("bundles")
+        assertEquals(1, active.length())
+        assertEquals(codex, active.getString(0))
+        for (name in listOf(codex, claude)) {
+            assertTrue(File(target, "$web/node_modules/$name/package.json").isFile)
+            assertEquals("0.2.2-rc.5", restored.getJSONObject("dependencies").getString(name))
         }
     }
 
