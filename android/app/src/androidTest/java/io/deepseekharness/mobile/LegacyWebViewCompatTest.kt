@@ -135,13 +135,19 @@ class LegacyWebViewCompatTest {
                    var names = ['Object.hasOwn', 'Array.prototype.at', 'String.prototype.replaceAll',
                      'Element.prototype.replaceChildren',
                     'Promise.allSettled', 'AbortSignal.any', 'AbortSignal.timeout',
-                    'Promise.withResolvers', 'URL.canParse'];
+                    'Promise.withResolvers', 'URL.canParse', 'structuredClone'];
                   var missing = [];
                   for (var i = 0; i < names.length; i += 1) {
                     var path = names[i].split('.');
                     var target = window;
                     for (var j = 0; j < path.length - 1; j += 1) { target = target[path[j]]; }
                     if (!target || typeof target[path[path.length - 1]] !== 'function') { missing.push(names[i]); }
+                  }
+                  if (typeof window.structuredClone === 'function') {
+                    var ops = [{ op: 'set', path: ['welcomeNoticeVersion'], value: 'v1' }];
+                    var saved = window.structuredClone(ops);
+                    ops[0].path[0] = 'changed';
+                    if (saved[0].path[0] !== 'welcomeNoticeVersion') missing.push('structuredClone.path');
                   }
                   return missing.join(',');
                 })()

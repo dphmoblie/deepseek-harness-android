@@ -32,7 +32,7 @@ export function assertClassicModuleSyntax(code) {
  * 用只执行一次的同源外链脚本选择入口。Chromium 61 认识模块标签，但还不具备
  * 新版入口使用的全部模块语法，因此不能用 nomodule 区分。
  */
-export function routeLegacyEntry(html, { startupPath, legacyPath, legacyStylesPath }) {
+export function routeLegacyEntry(html, { startupPath, legacyPath, legacyStylesPath, requireStructuredClone = false }) {
   requireLocalPath(startupPath)
   requireLocalPath(legacyPath)
   if (legacyStylesPath !== undefined) requireLocalPath(legacyStylesPath)
@@ -45,8 +45,9 @@ export function routeLegacyEntry(html, { startupPath, legacyPath, legacyStylesPa
   const modulePath = requireLocalPath(/(?:^|\s)src\s*=\s*(['"])(.*?)\1(?=\s|$)/iu.exec(attributes)?.[2])
   const entryHtml = `<script defer src="${startupPath}"></script>`
   const position = entries[0].index
+  const cloneCheck = requireStructuredClone ? " && typeof window.structuredClone === 'function'" : ''
   const startupCode = `(function () {
-  var useModules = typeof Object.fromEntries === 'function' && typeof window.ResizeObserver === 'function'
+  var useModules = typeof Object.fromEntries === 'function' && typeof window.ResizeObserver === 'function'${cloneCheck}
   var stylesPath = ${JSON.stringify(legacyStylesPath ?? null)}
   if (!useModules && stylesPath) {
     var styles = document.createElement('link')

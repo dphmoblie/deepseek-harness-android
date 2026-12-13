@@ -37,6 +37,17 @@ class HarnessPolyfillTest {
     }
 
     @Test
+    fun `设置复制只在缺少原生函数且探测到深拷贝时补齐`() {
+        val guard = script.indexOf("typeof globalThis.structuredClone !== 'function'")
+        val probe = script.indexOf("probe[0].path !== sample.path")
+        val install = script.indexOf("Object.defineProperty(globalThis, 'structuredClone'")
+        assertTrue(guard >= 0 && probe > guard && install > probe)
+        assertTrue(install < script.indexOf("typeof AbortSignal.any === 'function') return"))
+        // 性能时间线对同一页面上的其他脚本可见，设置内容只允许经过临时对象。
+        assertFalse(script.contains("performance.mark("))
+    }
+
+    @Test
     fun `旧 WebView 缺 throwIfAborted 时补上，而且补在 AbortSignal 的早退之前`() {
         assertTrue(script.contains("typeof AbortSignal.prototype.throwIfAborted !== 'function'"))
         assertTrue(

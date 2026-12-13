@@ -9,7 +9,7 @@ import androidx.webkit.WebViewFeature
  *
  * 为什么需要它：Harness 前端（以及它的客户端插件页面）跑在**系统 WebView** 里，而不是内置
  * Node.js 里——两者版本互不相干，把运行时的 Node 提到 24 也补不了浏览器的 API。真机上已经
- * 撞到过三次：
+ * 遇到过以下问题：
  * - Chrome 低于 124 的 WebView 打开「选择工作区目录」时，页面直接显示
  *   `AbortSignal.any is not a function`；
  * - ColorOS 13 自带的旧 WebView 在模型列表里显示 `groups.toSorted is not a function`
@@ -17,6 +17,7 @@ import androidx.webkit.WebViewFeature
  * - 同一个旧 WebView 的 `AbortSignal` 也没有 `throwIfAborted`（Chrome 100）：官方客户端
  *   每次 RPC 返回后都调 `signal.throwIfAborted()`，于是目录选择显示
  *   `client api: directoryPicker/list failed: signal.throwIfAborted is not a function`。
+ * - 「预览版说明」保存确认前要复制设置操作。缺少 structuredClone 时会在发出请求前中断。
  *
  * 注入时机分两层：
  * 1. WebView 支持 `DOCUMENT_START_SCRIPT`（AndroidX WebKit）时，在主框架任何脚本之前注入，
@@ -49,6 +50,36 @@ internal object HarnessPolyfill {
   // 首段服务注入脚本使用 globalThis，旧 WebView 在模块入口前就需要这一别名。
   if (typeof globalThis === 'undefined' && typeof window !== 'undefined') {
     Object.defineProperty(window, 'globalThis', { configurable: true, writable: true, value: window });
+  }
+  /*
+   * 旧运行时的设置表单在入队前同步复制操作。借用内核对 PerformanceMark.detail 的结构化克隆，
+   * 直接构造对象，不调用 performance.mark，避免将设置内容写入性能时间线。外层数组保留 undefined。
+   * 先验证深拷贝和引用关系。内核不支持时留给新版运行时的经典入口加载 core-js。
+   */
+  if (typeof globalThis !== 'undefined' && typeof globalThis.structuredClone !== 'function' &&
+      typeof PerformanceMark === 'function') {
+    var cloneViaMark = function (value) {
+      return new PerformanceMark('dsh-clone', { detail: [value] }).detail[0];
+    };
+    try {
+      var sample = { path: ['field'] };
+      var probe = cloneViaMark([sample, sample]);
+      if (probe[0] === probe[1] && probe[0].path !== sample.path && probe[0].path[0] === 'field') {
+        Object.defineProperty(globalThis, 'structuredClone', {
+          configurable: true,
+          writable: true,
+          value: function (value, options) {
+            if (!arguments.length) { throw new TypeError('缺少待复制的值'); }
+            // 该通道只能复制，不能静默把转移所有权降级成复制。
+            var transfer = options == null ? undefined : options.transfer;
+            if (transfer !== undefined && (!Array.isArray(transfer) || transfer.length !== 0)) {
+              throw new DOMException('当前内核不支持转移所有权', 'DataCloneError');
+            }
+            return cloneViaMark(value);
+          },
+        });
+      }
+    } catch (error) { /* 部分旧内核暴露构造器，但不支持 detail。 */ }
   }
   /*
    * ES2023 的数组副本方法：只复制、不原地改。旧 WebView 没有它们时，

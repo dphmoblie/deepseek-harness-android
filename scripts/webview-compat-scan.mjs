@@ -168,7 +168,7 @@ async function main() {
   }
 
   // 「未覆盖」只算**本该补却没补**的项。`polyfillable: false` 的条目是契约表里做过决定、
-  // 写了 reason 的（WeakRef/structuredClone 这类补不齐语义的），它们必须出现在报告里，但不该
+  // 写了 reason 的（WeakRef/AggregateError 这类补不齐语义的），它们必须出现在报告里，但不该
   // 让门禁永远红——否则真出问题那天，红的那条早就被当成背景噪声了。
   const gapList = scans.flatMap(scan => scan.gaps)
   const uncovered = gapList.filter(gap => gap.covered === null && gap.feature.polyfillable !== false)

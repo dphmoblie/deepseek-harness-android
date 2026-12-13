@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createContext, runInContext } from 'node:vm'
+import { PerformanceMark } from 'node:perf_hooks'
 
 const appRoot = resolve(import.meta.dirname, '..')
 const kotlinPath = resolve(
@@ -93,6 +94,47 @@ test('注入脚本是 ES5 语法，重复执行不报错也不改写已有函数
   const toSorted = runInContext('Array.prototype.toSorted', context)
   runInContext(script, context)
   assert.equal(runInContext('Array.prototype.toSorted', context), toSorted)
+})
+
+test('旧对话页保存预览确认时，独立复制操作和路径，保留共享引用、循环和集合', () => {
+  const context = createContext({ PerformanceMark, DOMException })
+  runInContext('delete globalThis.structuredClone', context)
+  runInContext(script, context)
+  const clone = context.structuredClone
+  assert.equal(typeof clone, 'function')
+  runInContext(script, context)
+  assert.equal(context.structuredClone, clone)
+  const ops = [{ op: 'set', path: ['welcomeNoticeVersion'], value: 'v1' }]
+  const copy = clone(ops)
+  ops[0].path[0] = 'changed'
+  assert.deepEqual(copy, [{ op: 'set', path: ['welcomeNoticeVersion'], value: 'v1' }])
+  const root = { aliases: new Map(), tags: new Set([1]), first: ops, second: ops }
+  root.aliases.set(root, ops)
+  const saved = clone(root)
+  assert.notEqual(saved.first, ops)
+  assert.equal(saved.first, saved.second)
+  assert.equal(saved.aliases.get(saved), saved.first)
+  assert.equal(saved.tags.has(1), true)
+  assert.equal(clone(undefined), undefined)
+  assert.throws(() => clone({ invalid() {} }), { name: 'DataCloneError' })
+  const buffer = new ArrayBuffer(4)
+  assert.throws(() => clone(buffer, { transfer: [buffer] }), { name: 'DataCloneError' })
+  assert.equal(buffer.byteLength, 4)
+})
+
+test('保留原生克隆，遇到缺失或只返回原始引用的性能标记时留给经典入口', () => {
+  const native = createContext({ structuredClone, PerformanceMark })
+  runInContext(script, native)
+  assert.equal(native.structuredClone, structuredClone)
+  const byReference = class { constructor(_, options) { this.detail = options.detail } }
+  const unavailable = class { constructor() { throw new Error() } }
+  for (const Mark of [undefined, byReference, unavailable]) {
+    const context = createContext({ PerformanceMark: Mark })
+    runInContext('delete globalThis.structuredClone', context)
+    runInContext(script, context)
+    assert.equal(context.structuredClone, undefined)
+    assert.equal(runInContext('typeof Promise.withResolvers', context), 'function')
+  }
 })
 
 test('旧内核缺 throwIfAborted/reason 时，调用点不再抛 is not a function', () => {

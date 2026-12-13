@@ -372,6 +372,8 @@ async function main() {
     startupPath: `./${STARTUP_FILE}`,
     legacyPath: `./${LEGACY_BUNDLE_FILE}`,
     legacyStylesPath: `./${LEGACY_STYLES_FILE}`,
+    // 设置表单需要同步克隆。早期注入仍未补齐的内核走带有 core-js 的经典入口。
+    requireStructuredClone: true,
   })
   const polyfill = readPolyfillScript(await readFile(HARNESS_POLYFILL_SOURCE, 'utf8'))
   await writeFile(join(options.to, POLYFILL_FILE), polyfill, 'utf8')

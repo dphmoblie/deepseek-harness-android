@@ -14,8 +14,8 @@
  * 2. **语法层**（`SYNTAX_FEATURES`）：可选链、`??=`、class static block 之类，旧内核是
  *    **解析期** SyntaxError，整包一行都执行不到，polyfill 无从下手。只能在打包时把产物
  *    降级（`scripts/downlevel-harness-frontend.mjs`），或明确不支持。
- * 3. **语义敏感层**（`polyfillable: false` 且 `reason` 非空）：`WeakRef`、`structuredClone`
- *    这类补不齐语义的（弱引用/结构化克隆的深拷贝语义写不对就是静默数据损坏），只能由人
+ * 3. **语义敏感层**（`polyfillable: false` 且 `reason` 非空）：`WeakRef`、`AggregateError`
+ *    这类补不齐语义的（弱引用和错误聚合不能简单替代），只能由人
  *    评估后决定降级还是改成可选路径。扫描器把它们单独列出，不算「已覆盖」。
  *
  * 版本号口径：最低 **Chromium 主版本号**（Android WebView 与 Chrome 同源）。数值来自
@@ -180,12 +180,20 @@ export const WEB_API_FEATURES = Object.freeze([
   },
   {
     id: 'structured-clone',
-    api: 'structuredClone()',
+    api: 'structuredClone()（不转移所有权）',
     need: 98,
-    usage: String.raw`\bstructuredClone\s*\(`,
+    // 设置表单和模型编辑器只复制一个变量。其他调用形态单列，避免误报转移所有权也已覆盖。
+    usage: String.raw`\bstructuredClone\s*\(\s*[\w$]+\s*\)`,
+    guard: "Object.defineProperty(globalThis, 'structuredClone'",
+  },
+  {
+    id: 'structured-clone-other',
+    api: 'structuredClone()（其他调用形态）',
+    need: 98,
+    usage: String.raw`\bstructuredClone\s*\((?!\s*[\w$]+\s*\))`,
     guard: null,
     polyfillable: false,
-    reason: '深拷贝语义（Map/Set/循环引用/Transferable）写不全就是静默数据损坏，只接受原生实现',
+    reason: '需检查是否使用 transfer。性能标记可以复制数据，但不能转移所有权',
   },
   {
     id: 'weakref',

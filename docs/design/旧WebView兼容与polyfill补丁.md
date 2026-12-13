@@ -87,6 +87,22 @@ Harness 前端跑在**系统 WebView** 里，不是应用内置的 Node。两者
 不读页面状态；脚本里不出现 `window.`/`document.`（`HarnessPolyfillTest` 与
 `scripts/webview-polyfill.test.mjs` 各钉一遍）。
 
+#### 「预览版说明」点「继续」后一直变灰
+
+在 `0.4.6-mobile-696` 内置的 DSH `0.2.1-rc.1` 和 `0.2.2-rc.5` 客户端中，点击后先进入
+`saving`，再用 `structuredClone(ops)` 复制设置操作。缺少这个函数时请求尚未发出就会抛错。
+保存请求本身抛错也会让原有界面停在 `saving`。仅凭按钮变灰无法区分两种情况。
+
+- 更新启动器后，应用内对话页会给已安装的运行时注入兼容脚本。有原生克隆时直接保留。
+  否则先探测 `PerformanceMark.detail` 能否深拷贝并保留共享引用。直接构造临时对象，
+  不向性能时间线写设置内容。非空 `transfer` 列表会被拒绝，避免错误地保留原对象的所有权。
+- 重新构建的运行时还覆盖两处。早期注入后仍无克隆能力时，对话页走带 `core-js` 的经典入口。
+  `downlevel-runtime-web-clients.mjs` 只适配预览版确认的写入，遇到异常显示原有翻译的重试提示。
+  正常返回后仍由客户端回读确认版本，不能自动确认或提前关闭。仅升级启动器不会重写旧客户端。
+- 回归时用未确认过当前说明的测试配置，分别模拟缺少克隆函数、保存抛错及两者同时发生。
+  检查首次成功只写一次，失败后弹窗仍在、按钮可用，重试成功后关闭。使用旧包排查时还要记录
+  实际 WebView 版本和控制台的首条错误，启动耗时与自检失败码不能说明确认是否已写入。
+
 ### 3.2 API 层：外壳垫片（Capacitor 的 WebView）
 
 `HarnessPolyfill` 只装在 Harness 页面上，对外壳无效。外壳自己走 `src/legacyGlobals.ts`，
@@ -173,7 +189,7 @@ cd android && ./gradlew :app:compileDebugAndroidTestKotlin   # 仪器用例能�
 ```
 
 `--strict` 只对「本该补却没补」的项失败。`polyfillable: false` 的条目（WeakRef、
-structuredClone、Promise.any/AggregateError、Intl.Segmenter 等）必须在契约表里写 `reason`，
+涉及所有权转移的 structuredClone、Promise.any/AggregateError、Intl.Segmenter 等）必须在契约表里写 `reason`，
 它们出现在报告里但不会让门禁常红——否则真出问题那天，红的那条早被当噪声了。
 
 ## 6. 加一条新补丁的正确顺序

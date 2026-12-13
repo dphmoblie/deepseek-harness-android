@@ -11,6 +11,7 @@ const HOST = '@deepseek-ai/dsh-host-webserver'
 const BOOTSTRAP = '@deepseek-ai/dsh-client-modules'
 const SESSION_CONTROLLER = '@deepseek-ai/dsh-api-session-controller'
 const FILE_UPLOAD = '@deepseek-ai/dsh-client-file-upload'
+const SETTINGS_MODELS = '@deepseek-ai/dsh-client-ui-settings-models'
 const TARGET = 'chrome58'
 const EARLY_SCRIPT = '<script data-dsh-webview-early src="./dsh-webview-polyfill.js"></script>'
 const READY_CALL = '(globalThis.__DSH_BOOT_READY__ ??= Promise.withResolvers()).resolve()'
@@ -124,8 +125,32 @@ export function adaptUploadWorker(source) {
           scope.postMessage(update);`)
 }
 
+/** 确认写入抛错时还原可重试状态，成功仍交给原有逻辑回读确认版本。 */
+export function adaptWelcomeNotice(source) {
+  // 只匹配这一处写入和它的清理逻辑。上游改变流程时停止构建，避免误改其他设置。
+  const before = /try\s*\{\s*await this\.scope\.set\(WELCOME_NOTICE_ACK_FIELD,\s*WELCOME_NOTICE_VERSION\);?\s*\}\s*finally\s*\{\s*this\.saving\s*=\s*false;?\s*\}/gu
+  if ([...source.matchAll(before)].length !== 1) {
+    throw new Error('Harness 预览版确认流程已变更，需重新核对兼容转换')
+  }
+  return source.replace(before, `try {
+    await this.scope.set(WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_VERSION);
+  } catch (error) {
+    this.store.update(state => {
+      state.status = "error";
+      state.error = "welcome_save_failed";
+    });
+    return false;
+  } finally {
+    this.saving = false;
+  }`)
+}
+
 async function lowerClient(source, path, packageName) {
   if (source.startsWith(CLASSIC_WRAPPER)) {
+    // 已转换过语法的旧产物也要补一次，重复构建不再改写。
+    if (packageName === SETTINGS_MODELS && !source.includes('"welcome_save_failed"')) {
+      source = adaptWelcomeNotice(source)
+    }
     new Script(source, { filename: path })
     assertClassicModuleSyntax(source)
     return source
@@ -136,6 +161,7 @@ async function lowerClient(source, path, packageName) {
   let input = source
   if (packageName === SESSION_CONTROLLER) input = adaptForkNumber(input)
   if (packageName === FILE_UPLOAD) input = adaptUploadWorker(input)
+  if (packageName === SETTINGS_MODELS) input = adaptWelcomeNotice(input)
   // 先验证输入，避免 esbuild 把不可用的 import() 变成浏览器也无法执行的 require()。
   assertClassicModuleSyntax(input)
   const { code, warnings } = await transformWithEsbuild(input, path, { loader: 'js', target: TARGET })

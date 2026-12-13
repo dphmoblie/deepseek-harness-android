@@ -22,7 +22,7 @@ import {
 } from './webview-compat-contract.mjs'
 import { downlevelCode, downlevelUntilStable } from './downlevel-harness-frontend.mjs'
 import { routeLegacyEntry } from './legacy-webview-entry.mjs'
-import { adaptUploadWorker, patchServer } from './downlevel-runtime-web-clients.mjs'
+import { adaptUploadWorker, adaptWelcomeNotice, patchServer } from './downlevel-runtime-web-clients.mjs'
 
 const appRoot = resolve(import.meta.dirname, '..')
 const harnessScript = readPolyfillScript(
@@ -50,6 +50,7 @@ const SAMPLES = {
   'abortsignal-timeout': 'AbortSignal.timeout(5000)',
   'abortsignal-reason': 'signal.throwIfAborted()',
   'structured-clone': 'const copy = structuredClone(state)',
+  'structured-clone-other': 'structuredClone(buffer, { transfer: [buffer] })',
   weakref: 'const ref = new WeakRef(target)',
   globalthis: 'globalThis.fetch(url)',
   'queue-microtask': 'queueMicrotask(flush)',
@@ -124,6 +125,11 @@ test('覆盖来源分开记：注入脚本、外壳垫片、或没有', () => {
   assert.equal(coverageOf(weakref, { harness: 'WeakRef', shell: 'WeakRef' }), null)
   assert.equal(polyfillCovers(hasOwn, harnessScript), true)
   assert.equal(polyfillCovers(hasOwn, ''), false)
+  const clones = scanUsage('structuredClone(ops); structuredClone(buffer, { transfer: [buffer] })')
+  assert.deepEqual(gapsFor({ hits: clones, baseline: 94, harness: harnessScript })
+    .map(gap => [gap.feature.id, gap.count, gap.covered]), [
+    ['structured-clone', 1, 'harness'], ['structured-clone-other', 1, null],
+  ])
 })
 
 test('android10 基线上，凡是要补的条目都至少有一个守卫（防止加了条目忘了补）', () => {
@@ -229,6 +235,8 @@ test('Harness 双入口共享重写后的模块图和缓存地址', async () => 
     assert.ok(bootstrap >= 0 && bootstrap < route)
     assert.ok(!derived.includes(entry))
     const [modern] = runStartup(startupCode, true)
+    // 有模块能力但也没有原生克隆、性能标记的内核仍须取得经典入口的 core-js。
+    assert.equal(runStartup(startupCode, true, false).at(-1).src, './dsh-android8.js')
     const entryPath = modern.src.slice(2)
     assert.match(entryPath, /^assets\/entry-legacy-[a-f0-9]+\.js$/u)
     const vendorPath = derived.match(/href="\/(assets\/chunks\/vendor-legacy-[a-f0-9]+\.js)"/u)?.[1]
@@ -261,6 +269,7 @@ test('Harness 双入口共享重写后的模块图和缓存地址', async () => 
     const classic = readFileSync(join(output, 'dsh-android8.js'), 'utf8')
     runInNewContext(classic, sandbox)
     assert.equal(sandbox.result.ready, true)
+    assert.equal(runInNewContext('structuredClone([{ path: ["welcomeNoticeVersion"] }])[0].path[0]', sandbox), 'welcomeNoticeVersion')
     assert.equal(sandbox.result.mainUrl, `https://localhost/harness/${entryPath}`)
     assert.equal(await sandbox.result.loadLanguage(), `https://localhost/harness/${dynamicPath}`)
     assert.equal(await sandbox.result.getValue(), 2)
@@ -302,10 +311,10 @@ test('旧 WebView 引导只加载所选入口，旧分支可另载样式', () =>
   assert.throws(() => routeLegacyEntry(index + index, options), /有且只有一个/u)
 })
 
-function runStartup(code, modern) {
+function runStartup(code, modern, canClone = true) {
   const elements = []
   runInNewContext(code, {
-    window: { ResizeObserver: modern ? function ResizeObserver() {} : undefined },
+    window: { ResizeObserver: modern ? function ResizeObserver() {} : undefined, structuredClone: canClone ? structuredClone : undefined },
     document: {
       createElement: tag => ({ tag }),
       head: { appendChild: element => elements.push(element) },
@@ -366,6 +375,46 @@ test('Harness 服务器在早期补丁执行后插入客户端，并可用旧 Pr
   const initial = realm.window.__DSH_BOOT_READY__
   runInNewContext(script, realm)
   assert.equal(realm.window.__DSH_BOOT_READY__, initial)
+})
+
+test('预览版确认同步抛错或异步失败后可重试，只有回读确认成功才完成', async () => {
+  const save = 'await this.scope.set(WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_VERSION)'
+  const envelope = `try{${save}}finally{this.saving=false}`
+  const source = `
+    const WELCOME_NOTICE_ACK_FIELD = 'welcomeNoticeVersion', WELCOME_NOTICE_VERSION = 'v1';
+    async function acknowledge() {
+      this.saving = true;
+      this.store.update(state => { state.status = 'saving'; state.error = null });
+      ${envelope}
+      this.derive();
+      return this.store.getSnapshot().acknowledged;
+    }
+  `
+  for (const input of [source, source.replace(envelope, `try {\n  ${save};\n} finally { this.saving = false; }`)]) {
+    const acknowledge = runInNewContext(adaptWelcomeNotice(input) + '\nacknowledge')
+    const state = { acknowledged: false }
+    let saved = false
+    const target = {
+      store: { update: fn => fn(state), getSnapshot: () => state },
+      scope: {},
+      derive() { state.acknowledged = saved },
+    }
+    for (const fail of [() => { throw new Error('私有详情') }, () => Promise.reject(new Error('私有详情'))]) {
+      target.scope.set = fail
+      assert.equal(await acknowledge.call(target), false)
+      assert.equal(target.saving, false)
+      assert.equal(state.status, 'error')
+      assert.equal(state.error, 'welcome_save_failed')
+      assert.equal(state.acknowledged, false)
+    }
+    target.scope.set = () => true
+    assert.equal(await acknowledge.call(target), false)
+    target.scope.set = (key, value) => { saved = key === 'welcomeNoticeVersion' && value === 'v1' }
+    assert.equal(await acknowledge.call(target), true)
+    assert.equal(state.error, null)
+  }
+  assert.throws(() => adaptWelcomeNotice(source.replace('this.scope.set', 'other.set')), /重新核对/u)
+  assert.throws(() => adaptWelcomeNotice(source + source), /重新核对/u)
 })
 
 test('降级后的上传线程独立执行时仍可回传文件进度', async () => {
