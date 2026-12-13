@@ -7,7 +7,7 @@ import { arriveAtSettingsHome, beforeEachAppTest, bridge, keepAlive, openSetting
  *
  * ## 为什么要拦截 JSX 运行时
  *
- * `App.tsx` 里的十几个视图组件都是**模块内局部函数**，没有导出，也不接受任何注入点，
+ * 外壳的各个视图分布在不同模块，部分仍是模块内局部函数，也没有测量注入点，
  * 所以从测试侧无法直接数到「`SettingsScreen` 这次提交渲染了几次」。React 自带的
  * `Profiler` 只能给出一棵子树的提交耗时，给不出**逐组件**的渲染次数。
  *

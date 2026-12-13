@@ -14,9 +14,14 @@ import { t } from '../i18n'
 import {
   DIAGNOSTIC_LOG_WINDOW_OPTIONS,
   HARNESS_LOG_WINDOW_OPTIONS,
+  type DiagnosticLogState,
   type DiagnosticLogText,
   type HarnessLog,
 } from '../platform/types'
+
+/** 读取中为 undefined，失败为 null；占位值只用于初始化输入，不能显示或提交。 */
+export type DiagnosticRead = DiagnosticLogState | null | undefined
+
 interface HarnessLogPanelProps {
   /** 读取访客进程输出尾部；只在用户展开区块或切换窗口时调用。 */
   loadHarnessLog: (maxBytes?: number) => Promise<HarnessLog>

@@ -1,13 +1,10 @@
-import appMark from './assets/app-mark.png'
 import { readLanguage, saveLanguage, t, useLanguage } from './i18n'
-import { colorMixSupported } from './legacyWebView'
-import { formatByteCount as formatBytes, formatDuration, useDownloadTelemetry } from './downloadTelemetry'
+import { formatByteCount as formatBytes } from './downloadTelemetry'
 import { useHarnessVersionActivity } from './harnessVersionActivity'
 import { PluginSettings } from './components/PluginSettings'
 import { ApplicationPicker } from './components/ApplicationPicker'
 import { VirtualScreenSettings } from './components/VirtualScreenSettings'
-import { AutomationRuleForm } from './components/AutomationRuleForm'
-import type { AutomationRuleDefaults } from './components/AutomationRuleForm'
+import { AutomationRuleForm, type AutomationRuleDefaults } from './components/AutomationRuleForm'
 import { AutomationAppConfigForm } from './components/AutomationAppConfigForm'
 import { AutomationDisclaimer } from './components/AutomationDisclaimer'
 import { AppDisclaimer } from './components/AppDisclaimer'
@@ -19,84 +16,42 @@ import { AppearanceSettings } from './components/AppearanceSettings'
 import { AppOrientationSettings } from './components/AppOrientationSettings'
 import { NavigationBarSetting } from './components/NavigationBarSetting'
 import { SessionManager } from './components/SessionManager'
-import { DiagnosticLogPanel, HarnessLogPanel } from './ui/logs'
+import { DiagnosticLogPanel, HarnessLogPanel, type DiagnosticRead } from './ui/logs'
 import { FilesScreen, type FilesRoot } from './screens/FilesScreen'
 import { AboutSettings } from './screens/AboutSettings'
-import { historyIndex } from './viewHistory'
+import {
+  ROOT_VIEW, viewFromHistoryState, prevViewFromHistoryState, viewFromHash, pushViewEntry,
+  replaceViewEntry, type NavDirection, navDirectionOf,
+} from './viewHistory'
 import { RuntimeSelfCheckPanel } from './screens/RuntimeSelfCheckPanel'
 import { PermissionGuideDialog, RepairDialog, ResetDialog, UpdateDialog } from './screens/Dialogs'
-import { keepAliveGuideResolved, overlayFailureGuide, overlayGuideResolved, type PermissionGuide } from './ui/permissionGuide'
+import {
+  keepAliveGuideResolved, overlayFailureGuide, overlayGuideResolved, type PermissionGuide,
+} from './ui/permissionGuide'
 import { RuntimeVersionsScreen, VersionsPage } from './screens/RuntimeVersionsScreen'
 import {
-  APP_VIEWS, SETTINGS_HOME_ENTRIES, SETTINGS_HOME_GROUPS, SETTINGS_PAGE_META, VERSION_DETAIL_PAGES,
-  VERSION_PAGE_ICONS, isSettingsView, isSupportPage, matchesSettingsHomeQuery, settingsPageOf,
-  type AppView, type SettingsHomeEntry, type SettingsHomeGroup, type SettingsPage,
+  SETTINGS_PAGE_META, VERSION_DETAIL_PAGES, VERSION_PAGE_ICONS, isSettingsView, isSupportPage,
+  settingsPageOf, type AppView, type SettingsPage, isPluginView,
 } from './settingsDirectory'
-import { lazy, Suspense, type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { DeepSeaAtmosphere, WhaleBootStage, WhaleHeroBadge, WhaleProgressTrack, type WhaleMood } from './components/WhaleMascot'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { DeepSeaAtmosphere, WhaleBootStage } from './components/WhaleMascot'
 import { triggerHaptic } from './platform/haptics'
 import { errorMessage, runtimeErrorMessage, type NoticeTone } from './ui/messages'
 import { formatRecordedAt } from './ui/formatTime'
 import {
-  FILES_STORAGE_DIRECTORY_BUSY_ID,
-  STORAGE_DIR_ADD_BUSY_ID,
-  STORAGE_DIR_CANCELLED,
-  storageDirErrorCode,
-  storageDirMessage,
-  storageDirRemoveBusyId,
+  FILES_STORAGE_DIRECTORY_BUSY_ID, STORAGE_DIR_ADD_BUSY_ID, STORAGE_DIR_CANCELLED, storageDirErrorCode,
+  storageDirMessage, storageDirRemoveBusyId,
 } from './ui/storageDir'
 import { PhaseBadge } from './ui/phase'
 import { PHASE_META } from './ui/phaseMeta'
 import {
-  Accessibility,
-  AlertTriangle,
-  ArrowLeft,
-  BellRing,
-  Bot,
-  CheckCircle2,
-  ChevronRight,
-  CloudDownload,
-  Cpu,
-  Database,
-  Download,
-  ExternalLink,
-  Gauge,
-  HardDrive,
-  Image,
-  KeyRound,
-  LogIn,
-  Loader2,
-  LockKeyhole,
-  Palette,
-  Pencil,
-  Play,
-  Plus,
-  Power,
-  RefreshCw,
-  RotateCcw,
-  Rocket,
-  Save,
-  Search,
-  ScrollText,
-  Settings2,
-  Share2,
-  ShieldAlert,
-  ShieldCheck,
-  SlidersHorizontal,
-  ListFilter,
-  Smartphone,
-  Square,
-  SquareTerminal,
-  Trash2,
-  Wifi,
-  Wrench,
-  X,
-  Blocks,
-  ListChecks,
-  MessageSquare,
+  Accessibility, AlertTriangle, ArrowLeft, BellRing, Bot, CheckCircle2, ChevronRight, ExternalLink,
+  Gauge, Image, KeyRound, LogIn, Loader2, LockKeyhole, Palette, Pencil, Play, Plus, Power, RefreshCw,
+  RotateCcw, Rocket, Save, ScrollText, Settings2, Share2, ShieldAlert, ShieldCheck, SlidersHorizontal,
+  Smartphone, Square, SquareTerminal, Trash2, Wifi, X, ListChecks,
 } from 'lucide-react'
 import { Onboarding, ONBOARDING_STORAGE_KEY } from './components/Onboarding'
-import { OnlineRuntimeInstall, type InstallableRelease } from './components/OnlineRuntimeInstall'
+import type { InstallableRelease } from './components/OnlineRuntimeInstall'
 import { FirstRunPermissions, FIRST_RUN_PERMISSIONS_STORAGE_KEY } from './components/FirstRunPermissions'
 import { hasConfiguredModelCredential, MODEL_PROVIDERS } from './modelProviders'
 import { firstCatalogModelId, isValidModelId } from './platform/modelCatalog'
@@ -115,207 +70,35 @@ import { applyShellFontScale, SHELL_FONT_BASELINE_PX } from './shellFont'
 import { acknowledgeAutomationDisclaimer, isAutomationDisclaimerAcknowledged } from './accessibilityDisclaimer'
 import { acknowledgeAppDisclaimer, isAppDisclaimerAcknowledged } from './appDisclaimer'
 import { validateAccessibilityPasswordInput } from './platform/validation'
+import type { SelfCheckOperation, SelfCheckReport } from './runtimeSelfCheck'
 import {
-  type SelfCheckOperation,
-  type SelfCheckReport,
-} from './runtimeSelfCheck'
-import type {
-  DiagnosticLogState,
-  DiagnosticLogText,
-  AccessibilityAutomationAction,
-  AccessibilityAutomationAppConfig,
-  AccessibilityAutomationAppConfigDetail,
-  AccessibilityAutomationRuleInput,
-  AccessibilityAutomationRuleWriteMode,
-  AccessibilityAutomationRun,
-  AccessibilityAutomationRules,
-  AccessibilityAutomationRuns,
-  AccessibilityAutomationRuntime,
-  AccessibilityAutomationState,
-  AccessibilityServiceStatus,
-  AppUpdateChannel,
-  CustomModelProvider,
-  ExternalBrowserState,
-  HarnessLog,
-  KeepAliveState,
-  MailboxDirectoryState,
-  MailboxExportResult,
-  MailboxImportResult,
-  MailboxRoot,
-  MailboxState,
-  ModelCatalogResult,
-  ModelConnectivityResult,
-  ModelProviderId,
-  OverlayBallState,
-  PageNetworkAccess,
-  ProviderApiKeys,
-  RuntimeInstallResult,
-  RuntimePhase,
-  RuntimeProgress,
-  RuntimeSource,
-  RuntimeSettings,
-  RuntimeSettingsUpdate,
-  RuntimeState,
-  ShizukuState,
-  StorageAccessState,
-  StorageDirectoryState,
-  StorageDirsState,
-  TerminalKind,
+  type DiagnosticLogState, type DiagnosticLogText, type AccessibilityAutomationAction,
+  type AccessibilityAutomationAppConfig, type AccessibilityAutomationAppConfigDetail,
+  type AccessibilityAutomationRuleInput, type AccessibilityAutomationRuleWriteMode,
+  type AccessibilityAutomationRun, type AccessibilityAutomationRules, type AccessibilityAutomationRuns,
+  type AccessibilityAutomationRuntime, type AccessibilityAutomationState,
+  type AccessibilityServiceStatus, type AppUpdateChannel, type CustomModelProvider,
+  type ExternalBrowserState, type HarnessLog, type KeepAliveState, type MailboxDirectoryState,
+  type MailboxExportResult, type MailboxImportResult, type MailboxRoot, type MailboxState,
+  type ModelCatalogResult, type ModelConnectivityResult, type ModelProviderId, type OverlayBallState,
+  type ProviderApiKeys, type RuntimeInstallResult, type RuntimePhase, type RuntimeProgress,
+  type RuntimeSource, type RuntimeSettings, type RuntimeSettingsUpdate, type RuntimeState,
+  type ShizukuState, type StorageAccessState, type StorageDirectoryState, type StorageDirsState,
+  DIAGNOSTIC_RETENTION_MAX, DIAGNOSTIC_RETENTION_DEFAULT, DIAGNOSTIC_RETENTION_MIN,
 } from './platform/types'
-
 import {
-  DIAGNOSTIC_RETENTION_MAX,
-  DIAGNOSTIC_RETENTION_DEFAULT,
-  DIAGNOSTIC_RETENTION_MIN,
-} from './platform/types'
-
-const TerminalPanel = lazy(() => import('./components/TerminalPanel').then(module => ({ default: module.TerminalPanel })))
-
-/**
- * 主视图：外壳历史栈的栈底，应用启动时也总是落在这里。
- *
- * 回到主视图之后再按返回键，WebView 已经没有可回退的历史（canGoBack() 为 false），
- * 原生侧据此把任务退到后台，而不是结束应用；从设置二级页到主视图的每一级都能原路退回。
- */
-const ROOT_VIEW: AppView = 'conversation'
-
-/** 写进 history.state 的视图字段名。 */
-const VIEW_STATE_KEY = 'dshView'
-/** 写进 history.state 的前序视图字段名，用于前进/后退后仍能识别上一条历史记录。 */
-const PREV_VIEW_STATE_KEY = 'dshPrevView'
-
-function isAppView(value: unknown): value is AppView {
-  return typeof value === 'string' && (APP_VIEWS as string[]).includes(value)
-}
-
-/** 只认本应用写入的历史状态：其它来源（含 null）一律视为未知，不把外部状态当成视图。 */
-function viewFromHistoryState(state: unknown): AppView | null {
-  if (typeof state !== 'object' || state === null) return null
-  const value = (state as Record<string, unknown>)[VIEW_STATE_KEY]
-  return isAppView(value) ? value : null
-}
-
-function prevViewFromHistoryState(state: unknown): AppView | null {
-  if (typeof state !== 'object' || state === null) return null
-  const value = (state as Record<string, unknown>)[PREV_VIEW_STATE_KEY]
-  return isAppView(value) ? value : null
-}
-
-/** 当前地址去掉片段后的部分：主视图回写历史时用它，避免把上一个视图的片段留在地址栏里。 */
-function currentPath(): string {
-  return `${window.location.pathname}${window.location.search}`
-}
-
-/**
- * 视图与地址片段的唯一映射：主视图保持根地址干净，其余视图用 `#视图名`。
- * 地址与视图一一对应，回退或前进后不会出现「界面在一级、地址还停在二级」。
- */
-function viewAddress(view: AppView): string {
-  return view === ROOT_VIEW ? currentPath() : `#${view}`
-}
-
-function viewFromHash(hash: string): AppView | null {
-  const value = hash.startsWith('#') ? hash.slice(1) : hash
-  return isAppView(value) ? value : null
-}
-
-/**
- * 导航入口：切换视图时必须同时写一条历史记录。
- *
- * 外壳过去只改 React 状态，WebView 里不存在任何可回退的历史（canGoBack() 恒为 false），
- * Android 的返回键与返回手势抵达时 Capacitor 外壳会直接结束 Activity —— 用户看到的就是
- * 「在设置二级页按返回直接退出应用」。写入历史后，返回键先回退到上一条记录，
- * 再由 popstate 把视图恢复成上一级。
- */
-function pushViewEntry(view: AppView, prev: AppView | null = null): void {
-  const index = (historyIndex(window.history.state) ?? 0) + 1
-  window.history.pushState(viewEntry(view, prev, index), '', viewAddress(view))
-}
-
-function viewEntry(view: AppView, prev: AppView | null, index: number) {
-  return {
-    [VIEW_STATE_KEY]: view,
-    ...(prev === null ? {} : { [PREV_VIEW_STATE_KEY]: prev }),
-    dshIndex: index,
-  }
-}
-
-/**
- * 把当前这条历史记录校正成指定视图（不新增记录）。
- *
- * 用于首屏对齐，以及回退到无法识别的记录（如 WebView 恢复历史、外部写入）时把地址
- * 拉回视图，保证两者的对应关系在任何时刻都成立。
- */
-function replaceViewEntry(view: AppView, prev: AppView | null = null): void {
-  const index = historyIndex(window.history.state) ?? 0
-  window.history.replaceState(viewEntry(view, prev, index), '', viewAddress(view))
-}
-
+  PENDING_ARCHITECTURE, runnerIssueMessage, runtimeInstalled, PAGE_NETWORK_ACCESS_OPTIONS,
+} from './ui/runtimeStatus'
+import { AppSidebar, BottomNavigation, Brand } from './components/AppNavigation'
+import { ConversationScreen } from './screens/ConversationScreen'
+import { EnvironmentScreen } from './screens/EnvironmentScreen'
+import { TerminalScreen } from './screens/TerminalScreen'
+import { SettingsHomeScreen } from './screens/SettingsHomeScreen'
 
 interface Notice {
   id: number
   message: string
   tone: NoticeTone
-}
-
-
-/**
- * 内置 PRoot 运行器唯一支持的 ABI。
- *
- * 与原生 `RuntimeStore.RUNNER_ABI`（`android/.../runtime/RuntimeStore.kt`）以及
- * `android/app/build.gradle` 的 `abiFilters 'arm64-v8a'` 是同一个值：三处改一处就得同时改。
- */
-const RUNNER_ABI = 'arm64-v8a'
-
-/** 首次状态还没回来时的架构占位值（即 `EMPTY_RUNTIME.architecture`），不是真实读数。 */
-const PENDING_ARCHITECTURE = '检测中'
-
-/**
- * 「缺少本机运行组件」的两类原因。
- *
- * 原生 `RuntimeStore.runnerAvailable()` 只回一个布尔，失败分支有两处：设备首选 ABI 不是
- * arm64-v8a，或者 APK 的 `nativeLibraryDir` 里缺 `libdsh_proot.so` / `libdsh_proot_loader.so`。
- * 两者的处置完全相反——前者换安装包毫无用处、只能换设备；后者必须换官方安装包——所以不能
- * 合成一句「请安装支持当前 arm64 设备的新版应用」：在架构不符的设备上，那句话只会把用户
- * 推去找一个永远不会存在的安装包。
- *
- * 前端已经拿到了 `architecture`（原生取 `Build.SUPPORTED_ABIS.first()`），因此不用改原生
- * 协议就能分开。状态还没到位时返回 `null`：占位架构不能替用户断言原因。
- */
-function runnerIssue(runtime: RuntimeState): 'abi' | 'library' | null {
-  if (runtime.runnerAvailable) return null
-  if (runtime.architecture === RUNNER_ABI) return 'library'
-  if (runtime.architecture === PENDING_ARCHITECTURE) return null
-  return 'abi'
-}
-
-/** 运行组件不可用时的说明：按原因给出真正能做的下一步。 */
-function runnerIssueMessage(runtime: RuntimeState): string {
-  return runnerIssue(runtime) === 'abi'
-    ? t("这台设备的首选 CPU 架构是 {0}，内置 PRoot 运行器只有 arm64-v8a 版本；换装新版应用不会改变这一点。", runtime.architecture)
-    : t("这个安装包里没有可用的 PRoot 运行器（libdsh_proot.so / libdsh_proot_loader.so 缺失或不可读）。请安装官方发布的 arm64 安装包。")
-}
-
-/** 环境详情里「运行组件」那一行的值：不可用时带上原因，别只留一个「不可用」。 */
-function runnerStatusLabel(runtime: RuntimeState): string {
-  if (runtime.runnerAvailable) return t("可用")
-  switch (runnerIssue(runtime)) {
-    case 'abi': return t("不可用（设备架构不是 arm64-v8a）")
-    case 'library': return t("不可用（安装包缺少运行器）")
-    default: return t("不可用")
-  }
-}
-
-/**
- * 错误文案后面的原始错误码。
- *
- * 前端只登记了原生全部受控码的一部分，命中不了就落到「运行环境操作失败，请重试；若仍然失败，
- * 请查看「诊断与日志」。」这句通用文案上，用户照着截图反馈时也说不清是哪一条。把码原样附在
- * 后面，下一次报障就能直接定位（诊断日志里的 `RUNTIME_PHASE|phase=error|code=…` 同一口径）。
- */
-function RuntimeErrorCode({ code }: { code: string | undefined }) {
-  if (code === undefined) return null
-  return <> <code className="error-code">{code}</code></>
 }
 
 const EMPTY_RUNTIME: RuntimeState = {
@@ -344,8 +127,6 @@ const EMPTY_KEEP_ALIVE: KeepAliveState = {
   lastIntent: 'unknown',
 }
 
-/** 读取中为 undefined，失败为 null；占位值只用于初始化输入，不能显示或提交。 */
-type DiagnosticRead = DiagnosticLogState | null | undefined
 const EMPTY_DIAGNOSTIC: DiagnosticLogState = {
   enabled: false,
   retentionDays: DIAGNOSTIC_RETENTION_DEFAULT,
@@ -467,7 +248,6 @@ function recheckForegroundServiceAfterSettle<T>(read: () => Promise<T>, onSettle
   }, FOREGROUND_SERVICE_SETTLE_MS)
 }
 
-
 function mergeRuntimeProgress(state: RuntimeState, progress: RuntimeProgress): RuntimeState {
   return {
     ...state,
@@ -507,7 +287,6 @@ function sameSnapshot<T extends object>(previous: T, next: T): boolean {
   return true
 }
 
-
 /**
  * 剔除「已经落盘且没再改过」的凭据条目。
  *
@@ -523,7 +302,6 @@ function omitSettled(current: Record<string, string>, settled: Record<string, st
   return next
 }
 
-
 /**
  * 从桥调用抛出的异常里取出原生错误码；取不到就回 `undefined`。
  *
@@ -537,16 +315,6 @@ function bridgedRuntimeCode(error: unknown): string | undefined {
   if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
   const code = error.code
   return typeof code === 'string' ? code : undefined
-}
-
-function Brand() {
-  return (
-    <div className="brand" aria-label="DeepSeek Harness">
-      <span className="brand-symbol" aria-hidden="true"><img src={appMark} alt="" width={26} height={26} /></span>
-      <span className="brand-name">deepseek</span>
-      <span className="brand-badge">HARNESS</span>
-    </div>
-  )
 }
 
 // 读取之前的占位状态：什么都还没读到，因此列表空、密码标记为未设置。
@@ -595,121 +363,6 @@ function formatElapsedSinceBoot(atMs: number): string {
 /** 一条运行记录的结果标签：受控码的中文说明优先，读不懂就显示原始码（绝不改写成「已跳过」）。 */
 function automationRunLabel(run: AccessibilityAutomationRun): string {
   return run.message ?? run.code
-}
-
-interface AppSidebarProps {
-  activeView: AppView
-  onNavigate: (view: AppView) => void
-}
-
-function isPluginView(view: AppView): boolean {
-  return view === 'plugins' || view === 'plugins-import'
-}
-
-type NavDirection = 'none' | 'tab' | 'forward' | 'back'
-
-function viewDepth(view: AppView): number {
-  if (view === 'conversation' || view === 'plugins' || view === 'settings') return 0
-  const page = settingsPageOf(view)
-  if (page !== null) return SETTINGS_PAGE_META[page].parent === undefined ? 1 : 2
-  return 1
-}
-
-function navDirectionOf(from: AppView, to: AppView): NavDirection {
-  if (from === to) return 'none'
-  const fromDepth = viewDepth(from)
-  const toDepth = viewDepth(to)
-  if (fromDepth === 0 && toDepth === 0) return 'tab'
-  if (toDepth > fromDepth) return 'forward'
-  if (toDepth < fromDepth) return 'back'
-  return 'forward'
-}
-
-/**
- * 外壳导航轨道：窄屏保留图标，宽屏显示文字。
- *
- * 入口只负责切换外壳视图，真正的 Harness 会话仍由运行时页面管理；
- * 因此侧栏不会把会话正文、凭据或终端输出放进 DOM。
- */
-function AppSidebar({ activeView, onNavigate }: AppSidebarProps) {
-  // 「版本管理」也归在设置轨道高亮里：它是从设置首页进入的一级页，底部导航不该看起来像「没进设置」。
-  // 「文件管理」与「版本管理」是从设置首页进入的一级页：底部导航/侧栏仍算在设置里，
-  // 否则用户进到这两页会觉得「我没在设置里」。
-  const settingsActive = isSettingsView(activeView) || activeView === 'environment' || activeView === 'terminal' || activeView === 'files' || activeView === 'companion'
-  const item = (view: AppView, label: string, icon: ReactNode, active: boolean, className = '') => (
-    <button
-      className={`sidebar-item ${active ? 'is-active' : ''} ${className}`}
-      type="button"
-      aria-label={t(label)}
-      aria-current={active ? 'page' : undefined}
-      title={t(label)}
-      onClick={() => {
-        if (!active) triggerHaptic('light')
-        onNavigate(view)
-      }}
-    >
-      {icon}<span>{t(label)}</span>
-    </button>
-  )
-
-  return (
-    <aside className="app-sidebar" aria-label={t('应用导航')}>
-      <button
-        className={`sidebar-mark ${activeView === 'sessions' ? 'is-active' : ''}`}
-        type="button"
-        aria-label={t('会话管理')}
-        aria-current={activeView === 'sessions' ? 'page' : undefined}
-        title={t('会话管理')}
-        onClick={() => {
-          if (activeView !== 'sessions') triggerHaptic('light')
-          onNavigate('sessions')
-        }}
-      >
-        <img className="app-mark" src={appMark} alt="" width={26} height={26} />
-        <span>{t('会话')}</span>
-      </button>
-      <nav className="sidebar-nav">
-        {item('conversation', '对话', <MessageSquare size={20} />, activeView === 'conversation')}
-        {item('plugins', '插件管理', <Blocks size={20} />, isPluginView(activeView))}
-      </nav>
-      <div className="sidebar-bottom">
-        {item('settings', '应用设置', <Settings2 size={20} />, settingsActive)}
-      </div>
-    </aside>
-  )
-}
-
-/** 手机横竖屏使用底部导航；会话管理由页头鲸鱼入口打开。 */
-function BottomNavigation({ activeView, onNavigate }: AppSidebarProps) {
-  const items: { view: AppView; label: string; icon: ReactNode; active: boolean }[] = [
-    { view: 'conversation', label: '首页', icon: <MessageSquare size={20} />, active: activeView === 'conversation' || activeView === 'sessions' },
-    { view: 'plugins', label: '插件', icon: <Blocks size={20} />, active: isPluginView(activeView) },
-    { view: 'settings', label: '设置', icon: <Settings2 size={20} />, active: isSettingsView(activeView) || activeView === 'environment' || activeView === 'terminal' || activeView === 'files' || activeView === 'companion' },
-  ]
-  return (
-    <nav className="bottom-navigation" aria-label={t('底部导航')}>
-      {items.map(item => (
-        <button key={item.view} type="button" className={`bottom-navigation-item ${item.active ? 'is-active' : ''}`}
-          aria-label={t(item.label)} title={t(item.label)} aria-current={item.active ? 'page' : undefined}
-          onClick={() => {
-            if (!item.active) triggerHaptic('light')
-            onNavigate(item.view)
-          }}>
-          {item.icon}
-          <span>{t(item.label)}</span>
-        </button>
-      ))}
-    </nav>
-  )
-}
-
-
-function runtimeInstalled(runtime: RuntimeState): boolean {
-  return runtime.installedVersion !== undefined || ['ready', 'running', 'stopping'].includes(runtime.phase)
-}
-
-function runtimeTransitioning(runtime: RuntimeState): boolean {
-  return ['preparing', 'downloading', 'verifying', 'extracting'].includes(runtime.phase)
 }
 
 /** 通知权限显示文案；三种状态都由原生端给出，前端不猜测系统行为。 */
@@ -797,705 +450,10 @@ function withBridgeTimeout<T>(promise: Promise<T>, milliseconds: number): Promis
   })
 }
 
-interface ConversationScreenProps {
-  busy: string | null
-  /** Harness 版本安装/切换还在跑：原生侧会一直持有生命周期锁，此时不能放启动请求进去排队。 */
-  harnessVersionBusy: boolean
-  settingsRestarting: boolean
-  keepAlive: KeepAliveState
-  runtime: RuntimeState
-  onInstall: () => void
-  onLaunch: () => void
-  onOpenSession: (sessionId?: string) => void
-  /** 启动卡片上那一格按需求从「应用设置」换成「停止」：只管停 Harness 服务。 */
-  onStop: () => void
-  onOpenTerminal: () => void
-  onlineUpdateAvailable: boolean
-  onUpdate: () => void
-}
-
-function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, settingsRestarting, onInstall, onLaunch, onOpenSession, onStop, onOpenTerminal, onlineUpdateAvailable, onUpdate }: ConversationScreenProps) {
-  const installed = runtimeInstalled(runtime)
-  const transitioning = runtimeTransitioning(runtime)
-  const updateAvailable = installed && (runtime.updateAvailable || onlineUpdateAvailable) && !transitioning
-  const progress = runtime.totalBytes > 0
-    ? Math.min(100, Math.round((runtime.downloadedBytes / runtime.totalBytes) * 100))
-    : 0
-  // 门屏是「用户最容易怀疑卡死」的地方：阶段切换会重置字节口径，以 phase 作为分段键。
-  const downloadTelemetry = useDownloadTelemetry(runtime.downloadedBytes, runtime.totalBytes, transitioning, runtime.phase)
-  // 自动启动已移除，开机后空闲停在门屏才是常态。若空闲也沿用「正在打开」，
-  // 用户会以为界面卡在启动流程里；只有用户真的点了「打开对话」才该说「正在…」。
-  const launchingHarness = busy === 'launch'
-  // 「已就绪」与「已在运行」要分开说：服务已经跑起来时再讲「打开时才启动」是错的，
-  // 而这句话恰恰是用户判断「点了以后要不要等」的依据。
-  const serviceRunning = runtime.phase === 'running'
-  // 停止要几秒，期间打开按钮是禁用的：此时还写「点击「打开对话」开始」，用户点了没反应。
-  const stoppingHarness = busy === 'stop'
-  // Harness 版本安装/切换与启动共用原生生命周期锁：期间启动请求不再排队（原生会直接拒绝），
-  // 界面也必须提前禁用，否则用户只会看到一条「操作正在进行」的错误。
-  const versionBusy = harnessVersionBusy
-  const whaleMood: WhaleMood = busy === 'launch' || transitioning || versionBusy || settingsRestarting
-    ? 'busy'
-    : runtime.phase === 'error'
-      ? 'error'
-      : serviceRunning
-        ? 'running'
-        : installed
-          ? 'ready'
-          : 'idle'
-
-  return (
-    <div className="screen conversation-gate">
-      {/* 运行阶段徽章只保留页头那一处：同一屏里重复两个相同状态纯属噪声。 */}
-      <div className="screen-heading">
-        <div>
-          <p className="eyebrow">{t("Harness 对话")}</p>
-          <h1>{versionBusy ? t("正在处理版本") : runtime.phase === 'error' ? t("运行环境出现问题") : installed ? (launchingHarness ? t("正在进入对话") : stoppingHarness ? t("正在停止运行环境") : t("对话已就绪")) : t("准备运行环境")}</h1>
-        </div>
-      </div>
-
-      <section className="launch-panel" data-phase={whaleMood}>
-        <span className="launch-panel-sheen" aria-hidden="true" />
-        <WhaleHeroBadge mood={whaleMood} />
-        <div className="launch-copy">
-          <h2>
-            {settingsRestarting
-              ? t("正在重启 Harness")
-              : versionBusy
-              ? t("版本操作进行中")
-              : runtime.phase === 'error'
-              ? installed
-                ? t("运行环境启动失败")
-                : t("安装未完成")
-              : transitioning
-              ? t(PHASE_META[runtime.phase].label)
-              : installed
-                ? launchingHarness
-                  ? t("正在打开 Harness 对话")
-                  : stoppingHarness
-                    ? t("正在停止本机服务")
-                    : serviceRunning
-                      ? t("点击「打开对话」进入对话")
-                      : t("点击「打开对话」开始")
-                : t("首次使用需要准备运行环境")}
-          </h2>
-          {!settingsRestarting && <p>
-            {versionBusy
-              ? t("版本操作完成后才能打开对话，请等待当前操作结束。")
-              : runtime.phase === 'error'
-              ? <>{runtimeErrorMessage(runtime.errorCode)}<RuntimeErrorCode code={runtime.errorCode} /></>
-              : transitioning
-              ? `${formatBytes(runtime.downloadedBytes)} / ${formatBytes(runtime.totalBytes)}`
-              : installed
-                ? launchingHarness
-                  ? t("正在启动本机服务并进入对话…")
-                  : stoppingHarness
-                    ? t("停止完成后即可重新打开对话。")
-                    : serviceRunning
-                      ? t("本机服务正在运行，打开后即可继续对话。")
-                      : t("打开对话时才会启动本机服务。")
-                : t("安装时会校验运行时完整性；从网络下载的，中断后可以继续。")}
-          </p>}
-        </div>
-
-        {transitioning && (
-          <div className="download-progress gate-progress" aria-live="polite">
-            <div className="progress-copy"><span>{t(PHASE_META[runtime.phase].label)}</span><strong>{runtime.totalBytes > 0 ? `${progress}%` : t("处理中")}</strong></div>
-            <WhaleProgressTrack progress={progress} indeterminate={runtime.totalBytes <= 0} />
-            <div className="progress-detail progress-telemetry">
-              <span>{t("已用 {0}", formatDuration(downloadTelemetry.elapsedMs))}</span>
-              {downloadTelemetry.speedBytesPerSec > 0 && (
-                <span>{t("速度 {0}/秒", formatBytes(downloadTelemetry.speedBytesPerSec))}</span>
-              )}
-              {downloadTelemetry.etaMs !== null && (
-                <span>{t("剩余约 {0}", formatDuration(downloadTelemetry.etaMs))}</span>
-              )}
-            </div>
-            {runtime.phase === 'downloading' && downloadTelemetry.stalled && (
-              <div className="progress-note">{t("网络较慢，正在等待数据…")}</div>
-            )}
-          </div>
-        )}
-
-        <div className="launch-actions">
-          {/*
-            运行组件不可用时**不禁用**这几个按钮：禁用后界面只剩一句提示，用户点不动任何东西，
-            也拿不到原因（真机反馈：卡片说「请重试」，按钮却是灰的）。改成可点，由
-            requestRuntimeInstall()/repairRuntime() 的守卫当场按原因说明为什么装不了。
-          */}
-          {!installed && !transitioning && (
-            <button className="button button-primary button-cta-glow" type="button" onClick={onInstall} disabled={busy !== null || versionBusy}>
-              {busy === 'install' ? <Loader2 className="spin" size={18} /> : <Download size={18} />}
-              {runtime.phase === 'error' ? t("重试安装") : t("安装运行环境")}
-            </button>
-          )}
-          {updateAvailable && (
-            <button className="button button-primary button-cta-glow" type="button" onClick={onUpdate} disabled={busy !== null || versionBusy || settingsRestarting || runtime.phase === 'running' || runtime.phase === 'stopping'}>
-              {busy === 'runtime-update-check'
-                ? <><Loader2 className="spin" size={18} />{t("正在检查可用版本…")}</>
-                : <><RefreshCw size={18} />{t("更新运行环境")}</>}</button>
-          )}
-          {installed && !transitioning && busy !== 'launch' && (
-            <button className="button button-primary button-cta-glow" type="button" onClick={() => onLaunch()} disabled={busy !== null || versionBusy || settingsRestarting}>
-              <Play size={18} fill="currentColor" />{t("打开对话")}</button>
-          )}
-          {runtime.phase === 'error' && installed && (
-            <button className="button button-secondary" type="button" onClick={onOpenTerminal} disabled={busy !== null || versionBusy}>
-              <SquareTerminal size={18} />{t("打开终端排查")}</button>
-          )}
-          {/* 这一格是「停止 Harness 服务」：应用设置入口在顶部图标与底部导航里都有，
-              不必占着启动卡片的重心；没在跑的时候不摆一个按不动的停止键。 */}
-          {runtime.phase === 'running' && (
-            <button className="button button-secondary" type="button" onClick={onStop} disabled={busy !== null || versionBusy}>
-              <Square size={18} />{t("停止")}</button>
-          )}
-        </div>
-      </section>
-
-      {keepAlive.reconnectRequired && !transitioning && (
-        <div className="inline-alert warning" role="alert">
-          <AlertTriangle size={19} />
-          <div>
-            <strong>{t("需要重新连接")}</strong>
-            <span>{t("应用进程已被系统结束，当前连接已失效。请重新连接以启动 Harness。")}</span>
-          </div>
-          <button className="button button-primary compact-button" type="button" onClick={() => onLaunch()} disabled={busy !== null || versionBusy || settingsRestarting || !installed}>
-            {busy === 'launch' ? <Loader2 className="spin" size={18} /> : <RefreshCw size={18} />}{t("重新连接")}
-          </button>
-        </div>
-      )}
-
-      {/* 两种原因的下一步不同，所以这里不能再用一条合并文案；详见 runnerIssue()。 */}
-      {runnerIssue(runtime) !== null && (
-        <div className="inline-alert warning" role="alert">
-          <AlertTriangle size={19} />
-          <div><strong>{t("缺少本机运行组件")}</strong><span>{runnerIssueMessage(runtime)}</span></div>
-        </div>
-      )}
-      {installed && !transitioning && <SessionManager embedded disabled={busy !== null || versionBusy || settingsRestarting} onBack={() => undefined} onOpenHarness={onOpenSession} />}
-    </div>
-  )
-}
-
-/**
- * 页面网络访问的四档；HTTP 与 HTTPS 各自独立。
- *
- * 文案与 `HarnessPageNetworkPolicy` 的行为一一对应；改动档位时两边要一起改，
- * 否则用户在设置里看到的描述会与真实放行范围不符。
- */
-const PAGE_NETWORK_ACCESS_OPTIONS: Array<{ value: PageNetworkAccess; label: string; hint: string }> = [
-  { value: 'app', label: '仅本应用内', hint: '仅访问本机 Harness 与插件市场' },
-  { value: 'https', label: '允许 HTTPS 连接', hint: '额外允许 HTTPS 资源，不开放明文 HTTP' },
-  // 这一档只放开明文：公网 https 仍然拒绝，想放得全得选下一档。
-  { value: 'http', label: '允许 HTTP 连接', hint: '额外允许明文 HTTP，不含公网 HTTPS' },
-  { value: 'all', label: '全部网络连接', hint: '额外允许 HTTP 和 HTTPS 资源，不允许页面跳转到外部网站' },
-]
-
-function pageNetworkAccessLabel(value: PageNetworkAccess | undefined): string {
-  const fallback = PAGE_NETWORK_ACCESS_OPTIONS[0]
-  return (PAGE_NETWORK_ACCESS_OPTIONS.find(option => option.value === (value ?? 'app')) ?? fallback).label
-}
-
-interface EnvironmentScreenProps {
-  busy: string | null
-  bundledSource: boolean
-  /** Harness 版本长操作进行中：启动/修复都会排在它的生命周期锁后面，必须先挡住。 */
-  harnessVersionBusy: boolean
-  settingsRestarting: boolean
-  runtime: RuntimeState
-  suggestedRelease?: InstallableRelease
-  onBack: () => void
-  onInstall: () => void
-  onInstallOnline: (source: RuntimeSource, version: string) => void
-  onReset: () => void
-  onRepair: () => void
-  onStart: () => void
-  onStop: () => void
-  onUpdate: () => void
-  pageNetworkAccess?: PageNetworkAccess
-}
-
 interface RuntimeUpdateSuggestion {
   installedVersion: string
   release: InstallableRelease
 }
-
-function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, suggestedRelease, settingsRestarting, onBack, onInstall, onInstallOnline, onReset, onRepair, onStart, onStop, onUpdate, pageNetworkAccess }: EnvironmentScreenProps) {
-  const inProgress = ['preparing', 'downloading', 'verifying', 'extracting'].includes(runtime.phase)
-  const installed = runtimeInstalled(runtime)
-  const repairUnavailable = ['RUNTIME_VERSION_MISSING', 'RUNTIME_SOURCE_NEEDED', 'RUNTIME_REPAIR_UNAVAILABLE', 'RUNTIME_LIBRARY_VERSION_MISSING', 'ARCHIVE_DIGEST_MISMATCH', 'MANIFEST_INVALID', 'MANIFEST_DIGEST_MISMATCH'].includes(runtime.errorCode ?? '')
-  /**
-   * 修复只在「运行环境已停下、且没有长操作」时出现。
-   *
-   * npm 安装 Harness 期间 `runtime.phase` 仍是 `ready`，但它并不是可操作的空闲态：
-   * 修复与启动都会排在原生生命周期锁后面。按钮若还在，用户点下去只会等到安装结束。
-   */
-  const canRepair = installed && !inProgress && runtime.phase !== 'running' && runtime.phase !== 'stopping' && !harnessVersionBusy
-  const progress = runtime.totalBytes > 0
-    ? Math.min(100, Math.round((runtime.downloadedBytes / runtime.totalBytes) * 100))
-    : 0
-
-  const measurableProgress = ['preparing', 'downloading', 'extracting'].includes(runtime.phase) && runtime.totalBytes > 0
-  // 阶段切换（下载→校验→安装）会更换字节口径，按 phase 分段计时计速。
-  const downloadTelemetry = useDownloadTelemetry(runtime.downloadedBytes, runtime.totalBytes, inProgress, runtime.phase)
-  // 速度/ETA 只在真有字节流的两段展示；preparing 读本地、verifying 算哈希，给速度反而误导。
-  const showTransferRate = runtime.phase === 'downloading' || runtime.phase === 'extracting'
-  const steps: Array<{ id: string; label: string }> = [
-    { id: 'acquire', label: bundledSource ? t("读取") : t("下载") },
-    { id: 'verify', label: t("校验") },
-    { id: 'install', label: t("安装") },
-    { id: 'ready', label: t("就绪") },
-  ]
-  const currentStep = installed
-    ? 3
-    : runtime.phase === 'preparing' || runtime.phase === 'downloading'
-      ? 0
-      : runtime.phase === 'verifying'
-        ? 1
-        : runtime.phase === 'extracting'
-          ? 2
-          : -1
-
-  return (
-    <div className="screen environment-screen">
-      <div className="screen-heading management-heading">
-        <div>
-          <p className="eyebrow">{t("应用管理")}</p>
-          <h1>{t("Ubuntu 运行时")}</h1>
-        </div>
-        <div className="heading-actions">
-          <PhaseBadge phase={runtime.phase} />
-          <button className="icon-button" type="button" aria-label={t("返回设置")} title={t("返回设置")} onClick={onBack}><ArrowLeft size={19} /></button>
-        </div>
-      </div>
-
-      <section className="runtime-overview">
-        <div className="runtime-title-row">
-          <span className="runtime-logo" aria-hidden="true"><img src={appMark} alt="" width={34} height={34} /></span>
-          <div>
-            <h2>Ubuntu 24.04</h2>
-            <p>{runtime.installedVersion === undefined ? t("等待安装") : t("运行时 {0}", runtime.installedVersion)}</p>
-          </div>
-        </div>
-
-        {inProgress && (
-          <div className="download-progress" aria-live="polite">
-            <div className="progress-copy">
-              <span>{t(PHASE_META[runtime.phase].label)}</span>
-              <strong>{measurableProgress ? `${progress}%` : t("处理中")}</strong>
-            </div>
-            <WhaleProgressTrack progress={progress} indeterminate={!measurableProgress} />
-            <div className="progress-detail">
-              <span>{formatBytes(runtime.downloadedBytes)}</span>
-              <span>{formatBytes(runtime.totalBytes)}</span>
-            </div>
-            <div className="progress-detail progress-telemetry">
-              <span>{t("已用 {0}", formatDuration(downloadTelemetry.elapsedMs))}</span>
-              {showTransferRate && downloadTelemetry.speedBytesPerSec > 0 && (
-                <span>{t("速度 {0}/秒", formatBytes(downloadTelemetry.speedBytesPerSec))}</span>
-              )}
-              {showTransferRate && downloadTelemetry.etaMs !== null && (
-                <span>{t("剩余约 {0}", formatDuration(downloadTelemetry.etaMs))}</span>
-              )}
-            </div>
-            {runtime.phase === 'downloading' && downloadTelemetry.stalled && (
-              <div className="progress-note">{t("网络较慢，正在等待数据…")}</div>
-            )}
-          </div>
-        )}
-
-        <div className="install-steps" aria-label={t("安装阶段")}>
-          {steps.map((step, index) => {
-            const complete = installed || currentStep > index
-            const active = currentStep === index && !installed
-            return (
-              <div className={`install-step ${complete ? 'complete' : ''} ${active ? 'active' : ''}`} key={step.id}>
-                <span>{complete ? <CheckCircle2 size={17} /> : index + 1}</span>
-                <small>{t(step.label)}</small>
-              </div>
-            )
-          })}
-        </div>
-
-        <div className="runtime-actions">
-          {!installed && !inProgress && (
-            <button className="button button-primary" type="button" onClick={onInstall} disabled={busy !== null || harnessVersionBusy}>
-              {busy === 'install' ? <Loader2 className="spin" size={18} /> : <CloudDownload size={18} />}
-              {bundledSource ? t("安装内置环境") : t("下载并安装")}
-            </button>
-          )}
-          {runtime.updateAvailable && installed && !inProgress && (
-            <button className="button button-primary" type="button" onClick={onUpdate} disabled={busy !== null || harnessVersionBusy || runtime.phase === 'running'}>
-              <RefreshCw size={18} />{runtime.phase === 'running' ? t("停止后更新") : t("更新运行环境")}
-            </button>
-          )}
-          {runtime.phase === 'ready' && (
-            <button className="button button-primary" type="button" onClick={onStart} disabled={busy !== null || harnessVersionBusy || settingsRestarting}>
-              {busy === 'launch' ? <Loader2 className="spin" size={18} /> : <Play size={18} fill="currentColor" />}
-              {t("启动")}</button>
-          )}
-          {runtime.phase === 'running' && (
-            <button className="button button-secondary" type="button" onClick={onStop} disabled={busy !== null || harnessVersionBusy}>
-              {busy === 'stop' ? <Loader2 className="spin" size={18} /> : <Power size={18} />}
-              {t("停止")}</button>
-          )}
-          {canRepair && (
-            <button className="button button-secondary" type="button" onClick={onRepair} disabled={busy !== null || repairUnavailable}>
-              <Wrench size={18} />
-              {t("保留数据修复")}</button>
-          )}
-          {(installed || runtime.phase === 'error') && (
-            <button className="button button-danger-quiet" type="button" onClick={onReset} disabled={busy !== null || harnessVersionBusy}>
-              <RotateCcw size={18} />
-              {t("重置环境")}</button>
-          )}
-        </div>
-        <OnlineRuntimeInstall key={suggestedRelease?.version} mode={installed ? 'update' : 'install'} initialRelease={suggestedRelease} disabled={busy !== null || inProgress || harnessVersionBusy || settingsRestarting || runtime.phase === 'running' || runtime.phase === 'stopping' || !runtime.runnerAvailable} onInstall={onInstallOnline} />
-        {harnessVersionBusy && (
-          <p className="settings-note" role="status">
-            <Loader2 className="spin" size={16} /> {t("版本操作正在进行，完成前不能启动、修复或重置运行环境。")}
-          </p>
-        )}
-      </section>
-
-      {runtime.updateAvailable && installed && (
-        <div className="inline-alert warning" role="alert">
-          <AlertTriangle size={19} />
-          <div><strong>{t("安装包内置的运行环境有更新")}</strong><span>{t("更新会替换 Ubuntu 运行时的系统目录。你的整个用户空间 /root（会话、模型密钥、Harness 设置、附件、技能、插件、工作区文件，以及你自己在 /root 下建的目录）都会保留；旧令牌与旧脚本不会搬回，撞名没搬回的项会留在「数据保留」里可取回。")}</span></div>
-        </div>
-      )}
-
-      {runtime.phase === 'error' && (
-        <div className="inline-alert danger" role="alert">
-          <AlertTriangle size={19} />
-          <div><strong>{installed ? t("运行环境启动失败") : t("安装未完成")}</strong><span>{runtimeErrorMessage(runtime.errorCode)}<RuntimeErrorCode code={runtime.errorCode} /></span></div>
-        </div>
-      )}
-
-      <section className="detail-section" aria-labelledby="environment-details">
-        <h2 id="environment-details">{t("环境详情")}</h2>
-        <div className="detail-list">
-          <div className="detail-row"><span><Cpu size={18} />{t("架构")}</span><strong>{t(runtime.architecture)}</strong></div>
-          <div className="detail-row"><span><Database size={18} />{t("运行时大小")}</span><strong>{formatBytes(runtime.totalBytes)}</strong></div>
-          <div className="detail-row"><span><Gauge size={18} />{t("运行组件")}</span><strong>{runnerStatusLabel(runtime)}</strong></div>
-          <div className="detail-row"><span><LockKeyhole size={18} />{t("网络访问")}</span><strong>{t(pageNetworkAccessLabel(pageNetworkAccess))}</strong></div>
-        </div>
-      </section>
-    </div>
-  )
-}
-
-interface TerminalScreenProps {
-  initialKind: TerminalKind
-  bridge: typeof runtimeBridge
-  fontSize: number
-  /** 版本/运行时长操作期间不创建新的终端会话，避免原生请求排队。 */
-  operationBusy: boolean
-  onAuthorize: () => void
-  onBack: () => void
-  onConnect: () => void
-  onError: (message: string) => void
-  onOpenEnvironment: () => void
-  onOpenShizuku: () => void
-  runtime: RuntimeState
-  shizuku: ShizukuState
-}
-
-function TerminalScreen({ bridge, fontSize, initialKind, operationBusy, onAuthorize, onBack, onConnect, onError, onOpenEnvironment, onOpenShizuku, runtime, shizuku }: TerminalScreenProps) {
-  const [kind, setKind] = useState<TerminalKind>(initialKind)
-  const [epoch, setEpoch] = useState(0)
-  // Ubuntu 终端只依赖 rootfs 已安装（bash 由 PRoot 直接启动，不经过 dsh web）：
-  // dsh web 启动失败（phase=error）时也必须能进终端手动排查，而不是被闸在门外。
-  const ubuntuReady = runtimeInstalled(runtime) && !runtimeTransitioning(runtime)
-  const deviceReady = shizuku.installed && shizuku.running && shizuku.permission === 'granted' && shizuku.connected
-  const ready = !operationBusy && (kind === 'ubuntu' ? ubuntuReady : deviceReady)
-
-  return (
-    <div className="screen terminal-screen">
-      <div className="screen-heading terminal-heading">
-        <div>
-          <p className="eyebrow">{t("应用管理")}</p>
-          <h1>{t("终端")}</h1>
-        </div>
-        <div className="heading-actions">
-          <button className="icon-button" type="button" title={t("重新连接")} aria-label={t("重新连接终端")} onClick={() => setEpoch(value => value + 1)} disabled={!ready}>
-            <RefreshCw size={19} />
-          </button>
-          <button className="icon-button" type="button" title={t("返回设置")} aria-label={t("返回设置")} onClick={onBack}>
-            <ArrowLeft size={19} />
-          </button>
-        </div>
-      </div>
-
-      <div
-        className="segmented has-pill"
-        role="tablist"
-        aria-label={t("终端类型")}
-        style={{ '--seg-index': kind === 'ubuntu' ? 0 : 1, '--seg-count': 2 } as CSSProperties}
-      >
-        <button type="button" role="tab" aria-selected={kind === 'ubuntu'} className={kind === 'ubuntu' ? 'active' : ''} onClick={() => { triggerHaptic('light'); setKind('ubuntu') }}>
-          <SquareTerminal size={17} />Ubuntu
-        </button>
-        <button type="button" role="tab" aria-selected={kind === 'device'} className={kind === 'device' ? 'active' : ''} onClick={() => { triggerHaptic('light'); setKind('device') }}>
-          <Smartphone size={17} />{t("设备 Shell")}</button>
-      </div>
-
-      {operationBusy ? (
-        <div className="empty-terminal">
-          <span><Loader2 className="spin" size={27} /></span>
-          <h2>{t("版本操作进行中")}</h2>
-          <p className="settings-note">{t("版本操作完成后才能打开终端，请等待当前操作结束。")}</p>
-        </div>
-      ) : ready ? (
-        <Suspense fallback={<div className="terminal-loading"><Loader2 className="spin" size={22} /></div>}>
-          <TerminalPanel key={`${kind}-${epoch}`} bridge={bridge} fontSize={fontSize} kind={kind} onError={onError} />
-        </Suspense>
-      ) : kind === 'ubuntu' ? (
-        <div className="empty-terminal">
-          <span><HardDrive size={27} /></span>
-          <h2>{t("Ubuntu 尚未就绪")}</h2>
-          <button className="button button-primary" type="button" onClick={onOpenEnvironment}>
-            {t("前往运行环境")}</button>
-        </div>
-      ) : (
-        <div className="empty-terminal">
-          <span><KeyRound size={27} /></span>
-          <h2>{!shizuku.installed ? t("未安装 Shizuku") : !shizuku.running ? t("Shizuku 未运行{0}", shizuku.appVersion ? '（' + shizuku.appVersion + '）' : '') : shizuku.permission !== 'granted' ? t("需要 Shizuku 授权") : t("Shizuku 连接未就绪")}</h2>
-          {shizuku.installed && !shizuku.running && (
-            <p className="shizuku-hint">{t("Shizuku 服务不会自动启动：请在 Shizuku App 内通过无线调试或 adb 启动服务（设备重启后需重新启动）。")}</p>
-          )}
-          {shizuku.installed ? (
-            <button className="button button-primary" type="button" onClick={!shizuku.running ? onOpenShizuku : shizuku.permission === 'granted' ? onConnect : onAuthorize}>
-              {shizuku.permission === 'granted' && shizuku.running ? <RefreshCw size={18} /> : <ShieldCheck size={18} />}
-              {!shizuku.running ? t("打开 Shizuku") : shizuku.permission === 'granted' ? t("连接 Shizuku") : t("请求授权")}
-            </button>
-          ) : (
-            <button className="button button-secondary" type="button" onClick={onOpenShizuku}>
-              <ExternalLink size={18} />{t("打开 Shizuku")}</button>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
-interface SettingsHomeScreenProps {
-  busy: string | null
-  /** Harness 版本长操作进行中：首页的「打开 Harness」先禁用。 */
-  launchBlocked: boolean
-  keepAlive: KeepAliveState
-  runtime: RuntimeState
-  diagnostic: DiagnosticRead
-  shizuku: ShizukuState
-  onLaunch: () => void
-  onOpenPage: (page: SettingsPage) => void
-  onOpenView: (view: AppView) => void
-  onOpenPermissions: () => void
-  onOpenDisclaimer: () => void
-}
-
-/**
- * 设置首页：按分组列出全部入口，分组可以筛选。
- *
- * 筛选只决定这一屏显示哪些入口，不改变任何行为：点下去走的是同一条路。
- */
-function SettingsHomeScreen({ busy, launchBlocked, diagnostic, keepAlive, runtime, shizuku, onLaunch, onOpenPage, onOpenView, onOpenPermissions, onOpenDisclaimer }: SettingsHomeScreenProps) {
-  /** 过滤词只活在组件里：离开设置首页即清空，下次进来不该被上次的搜索框卡住。 */
-  const [query, setQuery] = useState('')
-  /** 已确认的查找词：只有点搜索图标或按回车才落地。输入过程本身不筛选——
-      移动端输入法组合中途触发筛选，列表刷新会把候选词条顶掉，搜索看起来就是「不能用」。 */
-  const [appliedQuery, setAppliedQuery] = useState('')
-  /** 输入法是否正在组合（中文/日文等）。组合中途的 Enter 是「确认候选词」，不是「提交搜索」——
-      照抄 `ApplicationPicker` 的既有范式：不放行会被吞掉候选词，正好破坏本组件想保护的输入。 */
-  const [isComposing, setIsComposing] = useState(false)
-  const [category, setCategory] = useState<SettingsHomeGroup | 'all'>('all')
-  const searchInputRef = useRef<HTMLInputElement>(null)
-  /** 分类芯片默认收起：由搜索框旁的筛选钮展开。 */
-  const [filterOpen, setFilterOpen] = useState(false)
-  const searching = appliedQuery.trim() !== ''
-  /** 浏览首页时只显示四大分类的一级入口；搜索时同步检索全部三级子功能，命中后一步直达。 */
-  const groups = SETTINGS_HOME_GROUPS
-    .filter(group => category === 'all' || category === group.id)
-    .map(group => ({
-      group,
-      entries: SETTINGS_HOME_ENTRIES.filter(entry =>
-        entry.group === group.id
-        && (searching || entry.subEntry !== true)
-        && (entry.target.kind !== 'permissions' || Capacitor.isNativePlatform())
-        && matchesSettingsHomeQuery(entry, appliedQuery),
-      ),
-    }))
-    .filter(item => item.entries.length > 0)
-  const matched = groups.reduce((total, item) => total + item.entries.length, 0)
-  const quickSettings: { page: SettingsPage; icon: ReactNode }[] = [
-    { page: 'models', icon: <KeyRound size={18} /> },
-    { page: 'appearance', icon: <Palette size={18} /> },
-    { page: 'runtime', icon: <Power size={18} /> },
-    { page: 'security', icon: <ShieldCheck size={18} /> },
-  ]
-
-  /** 兼容原生直接写入 DOM 的输入；限制长度并同步草稿，分类同时复位。 */
-  const applySearch = (value: string): void => {
-    const nextValue = value.slice(0, 120)
-    setQuery(nextValue)
-    setAppliedQuery(nextValue.trim())
-    setCategory('all')
-    setFilterOpen(false)
-  }
-
-  /** 运行环境更新提示跟随当前状态；子项搜索结果补充上级路径，方便一眼识别归属。 */
-  const hintOf = (entry: SettingsHomeEntry): string => {
-    const base = entry.id === 'environment' && runtime.updateAvailable
-      ? t("发现内置运行环境更新")
-      : t(entry.hint)
-    return entry.breadcrumb === undefined ? base : `${t(entry.breadcrumb)} › ${base}`
-  }
-
-  /** 右侧状态徽标：与二级页里显示的是同一个事实，不在两处各写一遍。 */
-  const badgeOf = (entry: SettingsHomeEntry): string => entry.id === 'runtime-page'
-    ? (keepAlive.foregroundServiceActive ? t("后台保活中") : keepAlive.keepRuntimeInBackground ? t("已开启") : t("未开启"))
-    : entry.id === 'device-shell'
-      ? (!shizuku.installed ? t("未安装") : shizuku.connected ? t("已连接") : shizuku.permission === 'granted' ? t("已授权") : t("待授权"))
-      : entry.id === 'diagnostics'
-        ? (diagnostic == null ? t('未知') : diagnostic.enabled ? t("记录中") : t("已关闭"))
-        : ''
-
-  const openEntry = (entry: SettingsHomeEntry): void => {
-    if (entry.target.kind === 'page') onOpenPage(entry.target.page)
-    else if (entry.target.kind === 'view') onOpenView(entry.target.view)
-    else if (entry.target.kind === 'disclaimer') onOpenDisclaimer()
-    else onOpenPermissions()
-  }
-
-  return (
-    <div className="screen settings-screen">
-      <div className="screen-heading management-heading">
-        <div>
-          <p className="eyebrow">{t("应用设置")}</p>
-          <h1>{t("设置")}</h1>
-        </div>
-        <button className="button button-primary conversation-button" type="button" onClick={onLaunch} disabled={busy !== null || launchBlocked || !runtimeInstalled(runtime)}>
-          {busy === 'launch' ? <Loader2 className="spin" size={18} /> : <Bot size={18} />}
-          {t("打开 Harness")}
-        </button>
-      </div>
-
-      {/*
-        旧 WebView：样式表已经给每条 color-mix 留了纯色兜底，这里只解释「为什么有些
-        半透明效果看起来没生效」，并指向真正能修它的地方（系统组件，应用侧装不了）。
-      */}
-      {!colorMixSupported() && (
-        <p className="settings-note" data-testid="legacy-webview-note">
-          {t("当前系统 WebView 版本较旧：按钮与卡片的半透明效果会简化显示，不影响功能。到系统应用商店更新 Android System WebView 或 Chrome 可获得完整外观。")}
-        </p>
-      )}
-
-      {/* 搜索框固定在入口列表上方：入口一多，用户第一反应是找框，而不是往下翻。
-          刻意不做边输边筛：输入法组合中途触发筛选会把候选词顶掉，改为点搜索图标或回车确认。 */}
-      <div className="settings-search" role="search" aria-label={t("搜索入口")}>
-        <input
-          type="search"
-          ref={searchInputRef}
-          value={query}
-          onChange={event => setQuery(event.target.value)}
-          onCompositionStart={() => setIsComposing(true)}
-          onCompositionEnd={event => {
-            setIsComposing(false)
-            const val = event.currentTarget?.value ?? (event.target as HTMLInputElement)?.value ?? ''
-            setQuery(val)
-          }}
-          /* 失焦兜底：移动端软键盘选词或直接收起键盘时偶尔丢失 compositionend，
-             不补这一条会让 `isComposing` 卡在 true，回车再也提交不了。 */
-          onBlur={event => {
-            setIsComposing(false)
-            // captureInput 可能只改 DOM；先把失焦时仍可见的文字同步回受控状态，
-            // 避免结束输入法组合时 React 重绘把它清掉。
-            setQuery(event.currentTarget.value.slice(0, 120))
-          }}
-          onKeyDown={event => {
-            // 组合中的 Enter 交给输入法确认候选词，不当作提交。
-            if (event.key === 'Enter' && !isComposing) {
-              event.preventDefault()
-              applySearch(event.currentTarget.value)
-            }
-          }}
-          maxLength={120}
-          placeholder={t("搜索设置项或功能")}
-          aria-label={t("搜索设置项或功能")}
-          autoComplete="off"
-        />
-        {query !== '' && (
-          <button className="settings-search-clear" type="button" onClick={() => { setQuery(''); setAppliedQuery('') }} aria-label={t("清空查找词")}>
-            <X size={16} />
-          </button>
-        )}
-        {/* 已选了具体分类时筛选钮高亮，收起芯片后用户仍能看出列表正被筛选。 */}
-        <button className={`settings-search-filter ${category !== 'all' ? 'is-filtered' : ''}`} type="button"
-          onClick={() => setFilterOpen(open => !open)} aria-label={t("按分类筛选")}
-          aria-expanded={filterOpen} aria-controls="settings-categories">
-          <ListFilter size={18} />
-        </button>
-        <button className="settings-search-go" type="button" onClick={() => applySearch(searchInputRef.current?.value ?? query)} aria-label={t("搜索入口")}>
-          <Search size={18} />
-        </button>
-      </div>
-
-      {/* 收起时保留隐藏容器：aria-controls 指向的元素始终存在（与 harness-log-body 同一约定）。 */}
-      <div id="settings-categories" className="settings-categories" role="listbox" aria-label={t("筛选功能分类")} hidden={!filterOpen}>
-        <button type="button" role="option" aria-label={t("筛选分类：全部分类")} aria-selected={category === 'all'} onClick={() => { setCategory('all'); setFilterOpen(false) }}>{t("全部分类")}</button>
-        {SETTINGS_HOME_GROUPS.map(group => (
-          <button key={group.id} type="button" role="option" aria-label={`${t("筛选分类：")} ${t(group.label)}`} aria-selected={category === group.id}
-            onClick={() => { setCategory(group.id); setQuery(''); setAppliedQuery(''); setFilterOpen(false) }}>{t(group.label)}</button>
-        ))}
-      </div>
-
-      {/* 结果条用 role="status"：输入时读屏能听到「找到几个」，而不是列表安静地变了一下。 */}
-      {searching && (
-        <p className="settings-note" role="status">
-          {matched === 0
-            ? t("未找到匹配项，试试「密钥」「保活」「高危」「Root」等关键词")
-            : t("找到 {0} 项匹配结果", matched)}
-        </p>
-      )}
-
-      {!searching && category === 'all' && (
-        <section className="settings-quick" aria-label={t("常用设置")}>
-          <p className="management-group-title">{t("常用设置")}</p>
-          <div className="settings-quick-grid">
-            {quickSettings.map(({ page, icon }) => (
-              <a className="settings-quick-button" key={page} href={`#${SETTINGS_PAGE_META[page].view}`} onClick={event => { event.preventDefault(); onOpenPage(page) }}>
-                <span className="settings-quick-icon">{icon}</span>
-                <span>{t(SETTINGS_PAGE_META[page].title)}</span>
-                <ChevronRight size={15} aria-hidden="true" />
-              </a>
-            ))}
-          </div>
-        </section>
-      )}
-
-      <div className="settings-directory">
-      {groups.map(({ group, entries }) => (
-        <section className="management-list" key={group.id} aria-label={t(group.label)}>
-          {/* 分组标题刻意不用 h1/h2：页头已经有一个「设置」，再加一个同名标题会让
-              「按标题名找元素」一次命中两个（测试与读屏都受影响），分组名走 section 的 aria-label。 */}
-          <p className="management-group-title">{t(group.label)}</p>
-          {entries.map(entry => (
-            <button className="management-row" key={entry.id} type="button" onClick={() => openEntry(entry)}>
-              <span className="management-icon">{entry.icon}</span>
-              <span className="management-copy">
-                <strong>{t(entry.title)}</strong>
-                <small>{badgeOf(entry) === '' ? hintOf(entry) : `${hintOf(entry)} · ${badgeOf(entry)}`}</small>
-              </span>
-              <ChevronRight size={18} />
-            </button>
-          ))}
-        </section>
-      ))}
-      </div>
-    </div>
-  )
-}
-
 
 /**
  * 二级页里的三级页入口行。
@@ -1517,7 +475,6 @@ function SettingsPageRow({ icon, page, onOpen }: { icon: ReactNode; page: Settin
     </button>
   )
 }
-
 
 /**
  * 设置页草稿：用户尚未保存的编辑内容。
@@ -2474,7 +1431,6 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
     setCredentialSaveState('saving')
     void onSaveCredentials().then(ok => setCredentialSaveState(ok ? 'saved' : 'failed'))
   }
-
 
   /**
    * 丢掉某个供应商的连通性测试结果。
@@ -5536,7 +4492,6 @@ export function App() {
     [],
   )
 
-
   /** 切换成功后重新读运行时状态：已安装版本与阶段都变了，不能沿用旧值。 */
   const refreshRuntimeState = useCallback(async () => {
     const revision = ++runtimeStateRevision.current
@@ -6152,7 +5107,6 @@ export function App() {
    * **单层**的：目标是「当前目录下的一个名字」，写成 `a/b` 会把子目录悄悄建到别处。
    * 两条链路真正的差别只有最后那次桥调用；原生侧同样是同一份实现（CREATE_NEW 语义，不覆盖）。
    */
-
 
   /**
    * 目录白名单操作（添加/移除）的统一收口。
