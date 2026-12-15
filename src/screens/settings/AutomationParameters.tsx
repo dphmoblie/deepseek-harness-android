@@ -133,6 +133,12 @@ export function AutomationParameters({
    */
   const automationReadGeneration = useRef(0)
   const automationReadPackage = useRef('')
+  const runsReadGeneration = useRef(0)
+  const activeRef = useRef(true)
+  useEffect(() => {
+    activeRef.current = true
+    return () => { activeRef.current = false }
+  }, [])
 
   /**
    * 读取运行记录。
@@ -141,13 +147,18 @@ export function AutomationParameters({
    * 那个空列表不能当「什么都没发生」渲染（服务被回收后记录会从空开始，这是刻意的设计）。
    */
   const loadAutomationRuns = useCallback((packageName?: string) => {
+    const generation = ++runsReadGeneration.current
     setAutomationRunsStatus('loading')
     void runtimeBridge.getAccessibilityAutomationRuns(packageName)
       .then(result => {
+        if (!activeRef.current || runsReadGeneration.current !== generation) return
         setAutomationRuns(result)
         setAutomationRunsStatus('idle')
       })
-      .catch(() => setAutomationRunsStatus('failed'))
+      .catch(() => {
+        if (!activeRef.current || runsReadGeneration.current !== generation) return
+        setAutomationRunsStatus('failed')
+      })
   }, [])
   useEffect(() => {
     // 总开关一变就重读：刚按下「开始」时最该看到的就是它是否真的连上了服务。
@@ -254,6 +265,8 @@ export function AutomationParameters({
     setAutomationAppConfig(null)
     setAutomationAppConfigStatus('loading')
     setAutomationAppConfigError(null)
+    setAutomationRuleError(null)
+    setAutomationRuleConfirmDelete(null)
     loadAutomationRules(packageName, generation)
     loadAutomationAppConfig(packageName, generation)
   }, [loadAutomationAppConfig, loadAutomationRules])
@@ -267,11 +280,13 @@ export function AutomationParameters({
   /** 开/关一条规则：在途只禁用这一条，其余仍可操作；写完重读整包读数（不做乐观更新）。 */
   const toggleAutomationRule = (ruleId: string, enabled: boolean): void => {
     if (rulesPackage === '') return
+    const targetPackage = rulesPackage
     setAutomationRulePending(ruleId)
-    void onSetAutomationRuleEnabled({ packageName: rulesPackage, ruleId, enabled })
+    void onSetAutomationRuleEnabled({ packageName: targetPackage, ruleId, enabled })
       .finally(() => {
+        if (!activeRef.current) return
         setAutomationRulePending(null)
-        selectRulesPackage(rulesPackage)
+        if (automationReadPackage.current === targetPackage) selectRulesPackage(targetPackage)
       })
   }
 
@@ -314,12 +329,25 @@ export function AutomationParameters({
    */
   const startEditRule = (ruleId: string): void => {
     if (rulesPackage === '') return
+    const targetPackage = rulesPackage
+    const generation = automationReadGeneration.current
     setAutomationRuleError(null)
     setAutomationRulePending(ruleId)
-    void runtimeBridge.getAccessibilityAutomationRule({ packageName: rulesPackage, ruleId })
-      .then(detail => setAutomationRuleDraft({ mode: 'update', rule: detail.rule }))
-      .catch(error => setAutomationRuleError(errorMessage(error)))
-      .finally(() => setAutomationRulePending(null))
+    void runtimeBridge.getAccessibilityAutomationRule({ packageName: targetPackage, ruleId })
+      .then(detail => {
+        if (!activeRef.current || automationReadGeneration.current !== generation
+          || automationReadPackage.current !== targetPackage) return
+        if (detail.packageName !== targetPackage || detail.rule.packageName !== targetPackage) throw new Error('规则返回的应用与请求不一致')
+        setAutomationRuleDraft({ mode: 'update', rule: detail.rule })
+      })
+      .catch(error => {
+        if (!activeRef.current || automationReadGeneration.current !== generation
+          || automationReadPackage.current !== targetPackage) return
+        setAutomationRuleError(errorMessage(error))
+      })
+      .finally(() => {
+        if (activeRef.current && automationReadGeneration.current === generation) setAutomationRulePending(null)
+      })
   }
 
   /** 关闭表单：连失败提示一起清掉，免得下次打开还挂着上一次的原因。 */
@@ -336,21 +364,26 @@ export function AutomationParameters({
    */
   const saveAutomationRule = (rule: AccessibilityAutomationRuleInput): void => {
     if (automationRuleDraft === null || rulesPackage === '') return
+    const targetPackage = rulesPackage
     setAutomationRuleWriting('save')
     setAutomationRuleError(null)
     void runtimeBridge.saveAccessibilityAutomationRule({
-      packageName: rulesPackage,
+      packageName: targetPackage,
       mode: automationRuleDraft.mode,
       rule,
     })
       .then(result => {
-        if (automationReadPackage.current !== rulesPackage) return
-        if (result.packageName !== rulesPackage) throw new Error('规则返回的应用与请求不一致')
+        if (!activeRef.current || automationReadPackage.current !== targetPackage) return
+        if (result.packageName !== targetPackage) throw new Error('规则返回的应用与请求不一致')
         setAutomationRules(result)
         setAutomationRuleDraft(null)
       })
-      .catch(error => setAutomationRuleError(errorMessage(error)))
-      .finally(() => setAutomationRuleWriting(null))
+      .catch(error => {
+        if (activeRef.current && automationReadPackage.current === targetPackage) setAutomationRuleError(errorMessage(error))
+      })
+      .finally(() => {
+        if (activeRef.current) setAutomationRuleWriting(null)
+      })
   }
 
   /**
@@ -361,17 +394,22 @@ export function AutomationParameters({
    */
   const deleteAutomationRule = (ruleId: string): void => {
     if (rulesPackage === '') return
+    const targetPackage = rulesPackage
     setAutomationRuleWriting('delete')
     setAutomationRuleError(null)
-    void runtimeBridge.deleteAccessibilityAutomationRule({ packageName: rulesPackage, ruleId })
+    void runtimeBridge.deleteAccessibilityAutomationRule({ packageName: targetPackage, ruleId })
       .then(result => {
-        if (automationReadPackage.current !== rulesPackage) return
-        if (result.packageName !== rulesPackage) throw new Error('规则返回的应用与请求不一致')
+        if (!activeRef.current || automationReadPackage.current !== targetPackage) return
+        if (result.packageName !== targetPackage) throw new Error('规则返回的应用与请求不一致')
         setAutomationRules(result)
         setAutomationRuleConfirmDelete(null)
       })
-      .catch(error => setAutomationRuleError(errorMessage(error)))
-      .finally(() => setAutomationRuleWriting(null))
+      .catch(error => {
+        if (activeRef.current && automationReadPackage.current === targetPackage) setAutomationRuleError(errorMessage(error))
+      })
+      .finally(() => {
+        if (activeRef.current) setAutomationRuleWriting(null)
+      })
   }
 
   /**
@@ -383,17 +421,22 @@ export function AutomationParameters({
    */
   const saveAutomationAppConfig = (config: AccessibilityAutomationAppConfig): void => {
     if (rulesPackage === '') return
+    const targetPackage = rulesPackage
     setAutomationAppConfigWriting(true)
     setAutomationAppConfigError(null)
-    void runtimeBridge.setAccessibilityAutomationAppConfig({ packageName: rulesPackage, ...config })
+    void runtimeBridge.setAccessibilityAutomationAppConfig({ packageName: targetPackage, ...config })
       .then(result => {
-        if (automationReadPackage.current !== rulesPackage) return
-        if (result.packageName !== rulesPackage) throw new Error('参数返回的应用与请求不一致')
+        if (!activeRef.current || automationReadPackage.current !== targetPackage) return
+        if (result.packageName !== targetPackage) throw new Error('参数返回的应用与请求不一致')
         setAutomationAppConfig(result)
         setAutomationAppConfigStatus('idle')
       })
-      .catch(error => setAutomationAppConfigError(errorMessage(error)))
-      .finally(() => setAutomationAppConfigWriting(false))
+      .catch(error => {
+        if (activeRef.current && automationReadPackage.current === targetPackage) setAutomationAppConfigError(errorMessage(error))
+      })
+      .finally(() => {
+        if (activeRef.current) setAutomationAppConfigWriting(false)
+      })
   }
 
   return (

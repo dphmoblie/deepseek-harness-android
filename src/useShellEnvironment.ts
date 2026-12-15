@@ -2,6 +2,7 @@ import { readLanguage, saveLanguage, useLanguage } from './i18n'
 import { useEffect, useState } from 'react'
 import { runtimeBridge } from './platform/native'
 import { observeKeyboardInset } from './keyboardInset'
+import { BOOT_STATE_TIMEOUT_MS, withBridgeTimeout } from './bridgeCalls'
 
 /** 跟随外壳挂载，统一维护界面语言和输入法留白。 */
 export function useShellEnvironment() {
@@ -19,7 +20,7 @@ export function useShellEnvironment() {
   useEffect(() => {
     if (readLanguage() !== null) { setLanguageProbe(false); return }
     let cancelled = false
-    void runtimeBridge.getAppLanguage()
+    void withBridgeTimeout(runtimeBridge.getAppLanguage(), BOOT_STATE_TIMEOUT_MS)
       .then(state => {
         if (cancelled) return
         // configured=false 是真首启：原生只是回落到 zh-CN，不能替他做选择。

@@ -6,6 +6,7 @@
  * 搬运是纯机械的：错误码表、`runtimeErrorMessage`、`errorMessage` 一行未改。
  */
 import { t } from '../i18n'
+import { bridgedRuntimeCode } from '../bridgeCalls'
 
 export type NoticeTone = 'success' | 'error' | 'info'
 
@@ -148,14 +149,20 @@ export function runtimeErrorMessage(errorCode?: string): string {
 }
 
 export function errorMessage(error: unknown): string {
-  if (error instanceof Error && 'code' in error && typeof error.code === 'string' && Object.hasOwn(RUNTIME_ERROR_MESSAGES, error.code)) {
-    return runtimeErrorMessage(error.code)
+  const code = bridgedRuntimeCode(error)
+  if (code !== undefined && Object.hasOwn(RUNTIME_ERROR_MESSAGES, code)) {
+    return runtimeErrorMessage(code)
   }
-  if (!(error instanceof Error)) return t("操作失败，请稍后重试")
-  const message = Array.from(error.message.trim())
+  const rawMessage = error instanceof Error
+    ? error.message
+    : typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string'
+      ? error.message
+      : null
+  if (rawMessage === null) return t("操作失败，请稍后重试")
+  const message = Array.from(rawMessage.trim())
     .map(character => {
-      const code = character.charCodeAt(0)
-      return code <= 31 || code === 127 ? ' ' : character
+      const charCode = character.charCodeAt(0)
+      return charCode <= 31 || charCode === 127 ? ' ' : character
     })
     .slice(0, MAX_NOTICE_CHARACTERS)
     .join('')

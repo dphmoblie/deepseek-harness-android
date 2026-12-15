@@ -2,7 +2,7 @@ import { t } from './i18n'
 import type { FilesRoot } from './screens/FilesScreen'
 import type { AppView } from './settingsDirectory'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { errorMessage, type NoticeTone } from './ui/messages'
+import { errorMessage, runtimeErrorMessage, type NoticeTone } from './ui/messages'
 import {
   FILES_STORAGE_DIRECTORY_BUSY_ID, STORAGE_DIR_ADD_BUSY_ID, STORAGE_DIR_CANCELLED, storageDirErrorCode,
   storageDirMessage, storageDirRemoveBusyId,
@@ -12,7 +12,7 @@ import type {
   MailboxDirectoryState, MailboxExportResult, MailboxImportResult, MailboxRoot, MailboxState,
   StorageAccessState, StorageDirectoryState, StorageDirsState,
 } from './platform/types'
-import { BOOT_STATE_TIMEOUT_MS, withBridgeTimeout } from './bridgeCalls'
+import { BOOT_STATE_TIMEOUT_MS, bridgedRuntimeCode, withBridgeTimeout } from './bridgeCalls'
 
 /**
  * 「文件已不在目录里」的两个受控码：投递区与共享目录各一个（两族错误码都是已发布契约，
@@ -20,12 +20,6 @@ import { BOOT_STATE_TIMEOUT_MS, withBridgeTimeout } from './bridgeCalls'
  * 其余失败（没有可处理的应用、分享缓存不可用、路径非法）原样抛出。
  */
 const DIRECTORY_MISSING_CODES: ReadonlySet<string> = new Set(['MAILBOX_DIRECTORY_NOT_FOUND', 'STORAGE_DIR_NOT_A_DIRECTORY'])
-
-/** 从桥接错误里取受控码；取不到返回空串（当作「不是目录过期」处理）。 */
-function errorCodeOf(error: unknown): string {
-  if (error instanceof Error && 'code' in error && typeof error.code === 'string') return error.code
-  return ''
-}
 
 interface FilesWorkspaceOptions {
   activeView: AppView
@@ -378,7 +372,8 @@ export function useFilesWorkspace({ activeView, run, notify, busyRef, setBusy }:
          * 再给一句能自助的说明——原生侧的「文件不存在或不可用」只说了一半，用户没有下一步可做。
          * 其余失败（没有可处理的应用、分享缓存不可用）原样抛出，不冒充成「文件没了」。
          */
-        if (!DIRECTORY_MISSING_CODES.has(errorCodeOf(error))) throw error
+        const missingCode = bridgedRuntimeCode(error)
+        if (missingCode === undefined || !DIRECTORY_MISSING_CODES.has(missingCode)) throw error
         if (isCurrent()) {
           if (root.kind === 'mailbox') {
             await readMailboxDirectory(root.root, mailboxDirectory?.root === root.root ? mailboxDirectory.path : undefined, isCurrent).catch(() => {})
@@ -402,10 +397,15 @@ export function useFilesWorkspace({ activeView, run, notify, busyRef, setBusy }:
    * 原生侧的持久化槽位，界面不再按数组位置生成挂载点。
    */
   const runStorageDirAction = useCallback(async (id: string, operation: () => Promise<StorageDirsState>): Promise<void> => {
+    if (archiveTransferInFlight.current) {
+      notify(runtimeErrorMessage('RUNTIME_OPERATION_BUSY'), 'error')
+      return
+    }
     if (busyRef.current !== null) return
     if (filesRootRef.current.kind === 'storage') {
+      // 先推进代次阻止在途旧读数晚到回写；不提前清空当前列表，
+      // 避免用户在选择器里取消或增删其他目录后返回时看到空白目录。
       storageDirectoryReadRevision.current += 1
-      setStorageDirectory(null)
     }
     busyRef.current = id
     setBusy(id)

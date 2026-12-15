@@ -687,7 +687,7 @@ export function App() {
 
       if (deltaX > 75 && deltaY < deltaX * 0.75) {
         triggerHaptic('light')
-        if (activeView === 'settings') {
+        if (activeView === 'settings' || activeView === 'plugins' || activeView === 'sessions') {
           backToView('conversation')
         } else if (activeView === 'plugins-import') {
           backToView('plugins')

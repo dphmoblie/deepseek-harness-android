@@ -31,6 +31,7 @@ internal object RuntimeTerminalPluginBackup {
     private val PACKAGE_NAME = Regex("^(?:@[a-z0-9][a-z0-9._-]*\\/[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*)$")
     private val UUID_SUFFIX = Regex("^[a-f0-9-]{36}$")
 
+    @ConsistentCopyVisibility
     data class Handle internal constructor(val directory: File)
 
     private data class PackageEntry(val relative: String, val name: String, val targetRelative: String? = null)
