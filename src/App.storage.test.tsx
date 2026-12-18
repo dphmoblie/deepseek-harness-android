@@ -339,4 +339,107 @@ describe('共享目录（目录白名单）', () => {
     expect(await within(section).findByText('0/8')).toBeVisible()
     expect(within(section).getByRole('button', { name: '添加目录' })).toBeEnabled()
   })
+
+  it('浏览共享目录时取消添加目录，返回后原目录内容不被清空', async () => {
+    const first = dirEntry({ index: 1 })
+    bridge.getStorageDirs.mockResolvedValue(dirsState([first]))
+    bridge.getStorageDirectory.mockResolvedValue({
+      guestPath: first.guestPath,
+      entries: [{ name: 'notes.md', kind: 'file', bytes: 128 }],
+      truncated: false,
+    })
+    bridge.addStorageDirectory.mockRejectedValue({ code: 'STORAGE_DIR_CANCELLED', message: '已取消目录选择' })
+
+    render(<App />)
+    await waitFor(() => expect(bridge.getStorageDirs).toHaveBeenCalledTimes(1))
+    await openFilesPage()
+    fireEvent.click(screen.getByRole('button', { name: '共享目录' }))
+    expect(await screen.findByText('notes.md')).toBeVisible()
+
+    // 进入目录列表后点添加并在系统选择器里取消，不该把正在看的共享目录清成空白。
+    fireEvent.click(screen.getByRole('button', { name: '目录 1' }))
+    const section = await screen.findByRole('region', { name: '共享目录' })
+    fireEvent.click(within(section).getByRole('button', { name: /添加目录/ }))
+    await waitFor(() => expect(bridge.addStorageDirectory).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(within(section).getByRole('button', { name: /添加目录/ })).toBeEnabled())
+
+    fireEvent.click(screen.getByRole('button', { name: '返回' }))
+    expect(await screen.findByText('notes.md')).toBeVisible()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('共享目录文件分享收到非 Error 形状的目录缺失异常时仍刷新列表并给出过期说明', async () => {
+    const first = dirEntry({ index: 1 })
+    bridge.getStorageDirs.mockResolvedValue(dirsState([first]))
+    bridge.getStorageDirectory
+      .mockResolvedValueOnce({
+        guestPath: first.guestPath,
+        entries: [{ name: 'stale.txt', kind: 'file', bytes: 64 }],
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        guestPath: first.guestPath,
+        entries: [],
+        truncated: false,
+      })
+    bridge.managedFileAction.mockRejectedValueOnce({ code: 'STORAGE_DIR_NOT_A_DIRECTORY', message: 'missing' })
+
+    render(<App />)
+    await waitFor(() => expect(bridge.getStorageDirs).toHaveBeenCalledTimes(1))
+    await openFilesPage()
+    fireEvent.click(screen.getByRole('button', { name: '共享目录' }))
+    expect(await screen.findByText('stale.txt')).toBeVisible()
+
+    fireEvent.click(screen.getByRole('button', { name: 'stale.txt 的操作' }))
+    fireEvent.click(await screen.findByRole('button', { name: /分享/ }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('文件已不在当前目录')
+    await waitFor(() => expect(bridge.getStorageDirectory).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByText('stale.txt')).toBeNull())
+  })
+
+  it('共享目录正在导出归档时禁止移除或添加共享目录，避免并发改动挂载表', async () => {
+    const first = dirEntry({ index: 1 })
+    let finishExport!: () => void
+    const exportPending = new Promise<never>(resolve => {
+      finishExport = () => resolve({
+        exportDirectoryName: 'export-1',
+        tarName: 'dsh-workspace.tar',
+        manifestName: 'dsh-workspace.manifest.json',
+        tarPath: '/storage/emulated/0/Documents/DSH-1/dsh-workspace.tar',
+        manifestPath: '/storage/emulated/0/Documents/DSH-1/dsh-workspace.manifest.json',
+        fileCount: 1,
+        totalBytes: 12,
+        sha256: 'a'.repeat(64),
+      } as never)
+    })
+    bridge.getStorageDirs.mockResolvedValue(dirsState([first]))
+    bridge.getStorageDirectory.mockResolvedValue({
+      guestPath: first.guestPath,
+      entries: [{ name: 'notes.md', kind: 'file', bytes: 128 }],
+      truncated: false,
+    })
+    bridge.exportMailbox.mockReturnValueOnce(exportPending)
+
+    render(<App />)
+    await waitFor(() => expect(bridge.getStorageDirs).toHaveBeenCalledTimes(1))
+    await openFilesPage()
+    fireEvent.click(screen.getByRole('button', { name: '共享目录' }))
+    expect(await screen.findByText('notes.md')).toBeVisible()
+
+    // 发起共享目录导出（保持在途），再切到目录列表尝试移除目录。
+    fireEvent.click(screen.getByRole('button', { name: '新建' }))
+    fireEvent.click(await screen.findByRole('button', { name: /把工作区导出到这里/ }))
+    await waitFor(() => expect(bridge.exportMailbox).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByRole('button', { name: '目录 1' }))
+    const section = await screen.findByRole('region', { name: '共享目录' })
+    fireEvent.click(within(section).getByRole('button', { name: '移除共享目录 DSH-1' }))
+
+    expect(bridge.removeStorageDirectory).not.toHaveBeenCalled()
+    expect(await screen.findByRole('alert')).toHaveTextContent('运行环境或 Harness 版本操作正在进行')
+
+    finishExport()
+    await waitFor(() => expect(screen.queryByText('正在导出…')).toBeNull())
+  })
 })

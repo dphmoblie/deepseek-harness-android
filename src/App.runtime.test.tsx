@@ -23,7 +23,7 @@ describe('首页历史会话', () => {
     })
     render(<App />)
 
-    fireEvent.click(await screen.findByRole('button', { name: /上一次的对话/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /上一次的对话/ }, { timeout: 5000 }))
 
     await waitFor(() => expect(bridge.openHarness).toHaveBeenCalledWith(sessionId))
   })

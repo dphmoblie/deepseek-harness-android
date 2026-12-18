@@ -426,6 +426,25 @@ describe('返回键与视图历史', () => {
     expect(mainViewHeading()).toBeVisible()
   })
 
+  it('在插件与会话管理页左边缘右滑返回主视图，不误跳设置页', async () => {
+    await renderAtMainView()
+    const nav = within(screen.getByRole('navigation', { name: '底部导航' }))
+
+    fireEvent.click(nav.getByRole('button', { name: '插件' }))
+    await waitFor(() => expect(window.location.hash).toBe('#plugins'))
+    fireEvent.touchStart(window, { touches: [{ clientX: 10, clientY: 200 }] })
+    fireEvent.touchEnd(window, { changedTouches: [{ clientX: 120, clientY: 210 }] })
+    await waitFor(() => expect(window.location.hash).toBe(''))
+    expect(mainViewHeading()).toBeVisible()
+
+    fireEvent.click(within(screen.getByRole('complementary', { name: '应用导航' })).getByRole('button', { name: '会话管理' }))
+    await waitFor(() => expect(window.location.hash).toBe('#sessions'))
+    fireEvent.touchStart(window, { touches: [{ clientX: 10, clientY: 200 }] })
+    fireEvent.touchEnd(window, { changedTouches: [{ clientX: 120, clientY: 210 }] })
+    await waitFor(() => expect(window.location.hash).toBe(''))
+    expect(mainViewHeading()).toBeVisible()
+  })
+
   it('三级设置页支持浏览器前进/后退，且左边缘滑动只退回父级二级页', async () => {
     await renderAtMainView()
     fireEvent.click(screen.getByRole('button', { name: '打开应用设置' }))

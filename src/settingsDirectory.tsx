@@ -125,6 +125,10 @@ export function settingsPageOf(view: AppView): SettingsPage | null {
   return entry ?? null
 }
 
+export function isPluginView(view: AppView): boolean {
+  return view === 'plugins' || view === 'plugins-import'
+}
+
 /**
  * 是否属于「设置区」（设置首页与全部二级/三级设置页）。
  *
