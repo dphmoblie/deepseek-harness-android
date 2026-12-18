@@ -8,6 +8,11 @@ const { createRequire } = require('node:module')
 const { spawnSync } = require('node:child_process')
 const VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(?:-[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*)?$/u
 const CORE = /^@deepseek-ai\/dsh(?:-[a-z0-9-]+)?$/u
+// 只共享已核对的按需包直接依赖。新增官方包时同步核对 RuntimeTerminalPluginBackup 的保留范围。
+const SHARED_PLUGIN_DEPS = new Map([
+  ['@deepseek-ai/dsh-subagent-codex', ['@deepseek-ai/dsh-brand', '@deepseek-ai/dsh-tool-subagent', '@deepseek-ai/dsh-sdk-protocol']],
+  ['@deepseek-ai/dsh-subagent-claude-code', ['@deepseek-ai/dsh-brand', '@deepseek-ai/dsh-tool-subagent']],
+])
 const BRIDGE = '@deepseek-harness/dsh-mobile-shizuku'
 const BRIDGE_MANIFEST = path.join('node_modules', BRIDGE, 'package.json')
 // 0.2.2-rc.4 的 npm 安装树已有十万项、约 8 MiB 路径。只有清单使用单独的读写上限。
@@ -485,6 +490,47 @@ function createManager(root, execute = spawnSync, report = () => {}) {
     return [profile.dsh?.profile?.bundles, profile.dshMobile?.disabledBundles]
       .some(names => Array.isArray(names) && names.includes(name))
   }
+  // 官方插件页用 pnpm hoisted 把按需包的依赖放到 web/node_modules。仅在遇到实体冲突时
+  // 核对插件、依赖及安装清单，不执行插件代码，也不接受直接安装的核心包或链接清单。
+  function isPluginDependency(base, name, source) {
+    const manifest = folder => {
+      const file = path.join(folder, 'package.json')
+      if (!fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() ||
+          !fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null
+      return read(file, 1024 * 1024)
+    }
+    try {
+      const profile = manifest(path.dirname(base))
+      if (['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
+        .some(key => Object.hasOwn(profile[key] ?? {}, name))) return false
+      if ([profile.dsh?.profile?.bundles, profile.dshMobile?.disabledBundles]
+        .some(list => Array.isArray(list) && list.includes(name))) return false
+      const local = manifest(path.join(base, name))
+      const active = manifest(source)
+      if (local?.name !== name || local.dsh?.bundle || active?.name !== name || active.dsh?.bundle) return false
+      version(local.version)
+      version(active.version)
+      for (const [id, deps] of SHARED_PLUGIN_DEPS) {
+        if (!deps.includes(name)) continue
+        const spec = profile.dependencies?.[id]
+        if (![local.version, '^' + local.version, '~' + local.version].includes(spec)) continue
+        const plugin = manifest(path.join(base, id))
+        if (plugin?.name === id && plugin.version === local.version && typeof plugin.dsh?.bundle?.patch === 'string' &&
+            plugin.dsh.bundle.patch.length > 0 && plugin.dependencies?.[name] === local.version) return true
+      }
+    } catch { /* 不完整或越界的清单按原有冲突处理。 */ }
+    return false
+  }
+
+  function linkPluginDependency(base, target, source) {
+    // 原目录留在本 profile 的隐藏目录，移出 Node 查找路径。建链失败先还原，不删用户文件。
+    const backup = path.join(fs.mkdtempSync(path.join(base, '.dsh-shared-')), path.basename(target))
+    fs.renameSync(target, backup)
+    try { fs.symlinkSync(source, target, 'junction') } catch (error) {
+      fs.renameSync(backup, target)
+      throw error
+    }
+  }
   function prepare() {
     const modules = path.join(installed, 'node_modules')
     const packages = new Map()
@@ -524,11 +570,14 @@ function createManager(root, execute = spawnSync, report = () => {}) {
           }
         }
         const target = path.join(base, name)
-        // 已有插件实体保留；核心包实体拒绝静默替换，避免出现两套核心服务。
+        // 仅处理官方按需包带来的间接依赖。共享根的实体冲突、未知来源和插件本体仍受保护。
         const existing = fs.lstatSync(target, { throwIfNoEntry: false })
         if (existing) {
           if (!existing.isSymbolicLink()) {
-            if (CORE.test(name)) fail('HARNESS_PROFILE_CONFLICT')
+            if (CORE.test(name)) {
+              if (relative !== 'web/node_modules' || !isPluginDependency(base, name, source)) fail('HARNESS_PROFILE_CONFLICT')
+              linkPluginDependency(base, target, source)
+            }
             continue
           }
           if (fs.readlinkSync(target) === source) continue

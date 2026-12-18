@@ -47,6 +47,16 @@ class RuntimeCommandSecretTest {
     )
 
     @Test
+    fun `only Harness sessions extend the plugin downloader timeout`() {
+        val session = RuntimeCommand.prootArgv(input())
+        val installer = RuntimeCommand.prootArgv(input(harnessSession = false, secrets = RuntimeSecretDelivery.NONE))
+        val timeout = session.single { it.startsWith("PNPM_CONFIG_FETCH_TIMEOUT=") }
+        assertTrue(session.indexOf(timeout) in (session.indexOf("-i") + 1) until session.indexOf("/bin/sh"))
+        assertTrue(timeout.substringAfter('=').toInt() in 120_000..600_000)
+        assertFalse(installer.any { it.startsWith("PNPM_CONFIG_") })
+    }
+
+    @Test
     fun `no credential value ever reaches argv`() {
         // 证伪空转：取值确实在投递计划里（也就是确实流经了构造 argv 的代码路径）。
         val plan = delivery()
@@ -94,6 +104,7 @@ class RuntimeCommandSecretTest {
                 "DSH_DEVICE_BRIDGE_PORT",
                 "DSH_PIDFILE",
                 "NODE_OPTIONS",
+                "PNPM_CONFIG_FETCH_TIMEOUT",
             ),
             assignments,
         )
