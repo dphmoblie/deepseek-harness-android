@@ -22,8 +22,8 @@ class HarnessSwitchRecoveryContractTest {
         val gate = manage.indexOf("target != HarnessVersions.BUNDLED && !harnessVersions.supportsIndependentFrontend()")
         assertTrue(gate in 0 until manage.indexOf("supervisor.stop()"))
         val start = body("fun startHarness(")
-        assertTrue(start.indexOf("harnessVersions.supportsIndependentFrontend()") in
-            0 until start.indexOf("HarnessVersions.fallBackToBundled(store)"))
+        assertTrue(start.contains("if (!harnessVersions.supportsIndependentFrontend()) useBundled()"))
+        assertTrue(start.contains("HarnessVersions.fallBackToBundled(store)"))
     }
 
     @Test
@@ -33,13 +33,15 @@ class HarnessSwitchRecoveryContractTest {
         val profile = body.indexOf("harnessVersions.prepareProfile()")
         val commit = body.indexOf("harnessVersions.commitSwitch()")
         assertTrue(rollback >= 0 && profile > rollback && commit > profile)
+        val prepare = harnessBody("fun prepareProfile(")
+        assertTrue(prepare.indexOf("requireLaunchable(version, cancelled)") in 0 until prepare.indexOf("run(\"prepare\""))
     }
 
     @Test
     fun coldHarnessAndUbuntuTerminalRecoverBeforeMountingTheSelectedPackage() {
         val start = body("fun startHarness(")
-        assertTrue(start.indexOf("recoverPendingHarnessSwitch(\"start\")") in
-            0 until start.indexOf("harnessVersions.verifyAndPrepareForStart(selectedHarness)"))
+        assertTrue(start.lastIndexOf("recoverPendingHarnessSwitch(\"start\")") in
+            0 until start.indexOf("harnessVersions.prepareForStart(selectedHarness, cancelled)"))
         assertFalse(start.contains("harnessVersions.prepareProfile()"))
         assertFalse(start.contains("runCatching { harnessVersions.rollbackSwitch"))
         val terminal = body("fun createTerminal(")
@@ -67,12 +69,22 @@ class HarnessSwitchRecoveryContractTest {
     }
 
     @Test
-    fun cancellingIndependentPackageVerificationIsNotTurnedIntoBundledFallback() {
-        val source = harnessBody("fun verifyAndPrepareForStart(")
-        val cancellation = source.indexOf("error.code == RuntimeSupervisor.START_CANCELLED_CODE")
-        val fallback = source.indexOf("if (stages.preparationDeadlineNanos != null) throw error")
-        assertTrue(cancellation >= 0)
-        assertTrue(cancellation < fallback)
+    fun healthyLaunchAndSwitchDoNotRunFullVerificationBeforeStarting() {
+        for (signature in listOf("fun beginSwitch(", "fun prepareForStart(")) {
+            val source = harnessBody(signature)
+            assertTrue(source.contains("requireLaunchable(version, cancelled)"))
+            assertFalse(source.contains("verify("))
+            assertFalse(source.contains("verifyAndPrepare"))
+        }
+        val launchable = harnessBody("private fun requireLaunchable(")
+        val pending = launchable.indexOf("if (metadata.has(\"pendingAdaptation\") || metadata.has(\"pendingBridge\"))")
+        assertTrue(pending in 0 until launchable.indexOf("run(\"verify\""))
+        val switch = harnessBody("fun beginSwitch(")
+        assertTrue(switch.indexOf("RuntimeModuleCache.invalidate(context)") in 0 until switch.indexOf("write(selection,"))
+        for (signature in listOf("fun manageHarnessVersions(", "fun startHarness(")) {
+            val source = body(signature)
+            assertTrue(source.indexOf("HarnessLaunchRecovery.launch(") in 0 until source.indexOf("harnessVersions.verifyAfterFailure("))
+        }
     }
 
     @Test
@@ -81,7 +93,7 @@ class HarnessSwitchRecoveryContractTest {
         val rollback = manage.indexOf("rollbackSwitch()")
         assertTrue(rollback >= 0)
         val profile = manage.indexOf("harnessVersions.prepareProfile()", rollback)
-        val restart = manage.indexOf("if (wasRunning) supervisor.startHarness()", rollback)
+        val restart = manage.indexOf("if (wasRunning && !cancelled()) supervisor.startHarness(epoch)", rollback)
         val commit = manage.indexOf("if (rolledBack) harnessVersions.commitSwitch()", rollback)
         assertTrue(profile > rollback && restart > profile && commit > restart)
     }

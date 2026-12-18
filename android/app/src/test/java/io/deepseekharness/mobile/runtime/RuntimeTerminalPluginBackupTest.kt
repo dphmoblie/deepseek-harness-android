@@ -1,12 +1,19 @@
 package io.deepseekharness.mobile.runtime
 
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RuntimeTerminalPluginBackupTest {
     @Test
-    fun acceptsOnlyThirdPartyPackageNames() {
+    fun acceptsUserPackagesIncludingOfficialDownloadsButNotRuntimeComponents() {
+        assertTrue(RuntimeTerminalPluginBackup.isAllowedUserPackageName("@deepseek-ai/dsh-subagent-codex"))
+        assertTrue(RuntimeTerminalPluginBackup.isAllowedUserPackageName("@deepseek-ai/dsh-subagent-claude-code"))
+        assertFalse(RuntimeTerminalPluginBackup.isAllowedUserPackageName("@deepseek-ai/dsh-subagent"))
+        assertFalse(RuntimeTerminalPluginBackup.isAllowedUserPackageName("@deepseek-ai/dsh-tools"))
         assertTrue(RuntimeTerminalPluginBackup.isAllowedUserPackageName("dshmarket"))
         assertTrue(RuntimeTerminalPluginBackup.isAllowedUserPackageName("@scope/plugin-name"))
         assertFalse(RuntimeTerminalPluginBackup.isAllowedUserPackageName("../escape"))
@@ -15,6 +22,18 @@ class RuntimeTerminalPluginBackupTest {
         assertFalse(RuntimeTerminalPluginBackup.isAllowedUserPackageName("@deepseek-ai/dsh"))
         assertFalse(RuntimeTerminalPluginBackup.isAllowedUserPackageName("@deepseek-harness/dsh-mobile-shizuku"))
         assertFalse(RuntimeTerminalPluginBackup.isAllowedUserPackageName("react"))
+    }
+
+    @Test
+    fun onlyRestoreSelectedBundlesWithoutActivatingDependenciesOrDisabledPlugins() {
+        val codex = "@deepseek-ai/dsh-subagent-codex"
+        val claude = "@deepseek-ai/dsh-subagent-claude-code"
+        val packages = (1..100).map { "lib-$it" }.toSet() + setOf(claude, codex, "extra", "@openai/codex")
+        val active = JSONArray(listOf("@deepseek-ai/dsh-base", "extra", codex, "extra", "missing"))
+        val profile = JSONObject().put("dsh", JSONObject().put("profile", JSONObject().put("bundles", active)))
+            .put("dependencies", JSONObject().put(claude, "0.2.2-rc.5").put(codex, "0.2.2-rc.5"))
+        assertEquals(listOf("extra", codex), RuntimeTerminalPluginBackup.enabledBundles(profile, packages))
+        assertTrue(RuntimeTerminalPluginBackup.enabledBundles(JSONObject(), packages).isEmpty())
     }
 
     @Test

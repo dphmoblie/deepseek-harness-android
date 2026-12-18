@@ -13,7 +13,7 @@ import java.nio.file.StandardOpenOption
 import java.util.UUID
 
 /**
- * Preserves third-party packages installed through the guest terminal.
+ * Preserves profile packages installed through the Harness plugin page or guest terminal.
  *
  * The regular runtime preserve list deliberately excludes `profiles`: most entries there are
  * links into the old rootfs. This helper moves only non-runtime package directories (and a
@@ -28,6 +28,8 @@ internal object RuntimeTerminalPluginBackup {
     private const val MAX_PACKAGES = 256
     private const val MAX_PACKAGE_NAME = 214
     private const val MAX_PROFILE_BYTES = 1L * 1024 * 1024
+    // 这两个官方按需包由用户下载到 web profile，基础运行时里没有它们。不要放开整个官方作用域。
+    private val ON_DEMAND_BUNDLES = setOf("@deepseek-ai/dsh-subagent-codex", "@deepseek-ai/dsh-subagent-claude-code")
     private val PACKAGE_NAME = Regex("^(?:@[a-z0-9][a-z0-9._-]*\\/[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*)$")
     private val UUID_SUFFIX = Regex("^[a-f0-9-]{36}$")
 
@@ -203,7 +205,7 @@ internal object RuntimeTerminalPluginBackup {
 
     /** Pure name gate used by tests and by the filesystem scanner. */
     internal fun isAllowedUserPackageName(name: String): Boolean =
-        name.length <= MAX_PACKAGE_NAME && PACKAGE_NAME.matches(name) && !isOfficial(name)
+        name.length <= MAX_PACKAGE_NAME && PACKAGE_NAME.matches(name) && !isRuntimeOwned(name)
 
     fun remove(handle: Handle) = removeQuietly(handle.directory)
 
@@ -238,7 +240,10 @@ internal object RuntimeTerminalPluginBackup {
 
     private fun packageEntry(root: File, modulesRelative: String, name: String, file: File): PackageEntry? {
         if (!isAllowedUserPackageName(name)) return null
-        if (RuntimeFiles.isDirectoryNoFollow(file)) return PackageEntry("$modulesRelative/$name", name)
+        // 仅备份 web 下的实体包，不能借官方包名把共享根或指向运行时的链接搬走。
+        val directory = RuntimeFiles.isDirectoryNoFollow(file)
+        if (name in ON_DEMAND_BUNDLES && (modulesRelative != WEB_MODULES || !directory)) return null
+        if (directory) return PackageEntry("$modulesRelative/$name", name)
         if (!Files.isSymbolicLink(file.toPath())) return null
         val rootCanonical = runCatching { root.canonicalFile }.getOrNull() ?: return null
         val targetCanonical = runCatching { file.canonicalFile }.getOrNull() ?: return null
@@ -256,8 +261,8 @@ internal object RuntimeTerminalPluginBackup {
         return PackageEntry("$modulesRelative/$name", name, targetRelative)
     }
 
-    private fun isOfficial(name: String): Boolean =
-        name.startsWith("@deepseek-ai/") || name == "@deepseek-harness/dsh-mobile-shizuku" ||
+    private fun isRuntimeOwned(name: String): Boolean =
+        (name.startsWith("@deepseek-ai/") && name !in ON_DEMAND_BUNDLES) || name == "@deepseek-harness/dsh-mobile-shizuku" ||
             name in setOf("react", "react-dom", "cordis")
 
     private fun listBackupPackages(directory: File): List<PackageEntry> {
@@ -278,7 +283,8 @@ internal object RuntimeTerminalPluginBackup {
             // The journal is app-private but remains untrusted after an interrupted update:
             // accept only the two module roots that backup() can produce.  A broad
             // `profiles/` check would let a tampered journal move unrelated runtime files.
-            if (!isAllowedUserPackageName(name) || !isModulePath(relative) || !safeRelative(relative)) {
+            if (!isAllowedUserPackageName(name) || (relative != "$WEB_MODULES/$name" && relative != "$FALLBACK_MODULES/$name") ||
+                (name in ON_DEMAND_BUNDLES && (relative != "$WEB_MODULES/$name" || target != null))) {
                 throw failure("终端插件备份条目无效")
             }
             if (target != null && (!isModulePath(target) || !safeRelative(target))) throw failure("终端插件备份目标路径无效")
@@ -287,19 +293,27 @@ internal object RuntimeTerminalPluginBackup {
         return result
     }
 
+    // hoisted 模式下可有上百个普通依赖。搬运包目录和启用插件是两件事，按原清单顺序保留已启用的交集。
+    internal fun enabledBundles(profile: JSONObject, packages: Set<String>): List<String> {
+        val bundles = profile.optJSONObject("dsh")?.optJSONObject("profile")?.optJSONArray("bundles") ?: return emptyList()
+        return (0 until bundles.length()).asSequence().mapNotNull { bundles.opt(it) as? String }
+            .filter { it in packages && isAllowedUserPackageName(it) }.distinct().toList()
+    }
+
     private fun snapshotBytes(sourceRoot: File, entries: List<PackageEntry>): ByteArray {
-        val names = entries.map { it.name }.distinct()
+        val names = entries.map { it.name }.toSet()
         val savedEntries = JSONArray()
         entries.forEach { entry ->
             savedEntries.put(JSONObject().put("name", entry.name).put("relative", entry.relative).apply {
                 entry.targetRelative?.let { put("targetRelative", it) }
             })
         }
-        val value = JSONObject().put("version", 1).put("bundles", JSONArray(names)).put("entries", savedEntries)
+        val value = JSONObject().put("version", 1).put("bundles", JSONArray()).put("entries", savedEntries)
         val profile = File(sourceRoot, PROFILE)
         if (RuntimeFiles.existsNoFollow(profile) && isRegularFile(profile) && profile.length() <= MAX_PROFILE_BYTES) {
             runCatching {
                 val old = JSONObject(profile.readText(Charsets.UTF_8))
+                value.put("bundles", JSONArray(enabledBundles(old, names)))
                 val dependencies = JSONObject()
                 old.optJSONObject("dependencies")?.let { source ->
                     names.forEach { name -> if (source.has(name)) dependencies.put(name, source.opt(name)) }

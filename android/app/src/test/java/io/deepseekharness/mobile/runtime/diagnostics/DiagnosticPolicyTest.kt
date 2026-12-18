@@ -133,8 +133,9 @@ class DiagnosticPolicyTest {
             timing.measureStage(HarnessStartTimings.Stage.READY) { elapsed += 100; throw failure }
         }
         assertEquals(failure, result.exceptionOrNull())
+        timing.measureStage(HarnessStartTimings.Stage.READY) { elapsed += 33 }
         val fields = mapOf("result" to "failed", "elapsed_ms" to elapsed.toString()) + timing.fields
-        assertEquals("2026-09-12T10:20:30Z|INFO|HARNESS_START|result=failed|elapsed_ms=206|plugins_ms=21|preflight_ms=5|ready_ms=100\n",
+        assertEquals("2026-09-12T10:20:30Z|INFO|HARNESS_START|result=failed|elapsed_ms=239|plugins_ms=21|preflight_ms=5|ready_ms=133\n",
             line(event = DiagnosticEvent.HARNESS_START, fields = fields))
         assertEquals("2026-09-12T10:20:30Z|INFO|HARNESS_START|version_ms=4\n",
             line(event = DiagnosticEvent.HARNESS_START, fields = mapOf("version_ms" to "4", "plugins_ms" to "-1", "ready_ms" to "1s", "preflight_ms" to "secret")))

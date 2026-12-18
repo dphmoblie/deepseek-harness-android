@@ -88,6 +88,62 @@ test('profile 重新接链支持 pnpm 隔离布局并保留用户插件和配置
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'root/.dsh/profiles/web/package.json'), 'utf8')).dsh.profile.bundles, ['custom-plugin'])
 })
 
+function downloadedPlugin(t, plugin = '@deepseek-ai/dsh-subagent-codex', core = '@deepseek-ai/dsh-tool-subagent') {
+  const { root, write } = fixture(t)
+  const version = '0.2.2-rc.5'
+  const web = 'root/.dsh/profiles/web'
+  const profile = { dependencies: { [plugin]: version }, dsh: { profile: { bundles: [plugin] } } }
+  const bundle = { name: plugin, version, dependencies: { [core]: version }, dsh: { bundle: { patch: './cordis.patch.yml' } } }
+  write('opt/dsh/package.json', { dependencies: { [core]: version } })
+  write(`opt/dsh/node_modules/${core}/package.json`, { name: core, version })
+  write(`opt/dsh/node_modules/${core}/index.js`, 'module.exports = Symbol()')
+  write(`${web}/package.json`, profile)
+  write(`${web}/node_modules/${plugin}/package.json`, bundle)
+  write(`${web}/node_modules/${plugin}/cordis.patch.yml`, '[]')
+  write(`${web}/node_modules/${core}/package.json`, { name: core, version })
+  write(`${web}/node_modules/${core}/index.js`, 'module.exports = Symbol()')
+  return { root, write, core, version, web, profile, plugin, bundle, manager: createManager(root) }
+}
+
+test('官方按需插件带来的浅层依赖与运行时共用同一实例，保留插件和用户配置', t => {
+  for (const id of ['@deepseek-ai/dsh-subagent-codex', '@deepseek-ai/dsh-subagent-claude-code']) {
+    const { root, web, core, profile, manager } = downloadedPlugin(t, id)
+    const modules = path.join(root, web, 'node_modules')
+    const entry = path.join(modules, id, 'package.json')
+    const original = fs.readFileSync(entry)
+    const active = path.join(root, 'opt/dsh/node_modules', core)
+    assert.notEqual(fs.realpathSync(path.join(modules, core)), fs.realpathSync(active))
+    const oldFile = path.join(modules, core, 'original.txt')
+    fs.writeFileSync(oldFile, 'preserved')
+    manager.prepare()
+    manager.prepare()
+    const backups = fs.readdirSync(modules).filter(name => name.startsWith('.dsh-shared-'))
+    assert.equal(backups.length, 1)
+    assert.equal(fs.readFileSync(path.join(modules, backups[0], path.basename(core), 'original.txt'), 'utf8'), 'preserved')
+    assert.equal(createRequire(entry)(core), require(active))
+    assert.deepEqual(fs.readFileSync(entry), original)
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, web, 'package.json'))), profile)
+  }
+})
+
+test('不能借安装插件替换直接依赖、未声明的核心包、其他版本或不可信清单', t => {
+  for (const kind of ['direct', 'undeclared', 'mismatch', 'invalid', 'fallback', 'bundle', 'local', 'unrelated']) {
+    const { root, write, web, core, version, profile, bundle, plugin, manager } = downloadedPlugin(t, undefined,
+      kind === 'unrelated' ? '@deepseek-ai/dsh-session' : undefined)
+    if (kind === 'local') profile.dependencies[plugin] = 'file:./other'
+    if (kind === 'direct') profile.dependencies[core] = version
+    if (kind === 'undeclared') delete bundle.dependencies[core]
+    if (kind === 'mismatch') bundle.dependencies[core] = '0.1.0'
+    if (kind === 'invalid') bundle.name = 'other'
+    if (kind === 'bundle') profile.dsh.profile.bundles.push(core)
+    if (kind === 'fallback') write(`root/.dsh/profiles/node_modules/${core}/package.json`, { name: core, version })
+    write(`${web}/package.json`, profile)
+    write(`${web}/node_modules/${plugin}/package.json`, bundle)
+    assert.throws(() => manager.prepare(), /HARNESS_PROFILE_CONFLICT/u, kind)
+    assert.ok(fs.lstatSync(path.join(root, web, 'node_modules', core)).isDirectory(), kind)
+  }
+})
+
 test('切到独立版再切回内置版：保留插件市场，核心包跟随当前版本，插件私有依赖不进入 profile', t => {
   const { root, write } = fixture(t)
   const core = '@deepseek-ai/dsh'
@@ -515,7 +571,23 @@ test('完整性校验失败时不补装适配层', t => {
   assert.equal(fs.existsSync(path.join(dist, 'dsh-android.css')), false)
   assert.doesNotMatch(fs.readFileSync(index, 'utf8'), /dsh-official-frontend/u)
 })
-test('独立版启动在完整校验后才接链，宿主能区分准备失败与包损坏', t => {
+test('正常切换只比较版本与 ABI，异常复核仍检查每个已登记文件', t => {
+  const { manager, write, directory } = installedVersion(t)
+  const selected = '0.2.1-rc.2'
+  write('opt/dsh/package.json', { dependencies: {} })
+  const record = path.join(directory, 'ready.json')
+  const ready = JSON.parse(fs.readFileSync(record))
+  fs.unlinkSync(path.join(directory, 'node_modules/@deepseek-ai/dsh/package.json'))
+  assert.deepEqual(manager.prepare(selected), { ok: true })
+  assert.throws(() => manager.verifyAndPrepare(selected), /HARNESS_INTEGRITY_INVALID/u)
+  fs.writeFileSync(record, JSON.stringify({ ...ready, abi: '0' }))
+  assert.throws(() => manager.prepare(selected), /HARNESS_ABI_MISMATCH/u)
+  fs.writeFileSync(record, JSON.stringify({ ...ready, pendingAdaptation: { sha256: ready.sha256 } }))
+  assert.throws(() => manager.prepare(selected), /HARNESS_PACKAGE_INVALID/u)
+  fs.writeFileSync(record, JSON.stringify({ ...ready, pendingBridge: { sha256: ready.sha256 } }))
+  assert.throws(() => manager.prepare(selected), /HARNESS_PACKAGE_INVALID/u)
+})
+test('异常复核在完整校验后才接链，宿主能区分准备失败与包损坏', t => {
   const { root, write, directory } = installedVersion(t)
   const selected = '0.2.1-rc.2'
   write('opt/dsh/package.json', { dependencies: { '@deepseek-ai/dsh': selected } })
