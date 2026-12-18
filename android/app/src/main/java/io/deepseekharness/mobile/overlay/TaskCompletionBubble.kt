@@ -21,6 +21,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.appcompat.widget.AppCompatTextView
 import io.deepseekharness.mobile.AppLanguage
 import io.deepseekharness.mobile.AppThemePreference
 import io.deepseekharness.mobile.R
@@ -129,7 +130,7 @@ internal class TaskCompletionBubble(private val context: Context, private val ha
     }
 
     private fun buildSimpleBubble(palette: Context, dp: (Int) -> Int): View =
-        object : TextView(palette) {
+        object : AppCompatTextView(palette) {
             override fun onScreenStateChanged(screenState: Int) {
                 super.onScreenStateChanged(screenState)
                 // 休眠期间主线程延时会暂停，熄屏就撤下这一次提示，避免解锁后重现。
