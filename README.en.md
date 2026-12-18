@@ -27,6 +27,8 @@ No root access required. Ubuntu runs in userspace via [PRoot](https://github.com
 | Runtime | Ubuntu 24.04 ARM64 · Node.js 24.23.0 · `@deepseek-ai/dsh` 0.2.2-rc.5 |
 | License | MIT (bundled runtime components keep their own licenses; see [License](#license)) |
 
+> This page describes the current branch. Check the [release notes](https://github.com/dphmoblie/deepseek-harness-android/releases) for your installed version.
+
 ## Contents
 
 - [Screenshots](#screenshots)
@@ -56,8 +58,8 @@ No root access required. Ubuntu runs in userspace via [PRoot](https://github.com
 - **Full Linux environment without root**: Runs Ubuntu 24.04 locally on your phone via PRoot—no cloud servers, remote desktop, or mandatory app account needed.
 - **Two APK editions with the same runtime.** The launcher downloads the runtime during initial setup, with resumable downloads and SHA-256 verification. The offline edition includes a verified `rootfs.bundle`.
 - **Designed for mobile screens**: Organized around three bottom tabs—Home, Plugins, and Settings—with layouts adapted for narrow screens, landscape orientation, and display cutouts, and session management built into Home.
-- **Built-in terminals and external browser mode**: Open both the Ubuntu terminal and an optional Shizuku device shell right in the app, or launch the full Harness console in an external browser such as Chrome from the Diagnostics screen.
-- **Auto-saved settings and optional prewarm**: General settings save automatically when you leave the screen. You can optionally enable service prewarming on app launch (off by default) so tapping **Open chat** feels nearly instant without switching pages for you.
+- **Terminals and browser**: Use the Ubuntu terminal or the optional Shizuku device terminal. To open a running chat in the system browser, go to **Settings → Runtime & Network → Network & Browser**.
+- **Faster chat startup**: Bundled Harness can reuse verified module lookups. If the first local connection stalls, the app tries to reconnect once. Optional prewarming under **Runtime & Network → Keep-Alive & Floating Ball** starts the service without opening chat. It is off by default.
 - **Custom themes and backgrounds**: Choose an image or video background, tweak card color, transparency, blur, and accent colors, and sync your theme and background directly to the DSH console.
 
 ### Models, Plugins, and Files
@@ -69,9 +71,10 @@ No root access required. Ubuntu runs in userspace via [PRoot](https://github.com
 
 ### Background Experience and Diagnostics
 
-- **Optional floating shortcut and background keep-alive**: A foreground service improves background survival (though Android's memory, battery, and OEM policies still apply). The floating shortcut docks cleanly as a thin edge bar by default—tap to open quick actions, or long-press for a draggable AI chat window. Background notifications automatically collapse into a tidy group summary.
+- **Floating ball and system assistant**: The shortcut defaults to a whale peeking from the screen edge. Tap for shortcuts, hold for a chat window, or enable completion bubbles. On supported devices you can select the app as your system assistant. Background keep-alive is separate and subject to Android power limits.
+- **Device collaboration**: Generate an invitation in desktop DSH and scan it under **Settings → Device collaboration**. Share a session from the DSH sidebar. Tasks run on the original device; file editing and remote commands need separate permissions.
 - **17-point in-app self-check with one-tap repair**: Diagnose runtime issues without touching bash. Checks cover bash, Node.js, the Landlock sandbox, PTY terminals, writable guest directories, ripgrep, C/Make/Python build tools, and device checks (plugin links, accessibility, overlay permission, and system WebView). Missing execute bits or directories can be repaired in place, with a low-storage warning below 512 MB.
-- **Readable logs with actionable hints**: Inspect diagnostic and runtime logs in-app with keyword filtering and level highlighting. Common failures (missing credentials, port conflicts, plugin load errors, etc.) show clear explanations and next steps.
+- **Feedback**: View diagnostic and runtime logs in Settings. Copying a feedback bundle does not upload it. Review the contents before sharing, especially if you attach runtime logs.
 
 ## How It Works
 
@@ -89,7 +92,7 @@ For full architectural and security details, see [docs/ARCHITECTURE.md](docs/ARC
 2. Install the APK (allow installation from trusted sources when prompted by Android).
 3. Open the app and follow the 3-step onboarding flow: **Free & Open-Source Notice → Model Setup → Runtime Setup**:
    - **Notice**: This app is completely free and open source, distributed exclusively through GitHub Releases. There is no paid edition or paid installation service.
-   - **Model Setup**: Paste your DeepSeek API key and save it. The field stays unmasked during initial setup so you can verify your paste, and automatically strips stray whitespace, `Bearer ` prefixes, and quotes.
+   - **Model setup**: Save a DeepSeek API key or skip this step and sign in from chat later. The initial key field displays plain text. Avoid screenshots and screen sharing.
    - **Runtime Setup**: Tap **Install runtime**. The offline APK reads its bundled image; the download APK uses the remote manifest and image pinned by that build, so Wi-Fi is recommended. Retrying an interrupted download resumes it; extraction starts only after verification.
 4. Once setup is complete, return to the Home screen and tap **Open chat** to start.
 
@@ -102,15 +105,15 @@ New releases also provide an identical launcher under `app-remote-release.apk` f
 
 Both editions use the same runtime, application ID, and signing certificate, with the same features. Existing users can switch by installing one over the other as an Android update. The installed runtime, sessions, settings, and files are preserved; no uninstall or runtime reinstallation is needed.
 
-App Update downloads only the launcher APK. If both components need updates, install the app update first. Reopen the app and choose an online runtime version under **Settings → Ubuntu Runtime** when needed.
+App Update installs only the launcher. To update both, install the app first, reopen it, stop the service and select an online version under **Settings → Version management → Ubuntu runtime**. Older versions can also be downloaded there.
 
-You can adjust providers later under **Settings → Models & Keys**, and manage runtime versions under **Settings → Ubuntu Runtime / Version Management**. See the [First-Time Setup Guide](docs/operations/首次配置.md) for troubleshooting tips.
+To resume a specific chat, select it on Home. Configure providers under **Settings → Models and keys**. See the [setup guide](docs/operations/首次配置.md) for details.
 
 ### Requirements
 
 - Android 8.0 or later on an **arm64-v8a** (64-bit ARM) device.
 - Several GB of free storage for the extracted Ubuntu environment and session data.
-- An API key for at least one supported provider, a DeepSeek account, or a compatible custom endpoint.
+- A compatible provider or account is needed for model requests, not to install the runtime or open the chat page.
 - The offline edition installs its runtime without a network connection; the download edition needs one for initial runtime setup. Both use the installed local runtime afterward; model services have separate network requirements.
 
 ## Model Providers
@@ -119,7 +122,7 @@ You can adjust providers later under **Settings → Models & Keys**, and manage 
 - **Custom providers**: Add any OpenAI-compatible endpoint with its own base URL, API key, and model list.
 - **Fetch model lists**: Tap **Fetch models** to pull available models directly from the provider and populate a default choice while preserving any custom model parameters you already configured.
 
-API keys are encrypted at rest via Android Keystore and written to Harness's private `~/.dsh/.credentials.yaml` (`0600`) at runtime—they are never exposed back to the WebView. Saving changes automatically restarts Harness if it is currently running.
+Android Keystore protects saved API keys. Harness normally reads `~/.dsh/.credentials.yaml`; a private environment file is used if the credentials document cannot be safely updated. Both use mode `0600`. The management API does not return saved keys.
 
 ### DeepSeek Account Sign-In
 
@@ -133,13 +136,13 @@ Shizuku is completely optional and is never bundled with the app:
 
 1. Install and start [Shizuku](https://shizuku.rikka.app/) by following its official instructions (for example, via Wireless Debugging).
 2. Grant Shizuku permission inside the app. Whenever Shizuku is running and authorized, the app reconnects automatically; you can also tap **Connect Shizuku** manually.
-3. Under **Settings → Shizuku & Device Automation**, enable **Allow AI to invoke Shell** if desired. Once enabled, it stays active until you turn it off.
+3. Under **Settings → Device Control → Shizuku and Device Shell**, confirm the connection and enable AI Shell only if needed.
 
 With Shell enabled, the AI can read or write authorized files and inspect app processes and activity states using Shizuku's standard Android shell privileges—**not root**. If you separately enable the advanced root channel on a rooted device, high-risk actions are gated by tiered approvals and native confirmation dialogs, alongside dedicated guardrails for sensitive files and commands. Command text and output are never written to diagnostic logs; even so, avoid letting the AI read sensitive data such as SMS messages, contacts, passwords, or tokens.
 
-- **Accessibility automation**: Enable the accessibility service manually in Android Settings, then add permitted apps to your allowlist in the app. System settings, permission prompts, payment screens, verification codes, and password fields are always blocked natively, and the service cannot bypass the lock screen.
+- **Automation**: Enable the Android accessibility service and limit it to the apps you need under **Automation → Accessibility & Whitelist**. Save the list. Screen locks and sensitive-page checks still apply. Under **Run Control & Rules**, record a virtual display workflow or edit steps and OCR rules, then run, pause, resume or stop it.
 - **Failure isolation**: If Shizuku is stopped, unauthorized, or disconnected, only device tools report an error—the Ubuntu runtime and normal chat keep working unaffected.
-- **Timeout after updating Shizuku**: After upgrading the Shizuku app, the previous background service may still be running and cause connection timeouts. Restart the Shizuku service (or reboot your phone) and try again. Also note that app versions 0.3.5 and earlier had a compatibility issue with Shizuku 13.6.0, which is fixed in **0.3.6 and later**.
+- **Shizuku connection timeouts**: If an older service is still running after an update, restart the service in Shizuku and reconnect.
 
 ## Target-App Virtual Display
 
@@ -147,7 +150,7 @@ Select an app under **Settings → Automation → Target app virtual display** t
 
 - **Requirements**: Android 10 or later, authorized and connected Shizuku, and AI Shell enabled. Reading and input automatically pause when the screen is locked or off.
 - **Capabilities**: Live status and performance metrics, PNG frame capture, virtual-display accessibility tree inspection with screenshot-free UI diffing, tap/swipe/back gestures, CJK/Unicode text input (via accessibility with clipboard fallback), selectable frame-rate tiers (15/30/60 fps and higher), and session teardown. Frames are captured individually rather than video-streamed.
-- **Current limitations**: Compatibility varies across devices, Android versions, and third-party apps. After updating the APK, existing runtimes must update or repackage the `dsh-mobile-shizuku` plugin to receive new tools. See the [Virtual Display Guide](docs/design/目标应用副屏.md) for architecture details and real-device test records.
+- **Compatibility** varies by device, OS version and app. If tools are missing, check permissions, enabled plugins and the installed runtime. See the [virtual display guide](docs/design/目标应用副屏.md).
 
 ## Building from Source
 
@@ -161,6 +164,7 @@ Select an app under **Settings → Automation → Target app virtual display** t
 ### Web and Android Builds
 
 ```bash
+git submodule update --init --recursive
 pnpm install --frozen-lockfile
 pnpm run build          # TypeScript check + Vite production build
 pnpm run android:sync   # Build and sync web assets into the Android project
@@ -181,8 +185,8 @@ pnpm lint          # ESLint (zero warnings allowed)
 ## Security and Privacy
 
 - **Clear data boundaries**: Running the console locally does not mean the AI model runs offline. Conversations, files read by AI tools, and screenshots may be sent to your configured model provider; simply viewing the local virtual-display preview does not upload images. Grant only the permissions and data each task needs.
-- **Loopback-only binding**: Harness binds exclusively to `127.0.0.1`, and the bundled WebView blocks navigation and HTTP resources outside the loopback origin.
-- **Per-launch ephemeral tokens**: Every launch generates a fresh 256-bit token via `SecureRandom` to authenticate HTTP and WebSocket traffic. It stays in memory only—never saved to disk, logged, placed in URLs, or exposed to JavaScript.
+- **Local service**: Harness listens on `127.0.0.1`. Settings control which external resources the embedded chat page may access. Paired devices use a separate gateway.
+- **Temporary access**: HTTP and WebSocket credentials rotate on each service start. The external browser link grants temporary access until the service stops. Never share or publish it.
 - **Encrypted credential isolation**: API keys are protected with Android Keystore and supplied to Harness only through `0600` private files, never returned to the WebView.
 - **Verified runtime supply chain**: Manifests and rootfs archives undergo schema validation and SHA-256 pinning. Downloads enforce HTTPS, block DNS resolution to private IP ranges, guard archive extraction against path traversal and device nodes, and abort cleanly on malformed range responses.
 - **Privacy-preserving audit logs**: Native audit logs are stored in a private, backup-excluded directory, rotated daily (UTC) for 90 days, and record only fixed event/result codes—never URLs, command bodies, tokens, or terminal output.
@@ -220,6 +224,8 @@ The app and its runtime redistribute third-party components under their respecti
 ## Related Documentation
 
 - [First-Time Setup Guide](docs/operations/首次配置.md)
+- [Chat, appearance, automation and feedback (Chinese)](docs/operations/使用指南.md)
+- [Desktop setup and device collaboration (Chinese)](docs/operations/设备协同.md)
 - [Target-App Virtual Display & Testing Scope](docs/design/目标应用副屏.md)
 - [App Inspection & Accessibility Automation](docs/design/应用自动化能力.md)
 - [Plugin Import, Data Retention & Rollback](docs/design/插件管理.md)

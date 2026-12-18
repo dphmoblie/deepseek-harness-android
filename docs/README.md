@@ -3,6 +3,19 @@
 本仓库的文档只有一个根：`docs/`。代码目录、IDE 目录与仓库根不再放第二份说明文档。
 新增或移动文档前先读放置规范：[`.agents/rules/docs-layout.md`](../.agents/rules/docs-layout.md)。
 
+## 使用应用
+
+| 想做什么 | 从这里开始 |
+| --- | --- |
+| 下载、配置模型、安装或切换运行环境 | [首次配置与版本更新](operations/首次配置.md) · [正式版下载](https://github.com/dphmoblie/deepseek-harness-android/releases/latest) · [各版说明](https://github.com/dphmoblie/deepseek-harness-android/releases) |
+| 打开历史会话、预启动、调外观、反馈问题 | [日常使用指南](operations/使用指南.md) · [诊断日志](design/诊断日志.md) |
+| 在电脑和手机之间继续会话、访问文件 | [电脑插件安装与设备协同](operations/设备协同.md) |
+| 使用悬浮球、系统手势及任务提醒 | [悬浮球与内容分享](design/悬浮球与内容分享.md) · [系统智能助理](design/系统智能助理与任务完成提示.md) · [任务通知](design/任务通知.md) |
+| 管理插件和文件 | [插件管理](design/插件管理.md) · [存储权限与导入落点](design/存储权限与导入落点.md) |
+| 录制与运行自动化 | [工作流操作](operations/使用指南.md#自动化工作流) · [目标应用副屏](design/目标应用副屏.md) · [无障碍自动化](design/应用自动化能力.md) |
+
+使用说明对应当前分支，发行版功能以各版发布说明为准。设计方案、历史计划和测量记录不等于已交付功能。
+
 ## 放在哪里
 
 | 路径 | 放什么 | 约定 |
@@ -41,20 +54,9 @@
 
 根目录完整白名单（含工具入口、锁文件与 Git 配置）见 [`.agents/rules/docs-layout.md`](../.agents/rules/docs-layout.md) 的「仓库根目录白名单」。
 
-## 常用入口
+## 开发与维护
 
-- [架构与安全边界](ARCHITECTURE.md)
-- [项目状态](项目状态.md)
-- [发布清单](RELEASE_CHECKLIST.md)
-- [移动端验收清单](mobile-acceptance-checklist.md)
-- [移动端插件兼容](mobile-plugin-compat.md)
-- [Android 构建与签名](android.md)
-- [0.4.7 测试版发布说明](releases/发布说明-0.4.7.md)
-- [0.4.6 正式版](https://github.com/dphmoblie/deepseek-harness-android/releases/tag/v0.4.6)
-- [真机缺陷与改进清单](measurements/真机缺陷与改进清单.md)
-- [首次配置](operations/首次配置.md)
-- [设备协同与本地验收](design/设备协同与本地验收.md)
-- [悬浮球半露鲸鱼与完成气泡设计](design/悬浮球半露鲸鱼与完成气泡设计.md)
-- [规格：崩溃与权限审计](specs/crash-permission-audit/spec.md)
-- [规格：版本管理页移动布局](specs/versions-page-mobile-layout/spec.md)
-- [历史计划：应用更新测试版频道](plans/应用更新测试版频道.md)
+- [架构与安全边界](ARCHITECTURE.md) · [Android 构建与签名](android.md) · [移动端插件兼容](mobile-plugin-compat.md)
+- [项目状态与历史记录](项目状态.md) · [真机缺陷与改进清单](measurements/真机缺陷与改进清单.md)
+- [发布清单](RELEASE_CHECKLIST.md) · [移动端验收清单](mobile-acceptance-checklist.md) · [更新推送规范](operations/更新推送规范.md)
+- [规格：崩溃与权限审计](specs/crash-permission-audit/spec.md) · [规格：版本管理页移动布局](specs/versions-page-mobile-layout/spec.md) · [历史计划：应用更新测试版频道](plans/应用更新测试版频道.md)

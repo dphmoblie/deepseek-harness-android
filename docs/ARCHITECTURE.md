@@ -1,55 +1,16 @@
-# Android architecture
+# Android 架构与安全边界
 
-The APK combines a Capacitor management surface with a native Harness activity. The installed Ubuntu environment runs `dsh web` on Android loopback behind the packaged mobile-auth Node preload. The packaged frontend uses the official Harness distribution and its plugin loader, with a small Android stylesheet for safe areas and input sizing. There is one root frontend and no separate mobile conversation implementation. Once the runtime is ready, the user taps the launch button to open `/` in the internal navigation-restricted WebView; the app never opens Harness on its own. Returning from the native Harness toolbar lands on Settings, where service, model provider credentials, runtime, terminal, reset, source, and Shizuku controls are grouped.
+启动器使用 Capacitor（原生桥接框架）和 React 管理首页、插件与设置。对话由未导出的 `HarnessActivity` 承载，通过 WebView（内嵌网页组件）访问本机 Ubuntu 中的 `dsh web`。`harness-web` 在官方前端上适配安全区、输入、主题和移动导航，不维护另一套消息或会话实现。
 
-## Runtime installation
+启动器不会在安装完成或恢复前台时自行跳进对话。用户从首页明确打开对话或指定历史会话；配置的预启动只提前启动服务。系统智能助理和悬浮球复用已有授权，不代替用户启用设备能力。具体操作见[日常使用指南](operations/使用指南.md)。
 
-1. The official `0.3.6` workflow builds `rootfs.bundle` and
-   `runtime-manifest.json`, packages the Android-adapted official frontend,
-   and embeds both verified assets in the matching APK. The same files are
-   published under the corresponding Release tag for inspection and explicit
-   remote installation. The manifest records the archive length, SHA-256,
-   architecture, compression, and runtime version.
-2. Before Gradle builds the APK, CI verifies the finished manifest and copies
-   it and the bundle into `app/src/main/assets/runtime/`. `.bak`, `.part`, and
-   unrelated generated runtime files are rejected. `RuntimeStore` treats the
-   embedded manifest as the default source, so an official APK needs no
-   post-install source entry and can install while offline.
-3. The manifest bytes must match the APK-pinned digest before parsing. The
-   native layer validates schema, architecture, HTTPS/public-destination
-   policy on every redirect, byte limits, gzip compression, entrypoint
-   allowlists, and digest formats. Rootfs bytes are checked against the exact
-   manifest length and SHA-256.
-4. The UI advertises the embedded runtime as an update only when the installed
-   and bundled manifests use the same runtime ID, the bundled version is a
-   strictly newer bounded release, and the rootfs digest differs. A digest
-   mismatch alone never replaces an explicitly configured newer remote runtime.
-5. The rootfs download uses an app-private
-   `rootfs-<manifest-rootfs-sha256>.part` file. The digest-derived name lets the
-   same pinned artifact resume across process or app restarts. A resumed
-   request must receive HTTP 206 with the exact start offset and total in
-   `Content-Range`; a malformed range fails closed, while HTTP 200 (Range
-   ignored) or HTTP 416 (stale range rejected) restarts the transfer from byte
-   zero. Network, TLS, and timeout failures use fixed error codes and retain the
-   bounded app-private partial for a later retry.
-6. Only after download completion and digest verification does state advance
-   through verification and extraction. Extraction rejects path traversal,
-   device nodes, unsafe hard links,
-   excessive entry counts, and extracted-size overflow. Symbolic links are
-   created only after regular entries have been written.
-7. A completed environment is atomically promoted. Reset never follows
-   symbolic links and is limited to the app-private runtime directory.
+## 运行时安装与更新
 
-`scripts/build-embedded-runtime.py` produces the gzip bundle and manifest
-without checking generated artifacts into Git. `scripts/rebuild-rootfs-frontend.py`
-replaces the Harness frontend transactionally and deletes its temporary `.bak`
-files after verification so Android cannot package two rootfs copies. The
-official `0.3.6` build is embedded and uses the same archive verification and
-extraction boundaries as an explicitly configured remote build.
-The PRoot-compatible runner and loader are executable native libraries and
-must always be packaged in the APK because current Android versions do not
-allow executing newly downloaded code from writable app storage. Generated
-`.so` files are ignored by Git.
+1. 构建阶段生成 `runtime-manifest.json` 与 `rootfs.bundle`。启动器版固定远端清单地址及 SHA-256，离线版内置经校验的清单与镜像。PRoot 运行器和加载器作为原生库随两种 APK 分发。制作镜像和替换对话前端的脚本不得把临时副本打进安装包。
+2. 先校验清单摘要，再解析版本、架构、压缩格式、入口白名单、长度与镜像摘要。远程下载要求 HTTPS，逐跳校验目标地址和解析结果，拒绝私网与回环地址。用户主动配对的设备网关不属于运行时下载源。
+3. 下载中断时仅保留应用私有目录内与镜像摘要匹配的分段文件。续传要求 HTTP 206、起点及总长匹配；200 或 416 从头下载，异常范围不继续拼接。只有完整长度与 SHA-256 均匹配才解压。
+4. 暂存目录内拒绝目录越界、设备节点、不安全的硬链接及超出数量或解压体积限制的条目。符号链接延后创建。完成后按事务切换根目录，升级时迁移访客用户空间并排除旧令牌和运行时生成物。详见[更新与数据保留](design/运行时更新与数据保留.md)。
+5. 应用内更新只替换启动器。首页只检查推荐的运行时更新，完整在线目录由「设置 → 版本管理 → Ubuntu 运行时」按需读取，旧版也可重新下载。独立 Harness 与本机运行时回退分别管理，见[首次配置与版本更新](operations/首次配置.md)。
 
 ## 运行时依赖版本钉与 Symbol 身份（dsh 全家桶必须整族同版本）
 
@@ -70,9 +31,11 @@ allow executing newly downloaded code from writable app storage. Generated
 注意重复副本不一定来自两个版本：同一个版本因为 peer 组合不同被 pnpm 拆成两个虚拟store
 条目，同样会产生两份物理模块、两个 Symbol。因此判定必须按物理副本数，而不是只比版本号。
 
+发布运行时在临时构建目录使用 pnpm 的 `hoisted`（浅层依赖布局），减少 PRoot 下重复的目录遍历和链接解析。构建要核对根级 DSH 是实体目录，将移动插件同版本的对等依赖指向同一实例。旧运行时仍可能采用 `.pnpm` 隔离布局，启动器刷新脚本、沙箱工具查找与版本回退必须兼容两者。
+
 永久护栏：
 
-- `scripts/check-runtime-dedupe.mjs [根目录]`：遍历 `.pnpm`，按包内 `package.json` 的**真实
+- `scripts/check-runtime-dedupe.mjs [根目录]`：检查根级与嵌套 `node_modules`、工作区插件及 `.pnpm`，按包内 `package.json` 的**真实
   `version`** 归类，不依赖目录名（pnpm 会截断过长的目录名，例如包名被砍成
   `@deepseek-ai+dsh-system-pro`、版本被砍成 `0.1.`），并用文件系统类型区分「包本体」与
   「依赖引用」。任一带 Symbol 的服务包出现 ≥2 份物理副本就打印分组并 `exit 1`。
@@ -85,15 +48,29 @@ allow executing newly downloaded code from writable app storage. Generated
   dsh 版本完全一致，并断言 lockfile 里没有残留其它 `0.1.5` 预发布版本；只改一处会被
   `node --test scripts/*.test.mjs` 挡住。
 
-## Terminal and Harness
+## 打开对话与服务就绪
 
-The Ubuntu terminal always starts a manifest-validated fixed entrypoint through PRoot. Terminal keystrokes are length-limited byte input to an existing process; they are never concatenated into a host shell command. Harness starts only on `127.0.0.1`. Each start receives a fresh 256-bit token through a fixed environment field; a Node preload removes the field after deriving a constant-time Basic-auth check and rejects unauthenticated HTTP and WebSocket upgrades before route dispatch. The token is held only in process memory. The non-exported internal WebView answers the HTTP Basic challenge transparently and also installs a JS-inaccessible, origin-scoped cookie before the first page load because WebView does not surface a Basic challenge for WebSocket upgrades. Neither credential is added to the URL. Neither direct conversation startup nor Settings invokes Android device-credential authentication.
+Ubuntu 终端通过 PRoot 使用清单允许的固定入口；终端按键是有长度上限的进程输入，不拼接成宿主命令。对话服务只监听 `127.0.0.1`。每次启动都更换临时访问凭据，认证预载在分派 HTTP 及 WebSocket 请求前检查授权。应用内页面由原生处理 HTTP 基本认证，并为本机源设置脚本不可读的 Cookie，以支持 WebSocket 握手。外置浏览器使用另行生成的临时授权链接，停止服务后失效，不能转发。
+
+1. **接单与互斥**：`startHarness` 和 `openHarness` 使用后台线程池，不占用串行桥线程。`RuntimeOperationGate` 在获取生命周期锁前和等待期间检查长操作。安装、修复和版本切换期间拒绝排队启动；停止先使在途打开请求失效。用户点击时如有预启动在途，前端等待同一请求并保留超时上限。
+2. **准备与自检**：先核对版本、插件迁移和恢复。仅在启动档匹配且此前完整启动成功时才可跳过 `dsh --version`，仍校验关键链接并实测加载器。同一启动事务内复用已准备的运行文件，不跨事务省略认证预载刷新。启动失败会令验证结果失效。
+3. **服务就绪**：启动进程后等待本机鉴权入口与稳定性复核。只有实际进入 `RUNNING` 才认可本次验证。此时对话页未必已经打开，更不等于用户能够输入。
+
+### 内置模块解析缓存
+
+`RuntimeModuleCache` 仅在内置 Harness、插件清单与磁盘一致、没有第三方版本副本或未完成恢复时启用。宿主先消费上一次授权，核对启动档、安装树指纹、链接和文件摘要。`mobile-auth-preload.cjs` 只在本次启动阶段使用 Node.js 的 `registerHooks`，在鉴权入口出现时撤销钩子。只复用受限依赖目录中成功的 ESM（标准模块）解析结果，区分调用方、导入名与解析条件；不缓存代码、导出对象、失败查找、用户文件、CommonJS、JSON 或原生扩展。
+
+新表上限为 8192 条、2 MiB。原生层在启动成功后复核本次签发的消息认证码和安装树指纹，才保存下一次可核验的摘要。重装、切换、恢复、插件变动及启动失败后不能沿用旧授权。独立 Harness、异常账本、文件不符或运行时缺少所需接口时，退回正常解析，不放宽鉴权或启动检查。
+
+### 首次连接与输入就绪
+
+`HarnessDiagnostics` 只处理前台本机顶层页面、同端口且路径为 `/api/remote.mux` 的首条连接。3.5 秒后如果握手仍未结束，或已经连接却没有收到首帧，最多触发一次关闭，让原传输层重试。已连接但关闭也卡住时通知传输层出错。收帧、隐藏或离开后取消；不重载页面、不重放用户消息，不修改后续正常长连接。
+
+`HarnessInputReadiness` 跨帧确认输入区可见、可编辑且无遮挡，不读取输入内容、不操作焦点或代替用户解锁。首次提交后约 25 秒仍无法确认时只记 `input_unavailable`，不会把已就绪服务标为失败。服务耗时与页面耗时的起点不同，见[诊断日志](design/诊断日志.md#打开对话的三个时间点)。
 
 ## Harness WebView 与其文件选择器
 
-`HarnessActivity` 承载官方前端，并把页面限制在单一回环源：`shouldInterceptRequest` 与
-`shouldOverrideUrlLoading` 把任何非 `http://127.0.0.1:<port>` 的请求拦成 403，同时关闭
-`allowFileAccess`、禁止混合内容与多窗口。
+应用内对话以已授权的回环地址为主页面，外部资源请求由「设置 → 运行与网络 → 网络与浏览方式」的策略控制。默认仅允许固定来源，额外的 HTTP 与 HTTPS 权限分开配置，不解除浏览器同源策略。开放 HTTP 有明文传输风险。官方登录跳转与回调另有专门的地址检查。关闭任意文件路径访问和多窗口；受控文件选择是独立能力。
 
 **`<input type="file">`**：WebView 只有设置了 `WebChromeClient.onShowFileChooser` 才会响应
 文件选择。此前该回调缺失，页面上任何"选择文件"入口在手机上都是死按钮 —— 皮肤中心的壁纸
@@ -148,9 +125,9 @@ The Ubuntu terminal always starts a manifest-validated fixed entrypoint through 
   不进诊断日志；密钥落盘后原生侧不回显，草稿里那份输入在保存成功时清空。
   浏览器预览桥接与生产同构：保存结果里不含凭据字段，网页存储里也不留痕。
 
-## Background keep-alive and recovery
+## 后台保活与恢复
 
-「后台保持 Harness」是一个显式开关（`keepRuntimeInBackground`，默认 `false`，旧配置缺键时同样按
+「后台保活 Harness」是一个显式开关（`keepRuntimeInBackground`，默认 `false`，旧配置缺键时同样按
 `false` 处理）。开启且 Harness 由本进程成功启动后，应用启动一个 `specialUse` 前台服务
 （`HarnessKeepAliveService`）并显示常驻通知，把本应用进程标记为前台服务；通知文案来自固定资源
 字符串，不含 URL、端口、凭据、终端内容或会话标识。服务本身不执行 Shell 命令、不连接 Shizuku、
@@ -171,30 +148,13 @@ The Ubuntu terminal always starts a manifest-validated fixed entrypoint through 
 前台服务在没有可管理运行时时立即结束，避免留下无法解释的通知。逐项行为与限制见
 `docs/design/后台保持与恢复.md`，真机验收步骤见 `docs/mobile-acceptance-checklist.md` 的 5.1 小节。
 
-## Shizuku
+## 设备控制与协同
 
-Shizuku is optional and user-authorized. The app declares the official
-`rikka.shizuku.ShizukuProvider` and API dependencies but does not bundle the
-Shizuku APK. The runtime listens for binder availability and death, binds a
-non-daemon UserService after permission is granted, and invalidates terminal
-sessions when either binder layer dies. Authorization and connection are
-separate visible states. On startup, return to the launcher, or binder arrival,
-the native layer attempts a best-effort UserService connection only when Shizuku
-is running and already authorized. Settings and the device-terminal empty state
-retain an explicit Connect Shizuku action for recovery. A failed attempt never
-marks the terminal ready. The public `connected` state is true only when Shizuku is
-running, permission is granted, and that UserService binder is alive. Device
-sessions then start a fixed `/system/bin/sh`. The Capacitor bridge cannot
-choose another executable, add process arguments, or run a background command
-without an open user-visible terminal session. Shizuku UserService 权限取决于启动模式；应用仍通过
-固定白名单限制命令；文件命令仅能访问投递区 inbox/outbox 的相对路径，采用 128 KiB 小文件上限，
-不提供 Android 硬件虚拟化或通用 Shell。`healthCheck()` is a
-read-only snapshot used for degraded-mode decisions and the background
-keep-alive status line: it never throws, never runs a command, and never logs,
-so it cannot leak credentials or command arguments. Shizuku never influences
-keep-alive decisions — the foreground service does not depend on it.
+Shizuku 是可选的 Android 设备控制服务，应用声明其提供组件但不捆绑 Shizuku APK。系统授权与用户服务连接是两个状态。已授权且服务可用时尝试重连；连接失效后终端会话作废。设备终端从固定的 `/system/bin/sh` 启动。AI 调用设备命令另需显式开启并接受原生权限检查，不因能使用 Ubuntu 终端而获准。
 
-容器无法直接访问 Android Binder。`dsh-device` 使用 Harness 启动时注入的随机回环端口和进程级临时令牌请求宿主桥；宿主桥只接受有界的固定命令类型，并通过已授权的 Shizuku UserService PTY 执行。令牌不持久化，不写入 URL 或日志。Shizuku 不可用、未授权或 UserService 断开时请求明确失败。
+访客通过已鉴权的回环设备桥提交有界、受控的请求。Root（超级用户）通道是独立授权，高危与极危命令仍需原生确认。权限说明见[应用自动化能力](design/应用自动化能力.md)。保活服务不依赖 Shizuku，也不持有命令权限。
+
+设备协同不把本机 DSH 网页对外开放。配对只是确认设备身份，原设备单独授予会话、工作区及命令权限。文件操作复查设备、会话、工作区、相对路径和内容摘要。撤销共享会一并撤销该会话的文件与命令授权。详见[设备协同](operations/设备协同.md)。
 
 ## Operit2 runtime boundary
 
@@ -315,8 +275,8 @@ method allowed by those licenses. Recording the commit and hashes is necessary
 but is not, by itself, corresponding source. The current import record does
 not assert that the shipped binaries can be rebuilt bit-for-bit.
 
-## Secrets and logs
+## 凭据与日志
 
-Built-in and custom provider credentials entered in the management UI are encrypted with Android Keystore and only injected into the PRoot process environment. Credential values never return to the WebView. Saving model configuration restarts a running Harness before reporting success so the generated Cordis overlay and environment agree with the displayed state. The management surface opens directly and does not use Android device-credential authentication. The ephemeral Harness transport credential is generated with `SecureRandom`, never persisted, never returned to JavaScript, and supplied to the internal WebView without a user-facing prompt. The WebView-side reference is cleared when the internal WebView stops, while the server-side reference is cleared when the Harness process stops. Signing material, local Gradle properties, generated rootfs archives, generated manifests, native runners, `.env` files, build output, and logs are ignored by Git.
+管理端使用 Android Keystore（系统密钥库）加密保存模型凭据。`RuntimeStore.prepareRuntimeSecrets` 优先合并到访客私有的 `~/.dsh/.credentials.yaml`（权限 `0600`），无法安全编辑时回退到私有环境文件。每次启动的临时凭据只经受限环境文件投递，不写入长期模型文档或命令行参数；旧值不能用于下次启动。原生状态接口不回传已保存密钥。签名材料、私有配置、镜像、临时文件、日志和构建产物均不入库。
 
-Native audit files live in `noBackupFilesDir`, use owner-only directory/file modes, rotate by UTC date, and retain the 90-day boundary plus newer files. Each line contains only an ISO timestamp, a fixed event enum, and a fixed result enum. URLs, commands, session identifiers, terminal data, credentials, and exception details are never written.
+原生审计日志保存在禁止备份的私有目录，按 UTC 日期轮转，保留 90 天，仅记录时间和受控事件、结果。诊断时间线、前端与会话异常、进程输出是不同来源。导出可包含脱敏异常；可选附加的运行日志需要再次确认，仍可能含路径、会话和代码。分享前请复核内容，见[诊断日志](design/诊断日志.md)。

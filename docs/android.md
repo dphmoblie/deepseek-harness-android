@@ -1,17 +1,15 @@
-# Android native runtime
+# Android 构建、签名与运行时
 
-> 本文件是 Android 构建、签名与运行时边界说明，统一放在 `docs/`；原 `android` 目录下的 README 已收编到此处，文档总入口见 [README](README.md)。
+`android/` 为 Capacitor 7 的 Android 工程，目标 API 35，最低 Android 8.0（API 26），只打包 `arm64-v8a`。安装使用见[首次配置](operations/首次配置.md)，其他资料见[文档索引](README.md)。
 
-This directory is the Capacitor 7 Android platform for the DeepSeek Harness mobile control surface. It targets API 35, requires Android 8.0 or newer, and packages only `arm64-v8a`.
+## 从源码构建
 
-## Build
+1. 在仓库根目录执行 `git submodule update --init --recursive` 初始化已锁定的对话前端，再用 Node.js `^22.19.0` 或 `>=24.0.0` 和 pnpm 11 执行 `pnpm install --frozen-lockfile`。
+2. 按[第三方声明](../THIRD_PARTY_NOTICES.md)核对固定版本与摘要，把 ARM64 运行器和加载器放到 `android/app/src/main/jniLibs/arm64-v8a/`，文件名分别为 `libdsh_proot.so`、`libdsh_proot_loader.so`。两者都不入库。
+3. 按下节选择分发方式。默认本地构建为内置模式，需从同一份源码生成 `android/app/src/main/assets/runtime/` 下的 `runtime-manifest.json` 和 `rootfs.bundle`，不要留下 `.bak` 或 `.part` 临时文件。默认发布给用户的 `app-release.apk` 则是启动器版。
+4. 执行 `pnpm run android:sync`，使用 Android SDK 35、NDK、CMake 3.22.1 和 Gradle 8.11.1 构建。应用的 Java 与 Kotlin 编译工具链为 JDK 21；CI 使用 JDK 23.0.1 启动 Gradle，编译目标仍是 21。
 
-1. Install the JavaScript dependencies from the repository root with Node.js `^22.19.0 || >=24.0.0` and `pnpm install --frozen-lockfile`.
-2. Import the release-pinned ARM64 PRoot runner and loader as `android/app/src/main/jniLibs/arm64-v8a/libdsh_proot.so` and `android/app/src/main/jniLibs/arm64-v8a/libdsh_proot_loader.so`. Both generated files are intentionally ignored by Git.
-3. Choose the runtime distribution described below. For the default embedded build, generate the ignored `android/app/src/main/assets/runtime/runtime-manifest.json` and `android/app/src/main/assets/runtime/rootfs.bundle` from the same source revision before Gradle runs. Transaction `.bak` and `.part` files must not be present.
-4. Run `pnpm run android:sync`, then build with Android SDK 35, NDK, CMake 3.22.1, JDK 23, and Gradle 8.11.1.
-
-The Gradle wrapper JAR and Capacitor-generated files are not committed. Generate the wrapper with a trusted Gradle 8.11.1 installation when preparing a clean build machine. Do not store signing passwords, download credentials, API keys, database credentials, or tokens in Gradle files or `local.properties`.
+Gradle 包装器的 JAR 和 Capacitor 生成物不入库。全新环境需使用可信的 Gradle 8.11.1 生成包装器。不要把签名密码、下载凭据或密钥写入 Gradle 配置或 `local.properties`。
 
 ## 两种发布安装包
 
@@ -24,7 +22,7 @@ The Gradle wrapper JAR and Capacitor-generated files are not committed. Generate
 
 新版的 `app-remote-release.apk` 与 `app-release.apk` 字节完全相同，供 v0.4.8 中的应用内更新使用。v0.4.8 发布页的启动器版为 `app-remote-release.apk`，离线版为 `app-release.apk`。
 
-两版均使用 `io.deepseekharness.mobile` 和同一团队签名。同版本覆盖安装可切换安装包，并保留已有运行环境、会话、设置和文件。「应用更新」只下载启动器 APK。应用和运行时都需要更新时，先安装应用更新，重新打开应用后再按需前往「设置 → Ubuntu 运行时」选择在线版本。
+两版均使用 `io.deepseekharness.mobile` 和同一团队签名。同版本覆盖安装可切换安装包，并保留已有运行环境、会话、设置和文件。「应用更新」只下载启动器 APK。应用和运行时都需要更新时，先安装应用更新，重新打开应用后再按需前往「设置 → 版本管理 → Ubuntu 运行时」选择在线版本。
 
 在本地同步和构建启动器版之前，设置以下环境变量。
 
@@ -69,17 +67,13 @@ CI 使用同一份运行时生成离线版并固定启动器版的清单 URL 和
 改成 `res/8G.xml` 这类短名（这是 `android.enableResourceOptimizations` 控制的另一套机制）。当前不打开
 该开关，是因为它属于未经真机验证的构建改动；如果后续确认资源改名会引发问题，再单独评估。
 
-## Runtime boundaries
+## 运行时边界
 
-- `MobileRuntimePlugin` is the only JavaScript bridge. Every bridge input is validated again natively.
-- `MainActivity` opens without user login or Android device-credential authentication. Once the runtime is ready it launches the non-exported `HarnessActivity` directly; its native toolbar returns to the management settings surface.
-- `RuntimeInstaller` verifies the embedded archive's declared size and SHA-256. Remote replacements accept only digest-pinned HTTPS manifests and archives. Pinned DNS results reject every private, loopback, link-local, ULA, unspecified, or multicast A/AAAA answer before those same addresses are used for the connection. Remote transfers persist only the matching app-private `rootfs-<sha256>.part` file across restarts and resume with Range. A resume must return HTTP 206 and an exact `Content-Range`; HTTP 200 or 416 triggers a clean download from byte zero. Network, TLS, and timeout failures enter an explicit error state and retain the bounded app-private partial. Installation otherwise uses random app-private staging paths, no-follow/create-new file operations, fixed size limits, and atomic renames.
-- The embedded `.bundle` must remain uncompressed in the APK. It is read through a bounded `AssetFileDescriptor` stream; `python scripts/verify-bundle.py --apk <apk>` checks this packaging contract and the embedded size/SHA-256 before publication. `BundledRuntimeAssetTest` verifies the same read path on an Android device without installing or resetting the runtime.
-- Absolute guest symlinks are rewritten as relative links inside the staged root. Relative links that normalize outside it are rejected. Tar hardlinks are delayed until regular extraction completes and may target only no-follow regular files inside the staged root.
-- `libdsh_proot.so` and `libdsh_proot_loader.so` must come from the pinned runtime toolchain. Either file missing returns `RUNNER_UNAVAILABLE`; startup uses app-private links whose targets remain the APK native libraries, and downloaded executable code is never launched. Before a shell or Harness starts, the app probes the runner, selects the compatible seccomp profile, and adds only validated `/dev`, `/proc`, and resolver bind mounts that the device accepts.
-- Ubuntu entrypoints are allowlisted fixed argument vectors. Harness always binds `127.0.0.1`; a per-start 256-bit credential protects HTTP and WebSocket requests before dispatch, and `HarnessActivity` blocks navigation and HTTP resources outside the same loopback origin.
-- Shizuku is optional. The manifest declares the official `ShizukuProvider`; authorization and UserService connection remain separate visible states. Startup, returning to the launcher, and binder arrival automatically attempt a connection when Shizuku is running and already authorized; Settings retains an explicit reconnect action. Once connected, its UserService starts only `/system/bin/sh` and exposes that process only through a visible terminal session. Binder or UserService death invalidates sessions. The bridge reports `connected=true` only when permission is granted and the UserService binder is live. This is Android shell UID access, not root and not a general-purpose remote ADB client.
-- Reset first stops Harness and all PTY sessions, then removes only the app-private runtime tree without following symbolic links.
-- Audit records are stored under `noBackupFilesDir` with directory mode `0700` and file mode `0600`. UTC daily files retain the 90-day boundary and contain only a timestamp plus fixed event and result enums.
-
-The app does not expose an install-cancel bridge method. Destruction still cancels an active internal download. A digest-matching remote partial is retained for a later installation attempt; unrelated resume files and interrupted random staging workspaces are removed during the next install or reset. Download, verification, and extraction are distinct states, so a network failure cannot be presented as installation progress. Copying an explicitly embedded APK asset uses the `preparing` phase. Android loopback limits reachability but is not treated as authentication; the rootfs-packaged Node preload enforces the app-generated ephemeral credential independently of upstream browser-trust checks.
+- `MainActivity` 打开启动器。安装完成不会自动打开未导出的 `HarnessActivity`。预启动默认关闭，开启时也只启动服务。普通打开与指定会话使用同一套原生校验，长操作期间不排队启动。
+- `RuntimeInstaller` 核对内置镜像长度与 SHA-256，远程清单与镜像使用固定摘要、HTTPS 和目标地址校验。续传仅接受匹配的分段文件及正确的 `Content-Range`；下载、校验、解压分阶段显示。解压到应用私有的临时目录，拒绝越界和非法链接，最后以事务切换根目录。
+- 离线 APK 中的 `.bundle` 必须保持不压缩，以便 `AssetFileDescriptor` 有界读取。发布前用 `python scripts/verify-bundle.py --apk <APK路径>` 校验打包方式、大小和 SHA-256。`BundledRuntimeAssetTest` 可在不安装或重置运行时的情况下核对读取路径。
+- `libdsh_proot.so` 和 `libdsh_proot_loader.so` 来自固定工具链，缺失时报 `RUNNER_UNAVAILABLE`。启动时校验运行器、加载器和挂载参数。启动器每次启动事务都刷新认证预载；已有环境不依赖重新解压才能获得新版预载。
+- 访客入口使用白名单和固定参数。Harness 仅监听 `127.0.0.1`，每次启动重新生成访问凭据。内置页面的外部资源访问按设置控制，外置浏览器的临时授权链接到服务停止时失效。模块缓存不替代鉴权、自检或稳定性复核。详见[架构与安全边界](ARCHITECTURE.md)。
+- Shizuku 授权与用户服务连接分别判断，连接断开后会话失效。设备命令、无障碍、根通道、设备协同都需要相应授权，普通对话不依赖这些能力。
+- **重置会删除运行环境中的数据。** 先停服务与终端，只清理私有运行时目录，不跟随符号链接。普通更新与重置不同，参见[更新与数据保留](design/运行时更新与数据保留.md)。
+- 审计记录位于 `noBackupFilesDir`，目录权限 `0700`、文件权限 `0600`，按 UTC 日期轮转并保留 90 天，不随诊断文件导出。

@@ -1,18 +1,12 @@
 # 移动端 DSH 插件兼容、对话 UI 与轻量化部署设计
 
-> 目标：让桌面 DSH 插件生态（dsh-web-ui 全家桶、dshmarket、modlens、archify 等）在手机
-> WebView 内的 Harness Web UI 上可用；为各部分给出移动布局方案；用户点「打开对话」后进入
-> Harness 对话（应用启动时不自动打开），并通过固定 Release 运行时保持 APK 轻量。
-> 参考实现：kelai141 生态的 @dsh-android/dsh-client-ui-responsive（编译产物在本机
-> .dsh-dl/dsh-android-dsh-client-ui-responsive-0.1.0.tgz，本文中的模式均经其代码核实）。
+> 本文区分当前入口和移动端适配目标。兼容矩阵列的是设计目标，不代表每个桌面插件都已验证。实际安装、升级和回退见[插件管理](design/插件管理.md)。
 
-## 1. 现状基线（0.3.6）
+## 1. 运行结构与入口
 
-- **三端结构**：Capacitor 启动与管理 UI（src/）→ 原生 HarnessActivity 内的移动对话 UI
-  （rootfs 内 dsh web，仅 127.0.0.1 + preload 认证）→ runtime profile 插件集
-  （rootfs 配方：Ubuntu 24.04 ARM64 + Node 24.19 + @deepseek-ai/dsh 0.2.2-rc.5）。
-- **入口契约**：应用不会自动打开 Harness，用户点「打开对话」后才启动或复用服务并恢复最近会话；
-  服务、Ubuntu、终端、重置、来源和 Shizuku 统一放在设置页，无额外引导或用户登录页。
+- 启动器使用 Capacitor 管理界面；`HarnessActivity` 加载本机 `dsh web`。官方前端和运行时插件均由受控构建提供，DSH 组件版本以 `scripts/runtime-profile` 和锁文件为准。
+- 点击「打开对话」启动或复用服务，点选历史会话才明确指定会话。可选预启动不会自行打开页面。
+
 - **桌面插件生态**（本机桌面 profile 实测在装）：@linxin666/dsh-web-ui-all（task-board/
   git-graph/pet/remote-web-ui/live-stats/web-ui-settings/aionui-panel/ssh/liangshen/skins/
   skin-center/describe-image）、dshmarket、modlens、archify、distill、notify、dsh-browser。
@@ -54,37 +48,17 @@
 
 ## 4. 应用入口与管理
 
-1. **直接对话**：运行时为 running 时直接复用；为 ready 时由用户点「打开对话」启动
-   Harness。HarnessActivity 恢复最近未归档会话，没有会话时自动新建。
-2. **首次安装**：运行时不存在时只显示“安装并进入对话”的状态入口。官方 APK 已固定
-   同一 Release 的 manifest URL 与 SHA-256，用户无需填写来源或完成额外配置步骤。
-3. **设置归位**：Harness 服务启停、Ubuntu 安装进度和重置、Ubuntu/设备终端、
-   终端显示设置、运行时来源详情以及 Shizuku 授权/连接均在设置或二级页。
-4. **导航**：Harness 原生工具栏的设置和返回动作回到管理页；恢复焦点不会自动循环重开
-   HarnessActivity。
+首次引导允许跳过模型密钥配置，安装环境后从首页打开对话。底部「插件」管理插件包与子插件；「设置 → 版本管理」负责环境、独立 Harness 与备份。对话页仍由官方前端管理消息、工作区和插件界面。返回启动器不会触发循环重开。
 
-## 5. 轻量化部署方案
+## 5. 分发与网络
 
-| 层 | 现状 | 轻量动作 |
-|---|---|---|
-| APK | `0.3.6` arm64-only，release 为 `minifyEnabled false` + `shrinkResources false`（发布版不混淆，见 `docs/android.md`） | APK 内嵌已校验 rootfs；Release 同时提供独立 runtime 资产 |
-| 运行时 | CI 生成 Ubuntu + Node + dsh bundle | 与 APK 同 tag 发布；manifest URL 和摘要在构建时固定，无手工配置 |
-| 插件集 | rootfs 配方含完整 dsh | 官方前端直接提供模型、设置与插件入口，客户端插件沿用上游加载机制 |
-| 传输 | preload 认证 | HTTP Basic 与 WebSocket HttpOnly Cookie 共用每次启动的新 token |
-| 下载 | Release rootfs 远程获取 | digest 命名 partial + HTTP Range，网络错误保留合法断点 |
+默认发布的启动器版在首次安装时下载固定清单和镜像；离线版内置同一份镜像。应用内更新不会自动替换已安装的运行时。镜像校验、断点续传和版本管理见[Android 构建说明](android.md)。本机网页服务受临时鉴权保护，页面的外部资源访问遵循用户设置。
 
-## 6. 落地状态
+## 6. 当前实现
 
-1. 移动 profile 规格已接入 rootfs 配方；`harness-web` 原子写入 Android 适配后的官方
-   前端，归档校验要求唯一的官方根入口，拒绝旧自写前端标记与工作台资源。
-2. 对话、模型、推理强度、设置、市场与插件页面统一使用官方前端。Android 适配保留
-   上游页面结构、主题和交互，仅补充 WebView 安全区与触控尺寸样式。
-3. Capacitor 已采用无额外引导的直接对话入口，管理能力集中到设置，不再使用四栏主导航。
-4. Shizuku 将授权与 UserService 连接分开显示；未连接时设备终端不可用且提供显式连接。
-5. CI 打包官方前端和 rootfs，生成同 tag Release manifest，并把其 URL/摘要固定进
-   `0.3.6` 内嵌运行时 APK。
-6. 真机验收以 `docs/mobile-acceptance-checklist.md` 为准。
-7. 拉取相邻目录的上游源码不会更改 APK 依赖。当前打包固定使用 dsh 与官方前端 0.2.2-rc.5；升级这些依赖需要同时验证客户端、运行时和认证协议。
+- `harness-web` 将 Android 适配后的官方前端写入运行时。保留官方插件加载机制，并适配窄屏、安全区、触控、外观同步和文件预览分享。
+- 拉取相邻目录的上游源码不会更改 APK 依赖。升级打包版本时同时核对客户端、运行时、插件与认证协议。
+- 发布运行时使用浅层依赖布局，旧环境保留兼容路径。独立 Harness 或第三方插件不使用内置模块解析缓存。设备工具仍依赖相应授权，不因插件启用而自动开放。
 
 ## 7. 边界与风险
 
