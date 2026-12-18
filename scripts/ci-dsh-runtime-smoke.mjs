@@ -175,6 +175,11 @@ export async function runCordisPluginsSmoke(dshRoot) {
   root.provide('systemPrompt')
   root.provide('attachments')
   root.provide('llm')
+  // 对齐移动插件声明的网关与会话依赖。只允许注册路由，不访问真实会话或设备。
+  root.provide('connection')
+  root.provide('sessionController')
+  root.set('connection', { fetch: { register: () => () => {} } })
+  root.set('sessionController', {})
   root.set('tools', {
     register(tool) {
       if (tool?.name) registeredTools.push(tool.name)

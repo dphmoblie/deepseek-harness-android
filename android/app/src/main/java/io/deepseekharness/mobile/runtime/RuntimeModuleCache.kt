@@ -67,8 +67,16 @@ internal class RuntimeModuleCache(
     private var expected: String? = null
 
     fun prepare(eligible: Boolean, verified: Boolean): String? {
-        val previous = read()
-        if (previous != null && !save(null)) return null
+        // 无论哪个环节中断，都不允许使用上一次准备留下的授权。
+        generation = null
+        expected = null
+        val previous = try {
+            read()
+        } catch (_: Exception) {
+            runCatching { save(null) }
+            return null
+        }
+        if (previous != null && !runCatching { save(null) }.getOrDefault(false)) return null
         if (!eligible) return null
         val current = fingerprint() ?: return null
         generation = current
@@ -102,7 +110,11 @@ internal class RuntimeModuleCache(
         private val SHA = Regex("[0-9a-f]{64}")
         private fun prefs(context: Context) = context.getSharedPreferences("module_resolution_v1", Context.MODE_PRIVATE)
 
+        // 删除失败也要让本进程中的其他解析器停止信任旧凭证，直至新表持久化成功。
+        @Volatile private var invalidated = false
+
         fun invalidate(context: Context) {
+            invalidated = true
             runCatching { prefs(context).edit().remove(KEY).commit() }
         }
 
@@ -111,18 +123,23 @@ internal class RuntimeModuleCache(
             val root = store.currentRoot
             val cache = RuntimeModuleCache(
                 read = { prefs.getString(KEY, null) },
-                save = { value -> prefs.edit().putString(KEY, value).commit() },
+                save = { value ->
+                    invalidated = true
+                    val saved = prefs.edit().putString(KEY, value).commit()
+                    if (saved && value != null) invalidated = false
+                    saved
+                },
                 fingerprint = { ModuleInventory.fingerprint(root, key) },
                 candidate = { readCandidate(root) },
             )
-            val manifest = store.installedManifest() ?: return null
+            val manifest = store.installedManifest()
             // 独立 Harness、第三方插件、恢复未完成或账本不符，均使用原解析器。
-            val eligible = bundled && BundledPluginInventory.verifiedCount(root, manifest) {
+            val eligible = bundled && manifest != null && BundledPluginInventory.verifiedCount(root, manifest) {
                 context.assets.open("support/mobile-profile.example.json").bufferedReader().use {
                     RuntimeManifest.readBundleNames(JSONObject(it.readText()))
                 }
             } != null
-            val mode = cache.prepare(eligible, verified) ?: return null
+            val mode = cache.prepare(eligible, verified && !invalidated) ?: return null
             return cache to mode
         }
 

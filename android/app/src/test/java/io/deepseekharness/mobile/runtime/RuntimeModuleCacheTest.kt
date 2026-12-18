@@ -63,6 +63,29 @@ class RuntimeModuleCacheTest {
         assertNull(launch().prepare(true, true))
     }
 
+    @Test fun `凭证读写异常或重复准备不能续签上次的授权`() {
+        learn()
+        val broken = RuntimeModuleCache(
+            read = { throw IllegalStateException() }, save = { previous = it; true },
+            fingerprint = { error("读取失败时不能继续扫描") }, candidate = { bytes },
+        )
+        assertNull(broken.prepare(true, true))
+        assertNull(previous)
+        assertEquals("disabled", broken.confirm(secret))
+        learn()
+        val cache = launch()
+        assertTrue(cache.prepare(true, true) != null)
+        assertNull(cache.prepare(false, true))
+        assertEquals("disabled", cache.confirm(secret))
+        learn()
+        val locked = RuntimeModuleCache(
+            read = { previous }, save = { throw IllegalStateException() },
+            fingerprint = { error("删除失败时不能继续扫描") }, candidate = { bytes },
+        )
+        assertNull(locked.prepare(true, true))
+        assertEquals("disabled", locked.confirm(secret))
+    }
+
     @Test fun `拒绝跨次签名和学习期间发生的链接变化`() {
         val first = launch()
         first.prepare(true, false)

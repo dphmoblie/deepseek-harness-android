@@ -26,6 +26,7 @@ function fixture(t, url = local) {
   class Socket extends window.EventTarget {
     static CONNECTING = 0
     static OPEN = 1
+    static CLOSING = 2
     readyState = 0
     closes = 0
     constructor(url) { super(); this.url = url }
@@ -53,6 +54,22 @@ for (const state of [0, 1]) {
     assert.equal(retry.closes, 0)
   })
 }
+
+test('已打开但无首帧且对端不回复关闭时，立即通知官方传输层失败，重试连接不再干预', t => {
+  const { window, pending, fire } = fixture(t)
+  const first = new window.WebSocket(mux)
+  first.readyState = window.WebSocket.OPEN
+  first.close = () => { first.readyState = window.WebSocket.CLOSING }
+  const retries = []
+  first.addEventListener('error', () => { retries.push(new window.WebSocket(mux)) })
+  fire()
+  assert.equal(retries.length, 1)
+  assert.equal(pending.size, 0)
+  first.dispatchEvent(new window.Event('close'))
+  fire()
+  assert.equal(retries.length, 1)
+  assert.equal(retries[0].closes, 0)
+})
 
 test('已收帧、切后台、离开页面或已关闭时撤销监测，不重启连接', t => {
   for (const type of ['message', 'visibilitychange', 'pagehide', 'close']) {

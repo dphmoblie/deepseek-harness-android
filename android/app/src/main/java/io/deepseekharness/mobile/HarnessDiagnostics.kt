@@ -128,7 +128,15 @@ internal object HarnessDiagnostics {
         cancel();
         if (document.visibilityState === 'visible' &&
             (ws.readyState === NativeWS.CONNECTING || ws.readyState === NativeWS.OPEN)) {
-          try { ws.close(); } catch (e) { }
+          var wasOpen = ws.readyState === NativeWS.OPEN;
+          try {
+            ws.close();
+            // 已打开的坏连接可能一直等不到对端的关闭帧。只向这条正在关闭的连接报告一次
+            // 首帧超时，让官方传输层立刻清理在途请求并重试；不伪造成功、消息或关闭帧。
+            if (wasOpen && ws.readyState === NativeWS.CLOSING) {
+              ws.dispatchEvent(new Event('error'));
+            }
+          } catch (e) { }
         }
       }, 3500);
       function cancel() {
