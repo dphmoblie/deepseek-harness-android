@@ -153,6 +153,20 @@ class LegacyWebViewCompatTest {
                 })()
                 """
             }
+            // 模块能力和布局能力分别检测。旧系统必须拿到有效样式，新系统保留原布局。
+            val layout = evaluate(webView.get()) {
+                """
+                (function () {
+                  var nativeLayout = false;
+                  try { nativeLayout = CSS.supports('selector(:has(> *))'); } catch (error) {}
+                  var root = document.documentElement;
+                  if (nativeLayout) return !root.hasAttribute('data-dsh-legacy-layout');
+                  var styles = document.querySelectorAll('style#dsh-legacy-layout');
+                  return root.hasAttribute('data-dsh-legacy-layout') && styles.length === 1 &&
+                    !!styles[0].sheet && styles[0].sheet.cssRules.length > 0;
+                })()
+                """
+            }
             val failures = console.filter { line ->
                 val text = line.lowercase()
                 text.contains("syntaxerror") ||
@@ -168,6 +182,7 @@ class LegacyWebViewCompatTest {
             }
             assertEquals("页面缺少注入脚本承诺的 API：$probes\n$message", "", probes)
             assertEquals("控制台出现兼容类错误：$failures\n$message", emptyList<String>(), failures)
+            assertEquals("手机布局补丁与内核能力不匹配\n$message", "true", layout)
             assertTrue("#root 没有被渲染（产物没执行或白屏）\n$message", rootChildren > 0)
         } finally {
             instrumentation.runOnMainSync {

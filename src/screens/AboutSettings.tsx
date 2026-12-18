@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Check, Copy, ExternalLink, FileText, MessageSquare, RefreshCw, ShieldCheck } from 'lucide-react'
+import { Bug, Check, Copy, ExternalLink, FileText, MessageSquare, RefreshCw, ShieldCheck } from 'lucide-react'
 import { t } from '../i18n'
 import { copyPlainText } from '../platform/clipboard'
 import { runtimeBridge } from '../platform/native'
@@ -17,9 +17,10 @@ interface AboutSettingsProps {
   runtime: Pick<RuntimeState, 'phase' | 'architecture' | 'installedVersion'>
   onOpenDisclaimer: () => void
   onOpenAutomationDisclaimer: () => void
+  onOpenDiagnostics?: () => void
 }
 
-export function AboutSettings({ runtime, onOpenDisclaimer, onOpenAutomationDisclaimer }: AboutSettingsProps) {
+export function AboutSettings({ runtime, onOpenDisclaimer, onOpenAutomationDisclaimer, onOpenDiagnostics }: AboutSettingsProps) {
   const [attempt, setAttempt] = useState(0)
   const [app, setApp] = useState<string | null>()
   const [copyResult, setCopyResult] = useState<{ text: string; ok: boolean } | null>(null)
@@ -96,6 +97,11 @@ export function AboutSettings({ runtime, onOpenDisclaimer, onOpenAutomationDiscl
       {copied !== undefined && <p role="status" className="settings-note">{copied ? t('已复制') : t('复制失败，请长按选择文本后复制')}</p>}
       <p>QQ {t('交流群')}：1108895375</p>
       <div className="settings-inline-actions">
+        {onOpenDiagnostics !== undefined && (
+          <button className="button button-primary" type="button" onClick={onOpenDiagnostics}>
+            <Bug size={18} />{t('前往日志与一键反馈')}
+          </button>
+        )}
         <a className="button button-secondary" href="https://github.com/dphmoblie/deepseek-harness-android/issues" target="_blank" rel="noopener noreferrer">
           <ExternalLink size={18} />{t('前往 GitHub 提交反馈')}
         </a>

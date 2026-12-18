@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { ClientError, createWorkspace } from './windows-client.mjs'
+import { ClientError, createWorkspace, parseArgs } from './windows-client.mjs'
 
 async function workspaceFixture() {
   const root = await mkdtemp(join(tmpdir(), 'dsh-windows-client-'))
@@ -39,4 +40,45 @@ test('工作区标识保持固定', async t => {
   t.after(() => rm(fixture.root, { recursive: true, force: true }))
 
   assert.equal(fixture.workspace.id, 'workspace-test')
+})
+
+test('只有显式启用后才能依据旧摘要替换现有 UTF-8 文本', async t => {
+  const fixture = await workspaceFixture()
+  t.after(() => rm(fixture.root, { recursive: true, force: true }))
+  const path = 'reports/summary.md'
+  const original = fixture.workspace.read(path, 100)
+  const content = '# 更新摘要\n'
+  const sha256 = createHash('sha256').update(content).digest('hex')
+
+  assert.equal(parseArgs(['run']).workspace_write, undefined)
+  assert.equal(parseArgs(['run', '--workspace-write']).workspace_write, true)
+  assert.throws(() => parseArgs(['run', '--workspace-write', 'false']), { code: 'INVALID_INPUT' })
+  assert.throws(() => fixture.workspace.replace(path, content, original.sha256, sha256), { code: 'WORKSPACE_WRITE_DISABLED' })
+  const writable = createWorkspace(fixture.root, 'workspace-test', { writable: true })
+  assert.deepEqual(writable.replace(path, content, original.sha256, sha256), {
+    workspaceId: 'workspace-test', relativePath: path, bytes: Buffer.byteLength(content), sha256,
+  })
+  assert.throws(() => writable.replace(path, content, original.sha256, sha256), { code: 'FILE_CHANGED' })
+  assert.throws(() => writable.replace(path, content, sha256, original.sha256), { code: 'FILE_DIGEST_MISMATCH' })
+  assert.throws(() => writable.replace('reports/missing.txt', content, original.sha256, sha256), { code: 'FILE_NOT_FOUND' })
+  assert.throws(() => writable.replace('reports/.hidden.txt', content, original.sha256, sha256), { code: 'FILE_TYPE_UNSUPPORTED' })
+  assert.throws(() => writable.replace('../summary.md', content, original.sha256, sha256), { code: 'PATH_INVALID' })
+  assert.equal(await readFile(join(fixture.root, path), 'utf8'), content)
+  assert.deepEqual(await readdir(join(fixture.root, 'reports')), ['summary.md'])
+})
+
+test('替换拒绝通过目录链接访问工作区以外的文件', async t => {
+  const fixture = await workspaceFixture()
+  const outside = await mkdtemp(join(tmpdir(), 'dsh-windows-outside-'))
+  t.after(async () => {
+    await rm(fixture.root, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  })
+  const marker = join(outside, 'report.txt')
+  await writeFile(marker, '保留原件', 'utf8')
+  await symlink(outside, join(fixture.root, 'redirect'), process.platform === 'win32' ? 'junction' : 'dir')
+  const digest = createHash('sha256').update('保留原件').digest('hex')
+  const writable = createWorkspace(fixture.root, 'workspace-test', { writable: true })
+  assert.throws(() => writable.replace('redirect/report.txt', '保留原件', digest, digest), { code: 'PATH_OUTSIDE_WORKSPACE' })
+  assert.equal(await readFile(marker, 'utf8'), '保留原件')
 })

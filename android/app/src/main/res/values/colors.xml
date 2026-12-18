@@ -33,4 +33,9 @@
     <color name="overlay_ball_stroke">#3A594D</color>
     <!-- 细线收起态：与 Web 强调色同一支蓝，深浅两套成对定义。 -->
     <color name="overlay_line">#2F5FD0</color>
+    <!-- 半露鲸鱼悬浮球与任务完成柔霜气泡：深浅成对定义。 -->
+    <color name="overlay_whale_surface">#E8F3FF</color>
+    <color name="overlay_whale_stroke">#3B74E8</color>
+    <color name="overlay_bubble_background">#F5FFFFFF</color>
+    <color name="overlay_bubble_shadow_border">#443B74E8</color>
 </resources>

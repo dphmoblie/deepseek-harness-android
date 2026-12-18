@@ -2,6 +2,8 @@ package io.deepseekharness.mobile.runtime
 
 import android.content.Context
 import io.deepseekharness.mobile.DeviceBridgeServer
+import io.deepseekharness.mobile.remote.CompanionClient
+import io.deepseekharness.mobile.remote.CompanionHandoffBridge
 import io.deepseekharness.mobile.shizuku.DeviceCommandRunner
 import java.security.SecureRandom
 import java.util.Base64
@@ -70,6 +72,7 @@ object RuntimeHost {
      * 与「运行时释放时一并拆除」这两件事。
      */
     private var deviceBridge: RuntimeScopedResource? = null
+    private var companionClient: CompanionClient? = null
     @Volatile private var deviceCommands: DeviceCommandRunner? = null
 
     /**
@@ -170,6 +173,12 @@ object RuntimeHost {
     /** 当前共享运行时；从未创建或已释放时为 null。 */
     fun controllerOrNull(): MobileRuntimeController? = lock.withLock { controller }
 
+    /** 设备协同身份由同一运行时实例持有，设置页和本机 DSH 使用同一个设备。 */
+    internal fun companionClient(owner: MobileRuntimeController): CompanionClient = lock.withLock {
+        if (controller !== owner) throw RuntimeFailure("RUNTIME_CLOSED", "本机运行时正在关闭")
+        companionClient ?: CompanionClient(requireNotNull(applicationContext)).also { companionClient = it }
+    }
+
     /**
      * 取得进程级设备桥，或按 [create] 构建一次。
      *
@@ -201,6 +210,11 @@ object RuntimeHost {
                 runner = deviceCommands(),
                 token = token,
                 shellEnabled = { applicationContext?.let(io.deepseekharness.mobile.shizuku.DeviceShellAccess::enabled) == true },
+                companionHandoff = { param -> CompanionHandoffBridge(companionClient(controller)).execute(param) },
+                companionGateway = { param -> companionClient(controller).gateway.execute(param) },
+                watchCompanionPairing = { peer, generation, onRevoke ->
+                    companionClient(controller).gateway.watchPairing(peer, generation, onRevoke)
+                },
             )
             try {
                 bridge.start()
@@ -296,6 +310,7 @@ object RuntimeHost {
     private fun teardownController(generation: Long) {
         var current: MobileRuntimeController? = null
         var bridge: RuntimeScopedResource? = null
+        var companion: CompanionClient? = null
         lock.withLock {
             if (generation != teardownGeneration || !teardownPending || sinks.isNotEmpty() || foregroundServiceActive) {
                 if (generation == teardownGeneration) {
@@ -316,6 +331,8 @@ object RuntimeHost {
             bridge = deviceBridge
             deviceBridge = null
             deviceCommands = null
+            companion = companionClient
+            companionClient = null
         }
         try {
             current?.shutdown()
@@ -326,6 +343,11 @@ object RuntimeHost {
                 bridge?.stop()
             } catch (_: Throwable) {
                 // 进程级资源拆除失败不阻断运行时释放。
+            }
+            try {
+                companion?.close()
+            } catch (_: Throwable) {
+                // 协同客户端释放失败不影响重建运行时。
             }
             lock.withLock {
                 if (generation == teardownGeneration) {

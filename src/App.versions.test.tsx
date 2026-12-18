@@ -112,7 +112,8 @@ describe('版本管理：安装前的自动备份结论', () => {
     bridge.repairRuntime.mockResolvedValue({ autoSnapshot: { status: 'failed', message: '磁盘空间不足' } })
     render(<App />)
     await arriveAtSettingsHome()
-    fireEvent.click(screen.getByRole('button', { name: /Ubuntu 运行时/ }))
+    fireEvent.click(screen.getByRole('button', { name: /版本管理/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Ubuntu 运行时/ }))
     fireEvent.click(await screen.findByRole('button', { name: '保留数据修复' }))
     fireEvent.click(screen.getByRole('button', { name: '开始修复' }))
 
@@ -265,7 +266,7 @@ describe('Ubuntu 运行时：独立在线更新', () => {
     bridge.listRuntimeReleases.mockResolvedValueOnce({ partial: true, entries: [{ version: '0.4.7', ...source }] })
       .mockResolvedValueOnce({ entries: [onlineRelease, { version: '0.4.7', ...source }] })
     render(<App />)
-    await openSettingsPage('Ubuntu 运行时')
+    await openSettingsPage('版本管理', 'Ubuntu 运行时')
     const versions = await screen.findByRole('combobox', { name: '在线可用版本' })
     expect(versions).toHaveValue('0.4.7')
     expect(screen.getByText('部分版本未能加载，可刷新重试。')).toBeVisible()
@@ -310,7 +311,7 @@ describe('Ubuntu 运行时：独立在线更新', () => {
       { version: '0.4.7', ...source },
     ] })
     render(<App />)
-    await openSettingsPage('Ubuntu 运行时')
+    await openSettingsPage('版本管理', 'Ubuntu 运行时')
     await screen.findByRole('combobox', { name: '在线可用版本' })
     expect(bridge.listRuntimeReleases).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: '下载并更新运行环境' }))
@@ -343,7 +344,7 @@ describe('Ubuntu 运行时：独立在线更新', () => {
   it.each(['running', 'stopping', 'downloading'] as const)('%s 时禁用独立在线更新入口', async phase => {
     bridge.getState.mockResolvedValue({ ...readyState, phase })
     render(<App />)
-    await openSettingsPage('Ubuntu 运行时')
+    await openSettingsPage('版本管理', 'Ubuntu 运行时')
 
     const update = screen.getByRole('button', { name: '选择在线版本（含旧版）' })
     expect(update).toBeDisabled()
@@ -471,7 +472,7 @@ describe('版本管理：应用自身更新', () => {
     expect(screen.getByText('发布页上没有更新的正式版本')).toBeVisible()
     expect(screen.getByText('仅更新应用')).toBeVisible()
     expect(screen.getByText('仅更新应用本体（APK），已安装的 Ubuntu 运行环境保持不变。')).toBeVisible()
-    expect(screen.getByText('更新运行环境请前往「设置 → Ubuntu 运行时」，可在线选择版本。')).toBeVisible()
+    expect(screen.getByText('更新运行环境请前往「设置 → 版本管理 → Ubuntu 运行时」，可在线选择版本。')).toBeVisible()
     expect(screen.getByRole('button', { name: '下载更新' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '安装更新' })).toBeDisabled()
   })
@@ -719,7 +720,7 @@ describe('版本管理：应用自身更新', () => {
 describe('版本管理：槽位切换与页面收敛', () => {
   beforeEach(beforeEachAppTest)
 
-  it('概览只显示六个入口，各详情仅加载自身数据，并可返回版本管理', async () => {
+  it('概览只显示七个入口（含 Ubuntu 运行时），各详情仅加载自身数据，并可返回版本管理', async () => {
     bridge.getState.mockResolvedValue({ ...readyState })
     await openVersionsPage()
 
@@ -733,7 +734,7 @@ describe('版本管理：槽位切换与页面收敛', () => {
     ]
     const allLoads = details.flatMap(({ loads }) => loads)
     const main = screen.getByRole('main')
-    expect(main.querySelectorAll('button.management-row')).toHaveLength(6)
+    expect(main.querySelectorAll('button.management-row')).toHaveLength(7)
     for (const load of allLoads) expect(load).not.toHaveBeenCalled()
 
     for (const { name, loads } of details) {
@@ -750,6 +751,12 @@ describe('版本管理：槽位切换与页面收敛', () => {
     expect(screen.queryByRole('heading', { name: '本地版本库' })).toBeNull()
     expect(screen.queryByRole('heading', { name: '在线可用版本' })).toBeNull()
     expect(bridge.listRuntimeReleases).not.toHaveBeenCalled()
+
+    // Ubuntu 运行时并入版本管理后作为二级页进入，返回时回到版本管理。
+    fireEvent.click(screen.getByRole('button', { name: /^Ubuntu 运行时/ }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Ubuntu 运行时' })).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '返回上一级' }))
+    expect(await screen.findByRole('heading', { level: 1, name: '版本管理' })).toBeVisible()
   })
 
   it('更新提醒直接打开应用更新详情，系统返回键回版本管理', async () => {
@@ -984,7 +991,8 @@ describe('版本管理：Harness 版本安装期间不能排队启动', () => {
     // 环境页：启动禁用，「保留数据修复」在这个状态下直接不出现。
     fireEvent.click(within(nav as HTMLElement).getByRole('button', { name: '设置' }))
     await screen.findByRole('heading', { name: '设置' })
-    fireEvent.click(screen.getByRole('button', { name: /Ubuntu 运行时/ }))
+    fireEvent.click(screen.getByRole('button', { name: /版本管理/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Ubuntu 运行时/ }))
 
     expect(await screen.findByRole('button', { name: '启动' })).toBeDisabled()
     expect(screen.getByRole('button', { name: '选择在线版本（含旧版）' })).toBeDisabled()

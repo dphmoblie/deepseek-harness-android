@@ -55,10 +55,37 @@ class OverlayBallPreferences(private val storage: Storage) {
         storage.writeInt(KEY_COLLAPSED, if (collapsed) 1 else 0)
     }
 
+    /** 侧边收起样式：默认半露鲸鱼，允许切回极简细条 / 迷你耳标 / 完整球体。 */
+    fun readEdgeStyle(): OverlayBallPolicy.OverlayEdgeStyle =
+        OverlayBallPolicy.OverlayEdgeStyle.fromCode(storage.readInt(KEY_EDGE_STYLE))
+
+    fun writeEdgeStyle(style: OverlayBallPolicy.OverlayEdgeStyle) {
+        storage.writeInt(KEY_EDGE_STYLE, style.code)
+    }
+
+    /** 图标尺寸档位：默认标准 38dp（露 21dp）。 */
+    fun readBallSize(): OverlayBallPolicy.OverlayBallSize =
+        OverlayBallPolicy.OverlayBallSize.fromCode(storage.readInt(KEY_BALL_SIZE))
+
+    fun writeBallSize(size: OverlayBallPolicy.OverlayBallSize) {
+        storage.writeInt(KEY_BALL_SIZE, size.code)
+    }
+
+    /** 任务完成提示模式：默认鲸鱼娘固定一句，AI 回复直显需用户手动开启。 */
+    fun readCompletionMode(): OverlayBallPolicy.OverlayCompletionMode =
+        OverlayBallPolicy.OverlayCompletionMode.fromCode(storage.readInt(KEY_COMPLETION_MODE))
+
+    fun writeCompletionMode(mode: OverlayBallPolicy.OverlayCompletionMode) {
+        storage.writeInt(KEY_COMPLETION_MODE, mode.code)
+    }
+
     companion object {
         const val KEY_X = "ball_x"
         const val KEY_Y = "ball_y"
         const val KEY_COLLAPSED = "ball_collapsed"
+        const val KEY_EDGE_STYLE = "edge_style"
+        const val KEY_BALL_SIZE = "ball_size"
+        const val KEY_COMPLETION_MODE = "completion_mode"
 
         /**
          * 未设置的哨兵值：[clearPosition] 主动写入它表示已清除；

@@ -28,4 +28,8 @@
     <color name="overlay_ball_stroke">#4D7664</color>
     <!-- 细线收起态：深色下提亮，避免贴在深色内容上消失。 -->
     <color name="overlay_line">#7DA1FF</color>
+    <color name="overlay_whale_surface">#16243E</color>
+    <color name="overlay_whale_stroke">#7DA8FF</color>
+    <color name="overlay_bubble_background">#EB151D2B</color>
+    <color name="overlay_bubble_shadow_border">#667DA8FF</color>
 </resources>

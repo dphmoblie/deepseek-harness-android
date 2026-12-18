@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type * as CompanionClient from '../companion/client'
 import type { CompanionDevice, CompanionSession, CompanionTask } from '../companion/types'
 import { CompanionPanel } from './CompanionPanel'
 
@@ -18,8 +19,10 @@ const client = vi.hoisted(() => ({
   createTask: vi.fn(),
 }))
 
-vi.mock('../companion/client', () => ({
+vi.mock('../companion/client', async importOriginal => ({
+  ...await importOriginal<typeof CompanionClient>(),
   companion: client,
+  companionFileDigest: () => Promise.resolve('e'.repeat(64)),
   newCompanionRequestId: () => 'ui-test',
 }))
 
@@ -369,5 +372,61 @@ describe('设备协同面板', () => {
       targetDeviceId: phone.id,
       payload: { workspaceId: 'android-private', relativePath: 'received.txt', content, sha256 },
     }))
+  })
+
+  it('接力只请求获准会话的原执行端，并在续发后显示同会话回复', async () => {
+    const handoff: CompanionSession = { id: 'ses-handoff', title: '电脑上的对话', handoff: true, creatorId: 'pc-1', memberDeviceIds: ['pc-1', 'phone-local'] }
+    client.sessions.mockResolvedValue([session, handoff, { ...handoff, id: 'ses-other', title: '其他设备会话', memberDeviceIds: ['pc-1', 'other'] }])
+    const snapshot = (text: string): CompanionTask => ({ ...done, operation: 'dsh.snapshot', result: { turnState: 'idle', messages: [{ role: 'assistant', text }] } })
+    client.createTask.mockResolvedValueOnce(snapshot('过往对话记录'))
+      .mockResolvedValueOnce({ ...done, operation: 'dsh.prompt', result: { accepted: true } })
+      .mockResolvedValueOnce(snapshot('同一会话的新回复'))
+    render(<CompanionPanel onBack={vi.fn()} />)
+
+    await screen.findByText('过往对话记录')
+    expect(screen.queryByText('其他设备会话')).toBeNull()
+    expect(client.createTask).toHaveBeenCalledWith({ requestId: 'ui-test', sourceDeviceId: 'phone-local', sessionId: 'ses-handoff',
+      targetDeviceId: 'pc-1', operation: 'dsh.snapshot' })
+    const composer = screen.getByLabelText('继续对话')
+    const send = screen.getByRole('button', { name: '发送到运行设备' })
+    fireEvent.change(composer, { target: { value: '/help' } })
+    expect(send).toBeDisabled()
+    fireEvent.change(composer, { target: { value: '继续刚才的讨论' } })
+    fireEvent.click(send)
+
+    expect(await screen.findByText('同一会话的新回复')).toBeVisible()
+    expect(client.createTask).toHaveBeenCalledWith({ requestId: 'ui-test', sourceDeviceId: 'phone-local', sessionId: 'ses-handoff',
+      targetDeviceId: 'pc-1', operation: 'dsh.prompt', payload: { text: '继续刚才的讨论' } })
+  })
+
+  it('按读取回执绑定原设备和摘要，收到文件冲突后保留编辑草稿', async () => {
+    const owner = device('pc-1', 'windows', '我的电脑', ['project'])
+    owner.capabilities.push('files.replace')
+    const shared = { ...session, memberDeviceIds: ['phone-local', 'pc-1'] }
+    const sha256 = 'a'.repeat(64)
+    const replaced: CompanionTask = { ...done, id: 'replace-1', requestId: 'ui-test', operation: 'files.replace', status: 'failed', error: { code: 'FILE_CHANGED', message: '冲突' } }
+    client.devices.mockResolvedValue([owner])
+    client.sessions.mockResolvedValue([shared])
+    client.sessionSnapshot.mockResolvedValue({ session: shared, tasks: [done] })
+    client.task.mockResolvedValue({ ...done, result: { content: '原文', workspaceId: 'project', relativePath: 'test.txt', sha256 } })
+    client.createTask.mockImplementationOnce(() => {
+      client.sessionSnapshot.mockResolvedValue({ session: shared, tasks: [replaced] })
+      client.task.mockResolvedValue(replaced)
+      return Promise.resolve(replaced)
+    })
+    render(<CompanionPanel onBack={vi.fn()} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '编辑原文件' }))
+    const editor = screen.getByLabelText('编辑原文件 · test.txt')
+    expect(editor).toHaveValue('原文')
+    fireEvent.change(editor, { target: { value: '保留我的草稿' } })
+    const save = screen.getByRole('button', { name: '保存修改' })
+    fireEvent.click(save)
+    expect(await screen.findByText('原文件已变更。草稿仍在，请重新读取后合并修改。')).toBeVisible()
+    expect(editor).toHaveValue('保留我的草稿')
+    expect(save).toBeDisabled()
+    expect(client.createTask).toHaveBeenCalledWith({ requestId: 'ui-test', sourceDeviceId: 'phone-local', sessionId: 'ses-test',
+      targetDeviceId: 'pc-1', operation: 'files.replace', payload: { workspaceId: 'project', relativePath: 'test.txt',
+        content: '保留我的草稿', sha256: 'e'.repeat(64), expectedSha256: sha256 } })
   })
 })

@@ -26,6 +26,7 @@ const DSH_LAUNCH_TOKEN_PARAM = 'token'
  * 按完整行匹配，不能看到任意 `token=` 就锁定：插件日志也可能打印带令牌的 URL，猜错一次
  * 就会把浏览器送到 dsh 的 401 页。按行缓冲还覆盖 stdout 分片写入。
  */
+let finishModuleCache
 let dshToken = null
 let pendingOutput = ''
 const DSH_TOKEN_LINE = /^dsh web: http:\/\/127\.0\.0\.1:[1-9][0-9]{3,4}\/\?token=([A-Za-z0-9_-]{43})(?: \(LAN: [^)\r\n]*\))?$/u
@@ -48,6 +49,9 @@ const captureDshToken = chunk => {
     const match = DSH_TOKEN_LINE.exec(line)
     if (match) {
       dshToken = match[1]
+      const finish = finishModuleCache
+      finishModuleCache = undefined
+      try { finish?.() } catch { /* 缓存可丢弃，不能阻止输出鉴权入口。 */ }
       pendingOutput = ''
       return
     }
@@ -353,4 +357,91 @@ http.Server.prototype.emit = function authenticatedEmit(event, ...args) {
     return true
   }
   return Reflect.apply(originalEmit, this, [event, ...args])
+}
+
+/**
+ * 仅在宿主批准的本机服务启动期间复用解析结果，绝不缓存源码或导出对象。
+ * 位于 dsh 后装的钩子下游：上游拒绝、改写和权限判断仍照常执行。首个服务就绪信号后卸载。
+ */
+function startResolutionCache(mode, secret) {
+  const { registerHooks, isBuiltin } = require('node:module')
+  if (typeof registerHooks !== 'function' || !require('node:worker_threads').isMainThread ||
+      process.argv[1] !== '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js' || !process.argv.includes('web')) return
+  const fs = require('node:fs')
+  const name = '/usr/local/lib/.dsh-module-cache-v1'
+  const prefix = 'file:///opt/dsh/node_modules/'
+  const limit = 2 * 1024 * 1024
+  const maxEntries = 8192
+  const digest = /^[a-f0-9]{64}$/u
+  const moduleFile = url => typeof url === 'string' && url.length < 1024 && url.startsWith(prefix) &&
+    /^[a-zA-Z0-9_@+./-]+\.m?js$/u.test(url.slice(prefix.length)) &&
+    !/\/(?:\.{0,2})\//u.test(url.slice(prefix.length - 1))
+  const validSource = source => typeof source === 'string' && source.length <= 256 &&
+    /^(?:\.\/|@[a-zA-Z0-9_-]+\/)?[a-zA-Z0-9_][a-zA-Z0-9._-]*(?:\/[a-zA-Z0-9_][a-zA-Z0-9._-]*)*$/u.test(source) && !isBuiltin(source)
+  // 只记录有明确模块格式的 ESM。CommonJS 的扩展名分派、JSON 和原生扩展必须交回 Node。
+  const table = new Map()
+  function restore() {
+    if (!digest.test(mode)) return false
+    let fd
+    try {
+      fd = fs.openSync(name, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
+      const stat = fs.fstatSync(fd)
+      if (!stat.isFile() || stat.size <= 65 || stat.size > limit || stat.nlink !== 1) return false
+      const bytes = Buffer.alloc(stat.size)
+      if (fs.readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length ||
+          crypto.createHash('sha256').update(bytes).digest('hex') !== mode) return false
+      const [version, entries] = JSON.parse(bytes.toString('utf8', 65))
+      if (version !== process.versions.node || !Array.isArray(entries) || entries.length > maxEntries) return false
+      for (const [key, url, format] of entries) {
+        if (typeof key !== 'string' || key.length > 1500 || !moduleFile(url) || format !== 'module') return false
+        table.set(key, { url, format, shortCircuit: true })
+      }
+      return table.size !== 0
+    } catch { return false } finally { if (fd !== undefined) fs.closeSync(fd) }
+  }
+  const replay = restore()
+  if (!replay) table.clear()
+  let size = 0
+  const hook = registerHooks({
+    resolve(source, context, nextResolve) {
+      const parent = context.parentURL
+      if (!moduleFile(parent) || !validSource(source) ||
+          (context.importAttributes && Object.keys(context.importAttributes).length !== 0)) return nextResolve(source, context)
+      // 严格区分导入方式、条件、调用方真实 URL 及相对路径，不重定向同名的嵌套依赖。
+      const conditions = Array.from(context.conditions)
+      if (conditions.length > 8 || !conditions.includes('import') ||
+          conditions.some(c => !['node', 'import', 'node-addons', 'module-sync'].includes(c))) {
+        return nextResolve(source, context)
+      }
+      const key = `${parent}\n${source}\n${conditions.join(',')}`
+      if (replay) return table.get(key) || nextResolve(source, context)
+      const result = nextResolve(source, context)
+      if (table.size < maxEntries && size < limit && !table.has(key) && moduleFile(result.url) &&
+          result.format === 'module' && !result.importAttributes) {
+        size += key.length + result.url.length + 32
+        table.set(key, [key, result.url, result.format])
+      }
+      return result
+    },
+  })
+  return () => {
+    hook.deregister()
+    if (replay || table.size === 0) return
+    const payload = JSON.stringify([process.versions.node, [...table.values()]])
+    if (Buffer.byteLength(payload) + 65 > limit) return
+    // 用每次启动独有的凭据证明来源；宿主仅在鉴权和稳定性检查通过后才认可摘要。
+    const mac = crypto.createHmac('sha256', secret).update('dsh-module-cache-v1\0').update(payload).digest('hex')
+    const tmp = `${name}.${crypto.randomBytes(12).toString('hex')}`
+    const fd = fs.openSync(tmp, 'wx', 0o600)
+    try {
+      try { fs.writeFileSync(fd, `${mac}\n${payload}`); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+      fs.renameSync(tmp, name)
+    } finally { try { fs.unlinkSync(tmp) } catch { /* 原子改名成功后临时文件已不存在。 */ } }
+  }
+}
+
+const cacheMode = process.env.DSH_MOBILE_RESOLUTION
+delete process.env.DSH_MOBILE_RESOLUTION
+if (cacheMode === 'record' || /^[a-f0-9]{64}$/u.test(cacheMode || '')) {
+  try { finishModuleCache = startResolutionCache(cacheMode, token) } catch { /* 旧版运行时保持原解析路径。 */ }
 }

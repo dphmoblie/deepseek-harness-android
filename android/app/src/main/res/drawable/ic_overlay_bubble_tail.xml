@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="7dp"
+    android:height="12dp"
+    android:viewportWidth="7"
+    android:viewportHeight="12">
+    <path
+        android:fillColor="@color/overlay_bubble_background"
+        android:pathData="M0,1 L6.2,6 L0,11 Z" />
+    <path
+        android:strokeColor="@color/overlay_bubble_shadow_border"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M0.4,1.2 L6.2,6 L0.4,10.8" />
+</vector>

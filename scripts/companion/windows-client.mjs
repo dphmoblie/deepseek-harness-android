@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, fsyncSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { extname, isAbsolute, join, resolve, sep } from 'node:path'
+import { closeSync, existsSync, fsyncSync, fstatSync, linkSync, lstatSync, openSync, readdirSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import { release } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
@@ -14,6 +14,7 @@ const TEXT_EXTENSIONS = new Set(['.csv', '.ini', '.json', '.jsonl', '.log', '.md
 const INBOX_EXTENSIONS = new Set(['.csv', '.json', '.md', '.txt'])
 const INBOX_ID = 'windows-inbox'
 const OPERATIONS = ['device.info', 'files.list', 'files.read']
+const SHA_256 = /^[a-f0-9]{64}$/u
 
 class ClientError extends Error {
   constructor(code, message) { super(message); this.code = code }
@@ -79,9 +80,14 @@ function inside(root, candidate) {
   return value === base || value.startsWith(base.endsWith(sep) ? base : `${base}${sep}`)
 }
 
-function createWorkspace(rootPath, workspaceId) {
+function sameEntry(current, previous) {
+  return current.dev === previous.dev && current.ino === previous.ino
+}
+
+function createWorkspace(rootPath, workspaceId, { writable = false } = {}) {
   const root = realpathSync(text(rootPath, 'workspace'))
-  if (!statSync(root).isDirectory()) throw new ClientError('WORKSPACE_INVALID', 'workspace 必须是目录')
+  const identity = lstatSync(root)
+  if (!identity.isDirectory() || identity.isSymbolicLink()) throw new ClientError('WORKSPACE_INVALID', 'workspace 必须是目录')
   const id = validId(workspaceId, 'workspaceId')
 
   function existing(relativePath) {
@@ -136,7 +142,7 @@ function createWorkspace(rootPath, workspaceId) {
     let bytes
     try {
       const opened = fstatSync(fd)
-      if (!opened.isFile() || opened.dev !== info.dev || opened.ino !== info.ino || !inside(root, realpathSync(target.lexical))) {
+      if (!opened.isFile() || !sameEntry(opened, info) || !inside(root, realpathSync(target.lexical))) {
         throw new ClientError('FILE_NOT_READABLE', '读取期间工作区文件发生变化')
       }
       const buffer = Buffer.alloc(maxBytes + 1)
@@ -165,7 +171,71 @@ function createWorkspace(rootPath, workspaceId) {
     return { workspaceId: id, generatedAt: new Date().toISOString(), platform: process.platform, nodeVersion: process.version, workspace: { fileCount: files.length, truncated: result.truncated }, files }
   }
 
-  return { id, root, list, read, report }
+  function replace(relativePath, content, expectedSha256, sha256) {
+    if (!writable) throw new ClientError('WORKSPACE_WRITE_DISABLED', '本机未启用共享工作区修改')
+    const path = validRelativePath(relativePath)
+    if (path.split('/').some(part => part.startsWith('.')) || !TEXT_EXTENSIONS.has(extname(path).toLowerCase())) {
+      throw new ClientError('FILE_TYPE_UNSUPPORTED', '只能修改共享工作区中允许的普通文本文件')
+    }
+    if (typeof expectedSha256 !== 'string' || !SHA_256.test(expectedSha256) ||
+      typeof sha256 !== 'string' || !SHA_256.test(sha256)) {
+      throw new ClientError('INVALID_INPUT', '文件摘要必须是 64 位小写十六进制')
+    }
+    const bytes = encodeText(content)
+    if (sha256 !== digest(bytes)) throw new ClientError('FILE_DIGEST_MISMATCH', '修改内容摘要不匹配')
+    let temporary
+    let created = false
+    try {
+      const currentRoot = lstatSync(root)
+      if (!currentRoot.isDirectory() || currentRoot.isSymbolicLink() || !sameEntry(currentRoot, identity)) {
+        throw new ClientError('WORKSPACE_INVALID', '共享工作区目录已更换')
+      }
+      const target = existing(path)
+      const parent = dirname(target.lexical)
+      const parentIdentity = lstatSync(parent)
+      const original = lstatSync(target.lexical)
+      // 先校验旧正文，再准备新文件。条件不满足时磁盘上的原文件保持原样。
+      if (read(path, MAX_READ_BYTES).sha256 !== expectedSha256) {
+        throw new ClientError('FILE_CHANGED', '工作区文件已变更，请重新读取后再修改')
+      }
+      temporary = join(parent, `.dsh-${randomUUID()}.tmp`)
+      const fd = openSync(temporary, 'wx', original.mode & 0o777)
+      created = true
+      try {
+        writeFileSync(fd, bytes)
+        fsyncSync(fd)
+      } finally {
+        closeSync(fd)
+      }
+      // 同一轮询进程顺序执行任务。发布前再次检查实际目录、文件身份和正文摘要。
+      const latest = existing(path)
+      if (!sameEntry(lstatSync(root), identity) || !sameEntry(lstatSync(parent), parentIdentity) ||
+        !sameEntry(lstatSync(latest.lexical), original) || read(path, MAX_READ_BYTES).sha256 !== expectedSha256) {
+        throw new ClientError('FILE_CHANGED', '工作区文件已变更，请重新读取后再修改')
+      }
+      renameSync(temporary, latest.lexical)
+      created = false
+    } catch (error) {
+      if (error instanceof ClientError) throw error
+      if (error.code === 'ENOENT') throw new ClientError('FILE_NOT_FOUND', '工作区内文件不存在')
+      throw new ClientError('FILE_WRITE_FAILED', '无法修改工作区文件')
+    } finally {
+      if (created) {
+        try { unlinkSync(temporary) } catch { /* 清理失败不覆盖原始结果 */ }
+      }
+    }
+    return { workspaceId: id, relativePath: path, bytes: bytes.length, sha256 }
+  }
+
+  return { id, root, list, read, report, replace, writable }
+}
+
+function encodeText(content) {
+  if (typeof content !== 'string' || content.includes('\0')) throw new ClientError('FILE_TYPE_UNSUPPORTED', '只允许写入 UTF-8 文本')
+  if (Buffer.byteLength(content, 'utf8') > MAX_READ_BYTES) throw new ClientError('FILE_TOO_LARGE', '写入文件超过 64 KiB 上限')
+  const bytes = Buffer.from(content, 'utf8')
+  if (bytes.toString('utf8') !== content) throw new ClientError('FILE_TYPE_UNSUPPORTED', '只允许写入 UTF-8 文本')
+  return bytes
 }
 
 function createInbox(path) {
@@ -177,10 +247,7 @@ function createInbox(path) {
       name.includes('..') || !INBOX_EXTENSIONS.has(extname(name).toLowerCase())) {
       throw new ClientError('FILE_TYPE_UNSUPPORTED', '收件只接受单个 .txt、.md、.csv 或 .json 文件名')
     }
-    if (typeof content !== 'string' || content.includes('\0')) throw new ClientError('FILE_TYPE_UNSUPPORTED', '只允许写入 UTF-8 文本')
-    const bytes = Buffer.from(content, 'utf8')
-    if (bytes.toString('utf8') !== content) throw new ClientError('FILE_TYPE_UNSUPPORTED', '只允许写入 UTF-8 文本')
-    if (bytes.length > MAX_READ_BYTES) throw new ClientError('FILE_TOO_LARGE', '写入文件超过 64 KiB 上限')
+    const bytes = encodeText(content)
     const sha256 = digest(bytes)
     if (expectedSha256 !== sha256) throw new ClientError('FILE_DIGEST_MISMATCH', '写入内容摘要不匹配')
     const directory = lstatSync(workspace.root)
@@ -221,7 +288,7 @@ function parseArgs(argv) {
     else if (arg.startsWith('--')) {
       const key = arg.slice(2).replaceAll('-', '_')
       const value = argv[index + 1]
-      if (key === 'once') { options.once = true; continue }
+      if (key === 'once' || key === 'workspace_write') { options[key] = true; continue }
       if (value === undefined || value.startsWith('--')) throw new ClientError('INVALID_INPUT', `${arg} 缺少值`)
       options[key] = value
       index += 1
@@ -231,7 +298,7 @@ function parseArgs(argv) {
 }
 
 function help() {
-  return '用法：node scripts/companion/windows-client.mjs run --server <服务地址> --workspace <目录> --workspace-id <标识> [--inbox <独立收件目录>] [--once]\n请用 COMPANION_TOKEN 环境变量提供登记凭据。'
+  return '用法：node scripts/companion/windows-client.mjs run --server <服务地址> --workspace <目录> --workspace-id <标识> [--workspace-write] [--inbox <独立收件目录>] [--once]\n请用 COMPANION_TOKEN 环境变量提供登记凭据。只有启用 --workspace-write 才允许修改共享工作区内的现有文本。'
 }
 
 async function register(server, registrationToken, announcement) {
@@ -269,6 +336,7 @@ async function claimAndExecuteTask(server, token, deviceId, workspace, inbox, ta
       if (task.operation === 'files.list') result = selected.list(validRelativePath(payload.relativePath, true), 2, MAX_LIST_ENTRIES)
       else if (task.operation === 'files.read') result = selected.read(payload.relativePath, MAX_READ_BYTES)
       else if (task.operation === 'files.write' && selected === inbox) result = inbox.write(payload.relativePath, payload.content, payload.sha256)
+      else if (task.operation === 'files.replace' && selected === workspace) result = workspace.replace(payload.relativePath, payload.content, payload.expectedSha256, payload.sha256)
       else throw new ClientError('UNSUPPORTED_OPERATION', 'Windows 伴随端不支持该操作')
     }
     completion = { deviceId, ok: true, result }
@@ -283,7 +351,7 @@ async function run(options, workspace, inbox, { signal, onReady } = {}) {
   const registrationToken = text(options.registration_token ?? process.env.COMPANION_TOKEN, 'registration-token', 512)
   const name = text(options.name ?? process.env.COMPANION_DEVICE_NAME ?? 'Windows 伴随端', 'name', 120)
   const announcement = {
-    name, capabilities: inbox ? [...OPERATIONS, 'files.write'] : OPERATIONS,
+    name, capabilities: [...OPERATIONS, ...(inbox ? ['files.write'] : []), ...(workspace.writable ? ['files.replace'] : [])],
     workspaceIds: inbox ? [workspace.id, inbox.id] : [workspace.id],
   }
   const device = await register(server, registrationToken, announcement)
@@ -319,7 +387,11 @@ async function run(options, workspace, inbox, { signal, onReady } = {}) {
 async function main(argv, lifecycle) {
   const options = parseArgs(argv)
   if (options.command === 'help') return help()
-  const workspace = createWorkspace(text(options.workspace ?? process.env.COMPANION_WORKSPACE, 'workspace'), validId(options.workspace_id ?? process.env.COMPANION_WORKSPACE_ID, 'workspaceId'))
+  const workspace = createWorkspace(
+    text(options.workspace ?? process.env.COMPANION_WORKSPACE, 'workspace'),
+    validId(options.workspace_id ?? process.env.COMPANION_WORKSPACE_ID, 'workspaceId'),
+    { writable: options.workspace_write === true },
+  )
   if (options.command === 'report') {
     const report = JSON.stringify(workspace.report(), null, 2)
     if (options.output) { const output = resolve(text(options.output, 'output', 512)); writeFileSync(output, `${report}\n`, { encoding: 'utf8', flag: 'wx' }); return { output, workspaceId: workspace.id } }

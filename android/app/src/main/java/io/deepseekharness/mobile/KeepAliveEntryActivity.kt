@@ -5,7 +5,7 @@ import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
 
 /**
- * 常驻通知的点击入口。
+ * 常驻通知的点击入口，系统智能助理无法使用小窗时也走这里。
  *
  * 存在的唯一理由：通知入口需要在已有 HarnessActivity 与管理页之间做安全转发；直接重建
  * 任一页面会触发旧页面销毁，把正在显示的 `HarnessActivity`
@@ -17,7 +17,7 @@ import androidx.appcompat.app.AppCompatActivity
  *  - 否则（进程被回收、用户已退出对话）→ 回到管理界面。
  *
  * 目标页使用 `REORDER_TO_FRONT`，因此不会发生 clear-top。
- * 本 Activity 不导出，只有本应用的 PendingIntent 能启动它。
+ * 本 Activity 不导出，仅接受应用内部跳转，不读取调用者的会话参数。
  */
 class KeepAliveEntryActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

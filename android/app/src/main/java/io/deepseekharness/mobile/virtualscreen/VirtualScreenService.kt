@@ -580,7 +580,13 @@ class VirtualScreenService : Service() {
             if (verb == "text") {
                 val wantObserve = parameters.optBoolean("observe", true)
                 val beforeSemantic = if (wantObserve && VirtualScreenTree.available()) VirtualScreenTree.dumpSemantic(id) else null
+                val recordText = VirtualScreenWorkflowRecorder.isRecording() &&
+                    VirtualScreenWorkflowRecorder.permitsTextCapture(parameters.getString("sessionId"))
                 val result = textOnDisplay(parameters, id)
+                if (recordText && result.optInt("chars") == parameters.optString("text").length) {
+                    VirtualScreenWorkflowRecorder.onTextInjected(parameters.getString("sessionId"), parameters.optString("text"),
+                        result.optBoolean("submit"))
+                }
                 if (wantObserve && beforeSemantic != null) {
                     SystemClock.sleep(150L)
                     observeSemanticAfterAction(id, beforeSemantic, waitIfUnchangedMillis = 180L)?.let {
@@ -768,6 +774,7 @@ class VirtualScreenService : Service() {
                 onCollapse = { hideOverlay() }, onStop = { stopSelf() },
                 collapseLabel = AppLanguage.localizedContext(this).getString(R.string.virtual_screen_collapse),
                 endLabel = AppLanguage.localizedContext(this).getString(R.string.virtual_screen_end),
+                recordingControl = recordingControl(AppLanguage.localizedContext(this)),
             ),
         )
         val params = WindowManager.LayoutParams(layout.widthPx, layout.heightPx, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -801,6 +808,7 @@ class VirtualScreenService : Service() {
                 onCollapse = { hideOverlay() }, onStop = { stopSelf() },
                 collapseLabel = localized.getString(R.string.virtual_screen_collapse),
                 endLabel = localized.getString(R.string.virtual_screen_end),
+                recordingControl = recordingControl(localized),
             ))
             frame.refreshLanguage()
         }
@@ -811,6 +819,20 @@ class VirtualScreenService : Service() {
     }
 
     private fun localString(id: Int): String = AppLanguage.localizedContext(this).getString(id)
+
+    internal fun refreshRecordingControl() {
+        val frame = overlay as? VirtualScreenFrame ?: return
+        val localized = AppLanguage.localizedContext(this)
+        frame.installControls(VirtualScreenChrome.overlay(
+            { hideOverlay() }, { stopSelf() }, localized.getString(R.string.virtual_screen_collapse),
+            localized.getString(R.string.virtual_screen_end), recordingControl(localized),
+        ))
+    }
+
+    private fun recordingControl(localized: Context): VirtualScreenControl? =
+        if (VirtualScreenWorkflowRecorder.isRecording()) VirtualScreenControl(
+            localized.getString(R.string.virtual_screen_record_stop_count, VirtualScreenWorkflowRecorder.stepCount()),
+        ) { VirtualScreenWorkflowRecorder.stopFromPreview(applicationContext) } else null
 
     private fun buildNotification(): Notification {
         runCatching { getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, localString(R.string.virtual_screen_title), NotificationManager.IMPORTANCE_LOW)) }
@@ -1020,6 +1042,7 @@ class VirtualScreenService : Service() {
 
     override fun onDestroy() {
         ending.set(true)
+        VirtualScreenWorkflowRecorder.onSessionEnded(this, session)
         main.removeCallbacks(health)
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         BackgroundNotificationGroup.sync(this)
@@ -1186,6 +1209,10 @@ class VirtualScreenPreview(context: android.content.Context) : androidx.appcompa
     @SuppressLint("ClickableViewAccessibility")
     private val touchListener = View.OnTouchListener { _, e ->
         val at = point(e)
+        if (VirtualScreenWorkflowRecorder.isRecording()) {
+            val action = if (touchFlow.isDragging && e.actionMasked != MotionEvent.ACTION_DOWN) MotionEvent.ACTION_CANCEL else e.actionMasked
+            VirtualScreenWorkflowRecorder.onPreviewTouch(action, at, e.eventTime, displayed, cachedSessionId)
+        }
         val pointer = when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> PreviewPointer.Down(at, e.rawX, e.rawY, e.eventTime)
             MotionEvent.ACTION_MOVE -> PreviewPointer.Move(at, e.rawX, e.rawY)

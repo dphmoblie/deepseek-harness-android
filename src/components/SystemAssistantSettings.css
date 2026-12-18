@@ -1,0 +1,38 @@
+.assistant-settings .section-title { margin-bottom: 12px; }
+.assistant-settings .section-title p { line-height: 1.55; }
+.assistant-settings .settings-note { margin-bottom: 0; line-height: 1.6; }
+.assistant-settings > .button { width: 100%; }
+.assistant-selection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  margin-bottom: 12px;
+}
+.assistant-selection .status-chip { gap: 5px; white-space: normal; }
+.assistant-selection .icon-button { flex-shrink: 0; }
+.assistant-settings .assistant-link {
+  width: 100%;
+  min-height: 44px;
+  padding-inline: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  gap: 6px;
+  font: inherit;
+  color: var(--muted);
+  text-align: start;
+  background: transparent;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-standard);
+}
+.assistant-link > strong { margin-inline-start: auto; }
+.assistant-link > svg {
+  flex-shrink: 0;
+  color: var(--blue);
+  transition: transform var(--dur-fast) var(--ease-spring);
+}
+@media (hover: hover) {
+  .assistant-settings .assistant-link:hover { color: var(--ink); }
+  .assistant-settings .assistant-link:hover > svg { transform: translateX(2px); }
+}

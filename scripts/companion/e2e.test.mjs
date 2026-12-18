@@ -24,7 +24,7 @@ async function request(address, token, path, options = {}) {
   return body
 }
 
-test('浏览器发起任务，Windows 伴随端读取文件并原样存入收件目录', async t => {
+test('浏览器发起任务，Windows 伴随端读取与修改共享文件，并保留同名收件', async t => {
   const stateDir = await mkdtemp(join(tmpdir(), 'dsh-companion-e2e-'))
   const workspace = join(stateDir, 'workspace')
   const inbox = join(stateDir, 'inbox')
@@ -39,7 +39,7 @@ test('浏览器发起任务，Windows 伴随端读取文件并原样存入收件
   const ready = Promise.withResolvers()
   const worker = runWindowsClient([
     'run', '--server', address.url, '--registration-token', REGISTRATION_TOKEN,
-    '--workspace', workspace, '--workspace-id', 'win-demo', '--inbox', inbox, '--poll-ms', '50',
+    '--workspace', workspace, '--workspace-id', 'win-demo', '--inbox', inbox, '--workspace-write', '--poll-ms', '50',
   ], { signal: controller.signal, onReady: ready.resolve })
   void worker.catch(ready.reject)
   t.after(async () => {
@@ -62,7 +62,7 @@ test('浏览器发起任务，Windows 伴随端读取文件并原样存入收件
   })).session
   const enqueue = async (id, operation, payload) => (await request(address, browserToken, '/v1/tasks', {
     method: 'POST',
-    body: JSON.stringify({ requestId: id, sourceDeviceId, sessionId: session.id, operation, targetPlatform: 'windows', payload }),
+    body: JSON.stringify({ requestId: id, sourceDeviceId, sessionId: session.id, operation, targetDeviceId: windowsId, payload }),
   })).task
   const waitForResult = async task => {
     for (let retry = 0; retry < 100; retry += 1) {
@@ -86,4 +86,15 @@ test('浏览器发起任务，Windows 伴随端读取文件并原样存入收件
   assert.equal(await readFile(join(inbox, 'copied.txt'), 'utf8'), content)
   assert.equal((await enqueue('copy', 'files.write', payload)).id, written.id)
   assert.equal((await waitForResult(await enqueue('copy-name-conflict', 'files.write', payload))).error.code, 'FILE_ALREADY_EXISTS')
+
+  const updated = '# 双端更新\n'
+  const updatedSha = createHash('sha256').update(updated).digest('hex')
+  const replacement = { workspaceId: 'win-demo', relativePath: 'report.txt', content: updated,
+    sha256: updatedSha, expectedSha256: result.result.sha256 }
+  const replaced = await waitForResult(await enqueue('replace', 'files.replace', replacement))
+  assert.equal(replaced.status, 'succeeded')
+  assert.equal(replaced.result.sha256, updatedSha)
+  assert.equal(await readFile(join(workspace, 'report.txt'), 'utf8'), updated)
+  assert.equal((await waitForResult(await enqueue('replace-stale', 'files.replace', replacement))).error?.code, 'FILE_CHANGED')
+  assert.equal(await readFile(join(workspace, 'report.txt'), 'utf8'), updated)
 })

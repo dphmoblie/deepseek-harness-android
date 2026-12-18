@@ -6,7 +6,14 @@
  * 正文零改动。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CheckCircle2, ChevronDown, ChevronUp, Copy, Loader2, ScrollText, X } from 'lucide-react'
+import { Bug, CheckCircle2, ChevronDown, ChevronUp, Copy, HelpCircle, Loader2, RefreshCw, ScrollText, Sparkles, X } from 'lucide-react'
+import {
+  buildFeedbackBundle,
+  formatClientIncidentsText,
+  getClientIncidentCount,
+  mergeIncidentLogs,
+  subscribeClientIncidents,
+} from '../clientDiagnostics'
 import { readLogInsights } from '../logInsights'
 import { copyPlainText } from '../platform/clipboard'
 import { triggerHaptic } from '../platform/haptics'
@@ -14,8 +21,11 @@ import { t } from '../i18n'
 import {
   DIAGNOSTIC_LOG_WINDOW_OPTIONS,
   HARNESS_LOG_WINDOW_OPTIONS,
+  type DiagnosticLogState,
   type DiagnosticLogText,
   type HarnessLog,
+  type RuntimeSettings,
+  type RuntimeState,
 } from '../platform/types'
 interface HarnessLogPanelProps {
   /** 读取访客进程输出尾部；只在用户展开区块或切换窗口时调用。 */
@@ -25,6 +35,24 @@ interface HarnessLogPanelProps {
 interface DiagnosticLogPanelProps {
   /** 读取诊断日志尾部窗口，供应用内查看；只在展开或切换窗口时调用。 */
   loadDiagnosticLog: (maxBytes?: number) => Promise<DiagnosticLogText>
+}
+
+interface IncidentLogPanelProps {
+  /** 读取原生记录的前端/WebView/会话异常尾部，并与本地缓存合并展示。 */
+  loadIncidentLog: (maxBytes?: number) => Promise<DiagnosticLogText>
+}
+
+interface FeedbackBundleCardProps {
+  loadAppVersion?: () => Promise<string | undefined>
+  language: string
+  theme: string
+  runtime: RuntimeState
+  settings: RuntimeSettings
+  diagnostic: DiagnosticLogState
+  loadIncidentLog: (maxBytes?: number) => Promise<DiagnosticLogText>
+  loadDiagnosticLog: (maxBytes?: number) => Promise<DiagnosticLogText>
+  loadHarnessLog: (maxBytes?: number) => Promise<HarnessLog>
+  onOpenNoviceHelp?: () => void
 }
 
 /** 窗口字节数的人类可读写法：8 KB / 64 KB / 256 KB。 */
@@ -355,6 +383,235 @@ export function DiagnosticLogPanel({ loadDiagnosticLog }: DiagnosticLogPanelProp
         </>
         )}
       </div>
+    </section>
+  )
+}
+
+/**
+ * 「前端与会话异常（最近 64 KB / 256 KB）」折叠区块。
+ *
+ * 合并原生持久化 `incidents.log`（捕获 DSH 会话回合/LLM/工具错误、Harness WebView JS/HTTP/WS 报错、
+ * 原生桥接异常）与前端本地缓存（含点击无响应、静默阻塞、未捕获 Promise 拒绝），
+ * 补齐此前新手遇到前端交互失灵或对话报错却「日志里一片空白」的盲区。
+ */
+export function IncidentLogPanel({ loadIncidentLog }: IncidentLogPanelProps) {
+  const [open, setOpen] = useState(false)
+  const [windowBytes, setWindowBytes] = useState<number>(DIAGNOSTIC_LOG_WINDOW_OPTIONS[0])
+  const [log, setLog] = useState<DiagnosticLogText | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [refreshToken, setRefreshToken] = useState(0)
+  const [localCount, setLocalCount] = useState(() => getClientIncidentCount())
+
+  useEffect(() => subscribeClientIncidents(() => {
+    setLocalCount(getClientIncidentCount())
+    if (open) setRefreshToken(token => token + 1)
+  }), [open])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    setLoading(true)
+    setFailed(false)
+    void loadIncidentLog(windowBytes)
+      .then(next => {
+        if (cancelled) return
+        const merged = mergeIncidentLogs(next.text, formatClientIncidentsText(windowBytes))
+        setLog({ ...next, text: merged })
+      })
+      .catch(() => {
+        if (cancelled) return
+        const localOnly = formatClientIncidentsText(windowBytes)
+        if (localOnly !== '') {
+          setLog({ text: localOnly, maxBytes: windowBytes, totalBytes: localOnly.length, truncated: false })
+        } else {
+          setLog(null)
+          setFailed(true)
+        }
+      })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [loadIncidentLog, open, windowBytes, refreshToken])
+
+  const hasText = log !== null && log.text.trim() !== ''
+
+  return (
+    <section className="settings-section harness-log-section" aria-labelledby="incident-log-title">
+      <button
+        className="harness-log-toggle"
+        type="button"
+        aria-expanded={open}
+        aria-controls="incident-log-body"
+        onClick={() => setOpen(current => !current)}
+      >
+        <span className="section-icon"><Bug size={19} /></span>
+        <span className="harness-log-heading">
+          <strong id="incident-log-title">
+            {t("前端与会话异常（最近 {0}）", formatLogWindow(windowBytes))}
+            {localCount > 0 ? ` · ${localCount}` : ''}
+          </strong>
+          <small>{t("会话报错、页面脚本、接口异常与无响应交互记录")}</small>
+        </span>
+        {open ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+      </button>
+
+      <div className="harness-log-body" id="incident-log-body" hidden={!open}>
+        {open && (
+          <>
+            <p className="settings-note">
+              {t("已自动脱敏密钥、令牌与隐私路径，不含对话正文；导出诊断日志时会自动附带。")}
+            </p>
+
+            <div className="incident-log-toolbar">
+              <LogWindowPicker options={DIAGNOSTIC_LOG_WINDOW_OPTIONS} value={windowBytes} onChange={setWindowBytes} />
+              <button
+                className="button button-secondary"
+                type="button"
+                disabled={loading}
+                onClick={() => setRefreshToken(token => token + 1)}
+              >
+                <RefreshCw size={15} className={loading ? 'spin' : undefined} />
+                {t("刷新")}
+              </button>
+            </div>
+
+            {loading && (
+              <p className="harness-log-state"><Loader2 className="spin" size={16} />{t("正在读取异常记录…")}</p>
+            )}
+            {!loading && failed && (
+              <p className="harness-log-state" role="alert">{t("读取异常记录失败，请稍后重试")}</p>
+            )}
+            {!loading && !failed && log !== null && !hasText && (
+              <p className="harness-log-state">{t("当前没有记录到前端、WebView 或会话异常。")}</p>
+            )}
+            {!loading && !failed && hasText && log !== null && (
+              <>
+                {log.truncated && (
+                  <p className="harness-log-state">{t("已按窗口截断：这里是最近一段，导出可获取全部内容。")}</p>
+                )}
+                <LogText text={log.text} outputClassName="incident-log-output" />
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </section>
+  )
+}
+
+/**
+ * 面向新手的一键排障反馈包卡片。
+ *
+ * 一次点击即可采集版本/运行状态/最近操作轨迹/会话与前端异常/自动初判结论并复制到剪贴板，
+ * 同时直接在界面里展示命中的中文排障建议，让新手「先看懂、发得出」。
+ */
+export function FeedbackBundleCard({
+  loadAppVersion,
+  language,
+  theme,
+  runtime,
+  settings,
+  diagnostic,
+  loadIncidentLog,
+  loadDiagnosticLog,
+  loadHarnessLog,
+  onOpenNoviceHelp,
+}: FeedbackBundleCardProps) {
+  const [busy, setBusy] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [detectedInsights, setDetectedInsights] = useState<ReturnType<typeof readLogInsights>>([])
+  const [inspected, setInspected] = useState(false)
+  const copyTimer = useRef(0)
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), [])
+
+  const copyBundle = useCallback(() => {
+    setBusy(true)
+    setFailed(false)
+    void (async () => {
+      try {
+        const [appVersion, incidentRes, diagRes, harnessRes] = await Promise.all([
+          loadAppVersion ? loadAppVersion().catch(() => undefined) : Promise.resolve(undefined),
+          loadIncidentLog(128 * 1024).catch(() => ({ text: '', maxBytes: 128 * 1024, totalBytes: 0, truncated: false })),
+          loadDiagnosticLog(128 * 1024).catch(() => ({ text: '', maxBytes: 128 * 1024, totalBytes: 0, truncated: false })),
+          diagnostic.includeHarnessLog
+            ? loadHarnessLog(32 * 1024).catch(() => ({ available: false, text: '', maxBytes: 32 * 1024 }))
+            : Promise.resolve({ available: false, text: '', maxBytes: 32 * 1024 }),
+        ])
+        const mergedIncidents = mergeIncidentLogs(incidentRes.text, formatClientIncidentsText(128 * 1024))
+        const combinedText = [mergedIncidents, diagRes.text, harnessRes.available ? harnessRes.text : ''].filter(Boolean).join('\n')
+        const insights = readLogInsights(combinedText)
+        setDetectedInsights(insights)
+        setInspected(true)
+
+        const bundle = buildFeedbackBundle({
+          appVersion,
+          language,
+          theme,
+          runtime,
+          settings,
+          diagnostic,
+          incidentText: mergedIncidents,
+          diagnosticText: diagRes.text,
+          harnessTailText: harnessRes.available ? harnessRes.text : '',
+        })
+        await copyPlainText(bundle)
+        triggerHaptic('success')
+        setCopied(true)
+        window.clearTimeout(copyTimer.current)
+        copyTimer.current = window.setTimeout(() => setCopied(false), 2400)
+      } catch {
+        triggerHaptic('error')
+        setFailed(true)
+      } finally {
+        setBusy(false)
+      }
+    })()
+  }, [diagnostic, language, loadAppVersion, loadDiagnosticLog, loadHarnessLog, loadIncidentLog, runtime, settings, theme])
+
+  return (
+    <section className="settings-section feedback-bundle-card" aria-labelledby="feedback-bundle-title">
+      <div className="section-header">
+        <span className="section-icon"><Sparkles size={19} /></span>
+        <div>
+          <h2 id="feedback-bundle-title">{t("一键生成问题反馈包")}</h2>
+          <p>{t("遇到卡死、点不动或对话报错时，一键汇总版本、操作轨迹与脱敏异常，直接发到交流群或 Issue 即可快速定位。")}</p>
+        </div>
+      </div>
+
+      <div className="settings-inline-actions">
+        <button className="button button-primary" type="button" disabled={busy} onClick={copyBundle}>
+          {busy ? <Loader2 className="spin" size={17} /> : copied ? <CheckCircle2 size={17} /> : <Copy size={17} />}
+          {busy ? t("正在整理反馈包…") : copied ? t("已复制反馈包") : t("复制问题反馈包")}
+        </button>
+        {onOpenNoviceHelp && (
+          <button className="button button-secondary" type="button" onClick={onOpenNoviceHelp}>
+            <HelpCircle size={17} />
+            {t("常见报错速查")}
+          </button>
+        )}
+      </div>
+
+      {failed && (
+        <p className="harness-log-state" role="alert">{t("整理或复制反馈包失败，请改用下方「导出并分享」导出完整日志文件。")}</p>
+      )}
+
+      {inspected && detectedInsights.length > 0 && (
+        <div className="log-insights" role="group" aria-label={t("已自动识别的问题")}>
+          {detectedInsights.slice(0, 3).map(insight => (
+            <div className="log-insight" key={insight.id}>
+              <strong>{t(insight.title)}</strong>
+              <span>{t(insight.meaning)}</span>
+              <span className="log-insight-next">{t("下一步：")}{t(insight.nextStep)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {inspected && detectedInsights.length === 0 && !failed && (
+        <p className="settings-note">{t("未命中已知故障特征；反馈包已复制，建议附上你刚才点击的步骤说明一起发送。")}</p>
+      )}
     </section>
   )
 }

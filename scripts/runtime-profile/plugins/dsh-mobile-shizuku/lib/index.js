@@ -1,9 +1,14 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { installTurnSignal } from './turn-signal.js'
+import { installSessionErrorReporter } from './session-error-reporter.js'
 import { installPtyGuard } from './pty-guard.js'
 
+// 安卓启动时从 APK 安装接力模块。独立使用设备插件时，缺少该模块不影响其他设备工具。
+const { installCompanionHandoff } = await import('./companion-handoff.mjs').catch(() => ({}))
+const { installCompanionGateway } = await import('./companion-gateway.mjs').catch(() => ({}))
+
 export const name = 'mobile-shizuku'
-export const inject = ['tools', 'systemPrompt', 'attachments', 'llm']
+export const inject = ['tools', 'systemPrompt', 'attachments', 'llm', 'connection', 'sessionController']
 
 const PORT_PATTERN = /^[0-9]+$/u
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u
@@ -221,6 +226,7 @@ function parseRootApprovalChallenge(rawText) {
     return {
       tier: typeof parsed.tier === 'string' ? parsed.tier : 'elevated',
       route: parsed.route,
+      impact: ['sensitive_read', 'device_write', 'data_loss'].includes(parsed.impact) ? parsed.impact : 'review',
       requiresHostConfirm: parsed.requiresHostConfirm === true,
       actions: Array.isArray(parsed.actions) ? parsed.actions.filter(item => typeof item === 'string') : [],
       snippet: typeof parsed.snippet === 'string' ? parsed.snippet : '',
@@ -255,18 +261,29 @@ function buildRootApprovalPrompt(challenge, script, justification) {
   const auditReason = `Root shell command requires approval (tier=${challenge.tier}, route=${challenge.route}, rules=${actionsText})`
 
   const zhHeader = isCritical
-    ? `【极危 Root 命令】命中防变砖/数据销毁规则（${actionsText}）。允许后将打开应用极危警告页进行最终强确认。`
+    ? `【Root 极危级确认】触发原因：${actionsText}。允许后将打开应用极危警告页进行最终确认。`
     : isHost
       ? `【高风险 Root 命令】命中整机级规则（${actionsText}）。允许后将打开应用页面进行最终确认。`
       : `允许以 Root（UID 0）执行该高风险运维命令吗？（命中规则：${actionsText}）`
   const enHeader = isCritical
-    ? `[Critical Root Command] Matched anti-brick/data-destruction rules (${actionsText}). Allowing opens the in-app critical warning page for final confirmation.`
+    ? `[Critical Root Approval] Trigger: ${actionsText}. Allowing opens the in-app critical warning page for final confirmation.`
     : isHost
       ? `[High-Risk Root Command] Matched system-level rules (${actionsText}). Allowing opens the in-app confirmation page.`
       : `Allow executing this elevated Root (UID 0) command? (Rules: ${actionsText})`
 
   const zhParts = [zhHeader]
   const enParts = [enHeader]
+  // 只展示宿主识别的影响。旧宿主或无法确定方向时不从审批等级推断后果。
+  if (challenge.impact === 'sensitive_read') {
+    zhParts.push('识别到只读查询，输出可能包含敏感信息。请核对读取范围和输出去向。')
+    enParts.push('A read-only query was detected. Check what it reads and where the potentially sensitive output goes.')
+  } else if (challenge.impact === 'device_write') {
+    zhParts.push('写入底层设备可能导致系统无法启动或数据丢失。请核对目标和写入内容。')
+    enParts.push('Writing to a low-level device may prevent booting or cause data loss. Check the target and contents.')
+  } else if (challenge.impact === 'data_loss') {
+    zhParts.push('删除或覆盖可能导致数据永久丢失。请核对目标和范围。')
+    enParts.push('Deletion or overwriting may cause permanent data loss. Check the target and scope.')
+  }
   if (challenge.degraded) {
     const diag = challenge.degradations.join(', ')
     zhParts.push(`注意：当前设备沙箱降级（${diag}），命令直接作用于宿主系统。`)
@@ -329,8 +346,10 @@ async function callBridge(command, param, signal, maxChars = MAX_RESULT_CHARS, a
   if (!result || typeof result !== 'object' || typeof result.ok !== 'boolean') {
     throw new Error('DEVICE_COMMAND_FAILED')
   }
+  const exitedRootShell = command === 'companionShell' &&
+    (result.errorCode === 'ROOT_COMMAND_FAILED' || result.errorCode === 'ROOT_PERMISSION_DENIED')
   const completedShell = allowNonZero && Number.isInteger(result.exitCode) && result.exitCode >= 0 && result.exitCode <= 255 &&
-    (result.errorCode == null || result.errorCode === 'DEVICE_COMMAND_FAILED')
+    (result.errorCode == null || result.errorCode === 'DEVICE_COMMAND_FAILED' || exitedRootShell)
   if ((!result.ok || result.exitCode !== 0) && !completedShell) {
     if (command === 'shell' && result.errorCode === 'ROOT_APPROVAL_REQUIRED') {
       const challenge = parseRootApprovalChallenge(result.text)
@@ -1044,7 +1063,26 @@ export function apply(ctx) {
   // 一轮任务开始／收口的通知：订阅 dsh 的 turn/start、turn/end 并尽力而为地上报给原生，
   // 由原生决定前台/后台怎么提示。放在最前面注册，工具审批钩子仍是最后注册的那个。
   installTurnSignal(ctx, { bridgeConfig })
+  installSessionErrorReporter(ctx, { bridgeConfig })
   installPtyGuard(ctx)
+  installCompanionHandoff?.(ctx, {
+    platform: 'android',
+    async transport(action, signal) {
+      try {
+        const reply = await callBridge('companionHandoff', JSON.stringify(action), signal, MAX_RESULT_CHARS, false, 12_000)
+        if (reply.truncated) throw new Error('COMPANION_INVALID_RESPONSE')
+        return JSON.parse(reply.output)
+      } catch (error) {
+        if (error instanceof Error) error.code = error.message.match(/^[A-Z0-9_]{1,64}/u)?.[0]
+        throw error
+      }
+    },
+  })
+  // Android 原生网关只负责已配对设备的帧收发，业务 RPC 与电脑端使用同一 Host 白名单。
+  installCompanionGateway?.(ctx, {
+    callBridge: (command, param, signal, maxChars, allowNonZero, timeoutMs) =>
+      callBridge(command, param, signal, maxChars, allowNonZero, timeoutMs),
+  })
 
   ctx.tools.register(defineTool({
     name: 'mobile_device_capabilities',

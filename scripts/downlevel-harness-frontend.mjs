@@ -44,6 +44,7 @@ const DEFAULT_FROM = join(projectRoot, 'harness-web/dist')
 const DEFAULT_TO = join(projectRoot, 'dist-legacy')
 const DEFAULT_TARGET = 'chrome74'
 const HARNESS_POLYFILL_SOURCE = join(projectRoot, 'android/app/src/main/java/io/deepseekharness/mobile/HarnessPolyfill.kt')
+const SUPPORT = join(projectRoot, 'android/app/src/main/assets/support')
 const ANDROID8_APIS = join(projectRoot, 'src/android8BrowserApis.ts')
 const POLYFILL_FILE = 'dsh-webview-polyfill.js'
 const STARTUP_FILE = 'dsh-webview-entry.js'
@@ -380,7 +381,12 @@ async function main() {
   const legacyCode = await buildLegacyBundle(options.to, modulePath)
   await writeFile(join(options.to, LEGACY_BUNDLE_FILE), legacyCode, 'utf8')
   await cp(join(projectRoot, 'scripts', LEGACY_STYLES_FILE), join(options.to, LEGACY_STYLES_FILE))
-  await writeFile(join(options.to, STARTUP_FILE), startupCode, 'utf8')
+  // 能运行模块的内核也可能缺少布局选择器。两个入口共用 APK 的补丁，布局失败不能阻断启动。
+  const layout = await readFile(join(SUPPORT, 'harness-legacy-layout.js'), 'utf8')
+  const css = await readFile(join(SUPPORT, 'harness-legacy-layout.css'), 'utf8')
+  const startup = `try { ${layout}(${JSON.stringify(css)}); } catch (error) {}\n${startupCode}`
+  new Script(startup, { filename: STARTUP_FILE })
+  await writeFile(join(options.to, STARTUP_FILE), startup, 'utf8')
   await writeFile(indexPath, html.replace(head, match =>
     `${match}<script data-dsh-webview-early src="./${POLYFILL_FILE}"></script>`,
   ), 'utf8')

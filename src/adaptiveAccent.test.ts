@@ -234,5 +234,18 @@ describe('存储：三份互不覆盖的配置', () => {
     expect(readAccentSync()?.theme.syncBackground).toBe(true)
     // 非布尔取值来自序列化错误或页面注入，不能替用户猜。
     expect(saveAccentSync({ ...base, syncBackground: 'true' as never })).toBeNull()
+    // 边框光效同步字段：老记录缺省按 frost / 75 / normal 迁移，非法值拒绝。
+    expect(validateSyncedTheme(base).borderEffect).toBe('frost')
+    expect(validateSyncedTheme(base).borderGlowIntensity).toBe(75)
+    expect(validateSyncedTheme(base).borderSpeed).toBe('normal')
+    const withGlow = validateSyncedTheme({ ...base, borderEffect: 'silk', borderGlowIntensity: 90, borderSpeed: 'lively' })
+    expect(withGlow.borderEffect).toBe('silk')
+    expect(withGlow.borderGlowIntensity).toBe(90)
+    expect(withGlow.borderSpeed).toBe('lively')
+    expect(() => validateSyncedTheme({ ...base, borderEffect: 'neon' })).toThrow()
+    expect(() => validateSyncedTheme({ ...base, borderGlowIntensity: 19 })).toThrow()
+    expect(() => validateSyncedTheme({ ...base, borderGlowIntensity: 101 })).toThrow()
+    expect(() => validateSyncedTheme({ ...base, borderGlowIntensity: 75.5 })).toThrow()
+    expect(() => validateSyncedTheme({ ...base, borderSpeed: 'turbo' })).toThrow()
   })
 })

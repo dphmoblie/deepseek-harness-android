@@ -7,6 +7,7 @@ import type { RuntimeSessionDeleteReason, RuntimeSessionListReason, RuntimeSessi
 // 走 Vite 的资源 URL 导入（与 App.tsx 里 app-mark 的用法一致，见 src/assets.d.ts 的 *.png 声明）：
 // 打包后是一份带哈希的静态文件，不会像放 public/ 那样多一处需要手工同步的路径。
 import appMark from '../assets/app-mark.png'
+import { resolveWhaleSticker } from '../whaleStickers'
 import { FourPointStar } from './WhaleMascot'
 import './SessionManager.css'
 
@@ -122,10 +123,30 @@ function matchesQuery(session: SessionEntry, normalized: string): boolean {
  * 改用仓库自带的满幅徽标，并把它放大到框宽的约 48%（见 .session-empty-mark）；
  * 图是纯装饰，文案负责语义，所以 alt 留空、不给它加 role。
  */
-function EmptyMark() {
+function EmptyMark({ variant }: { variant: 'loading' | 'empty' | 'error' }) {
+  // 加载态保持原生 appMark，既展示启动徽标，也满足既有单测对初始 src 的断言。
+  const sticker = variant === 'loading'
+    ? { src: appMark, fullBleed: false }
+    : resolveWhaleSticker(variant === 'error' ? 'error' : 'sleep')
+  const emoteText = variant === 'empty' ? 'Zzz' : variant === 'error' ? '!' : null
+  const emoteClass = variant === 'error' ? 'whale-emote-error' : 'whale-emote-sleep'
   return (
-    <span className="session-empty-stage">
-      <img className="session-empty-mark" src={appMark} alt="" width={96} height={96} />
+    <span className={`session-empty-stage is-${variant}`}>
+      <span className={`session-empty-frame whale-badge-frame mood-${variant === 'error' ? 'error' : variant === 'empty' ? 'sleep' : 'default'}${sticker.fullBleed ? ' is-full-bleed' : ''}`}>
+        <img
+          key={variant}
+          className={`session-empty-mark whale-sprite-img whale-mood-swap${sticker.fullBleed ? ' is-full-bleed' : ''}`}
+          src={sticker.src}
+          alt=""
+          width={96}
+          height={96}
+          loading={variant === 'loading' ? undefined : 'lazy'}
+          decoding="async"
+        />
+      </span>
+      {emoteText !== null && (
+        <span className={`whale-emote-tag ${emoteClass}`} aria-hidden="true">{emoteText}</span>
+      )}
       <FourPointStar size={14} className="session-empty-star session-empty-star-a" />
       <FourPointStar size={10} className="session-empty-star session-empty-star-b" />
     </span>
@@ -568,7 +589,7 @@ export function SessionManager({ onBack, onOpenHarness, embedded = false, disabl
       <section className="session-list" aria-label={t('会话列表')}>
         {catalog.status === 'loading' ? (
           <div className="session-empty session-loading-state">
-            <EmptyMark />
+            <EmptyMark variant="loading" />
             <strong>{t('正在读取会话…')}</strong>
             <p>{t('只读取标题与更新时间，不会读取会话正文。')}</p>
             <div className="skeleton-stack session-skeletons" aria-hidden="true">
@@ -579,7 +600,7 @@ export function SessionManager({ onBack, onOpenHarness, embedded = false, disabl
           </div>
         ) : catalog.status === 'unavailable' || (catalog.truncated && visibleCount === 0) ? (
           <div className="session-empty">
-            <EmptyMark />
+            <EmptyMark variant="error" />
             <strong>{t(catalog.status === 'unavailable' ? '读不到会话列表' : '会话列表读取不完整')}</strong>
             {catalog.status === 'unavailable' && <p>{t(unavailableHint(catalog.reason))}</p>}
             <button className="button button-secondary compact-button" type="button" onClick={retrySessions} disabled={disabled || retrying}>
@@ -588,7 +609,7 @@ export function SessionManager({ onBack, onOpenHarness, embedded = false, disabl
           </div>
         ) : visibleCount === 0 ? (
           <div className="session-empty">
-            <EmptyMark />
+            <EmptyMark variant="empty" />
             <strong>{t(sessions.length === 0
               ? '暂无会话'
               : normalizedQuery !== ''

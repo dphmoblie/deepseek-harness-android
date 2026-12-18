@@ -1,6 +1,7 @@
 package io.deepseekharness.mobile.shizuku
 
 import io.deepseekharness.mobile.DeviceBridgeServer
+import io.deepseekharness.mobile.R
 import io.deepseekharness.mobile.runtime.RuntimeFailure
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -39,13 +40,87 @@ class RootSecurityTest {
             "dumpsys package io.deepseekharness.mobile",
             "ps -ef | grep node",
             "tar -czf /sdcard/backup.tar.gz /data/data/com.test.app/files",
-            // 读块设备文件本身不是破坏动作：没有重定向/of=/tee 就不拦。
-            // 但 `cat /dev/block/...` 会命中最大档的「读写块设备」规则，见下方专门用例。
             "zip -q --wipe-cache backup.zip /data/local/tmp/x",
             "rm -rf /data/local/tmp/build",
         )
         for (cmd in safeCommands) {
             RootCommandGuard.verifySafe(cmd)
+        }
+    }
+
+    @Test
+    fun `只读查询报告读取对象且不降低底层访问的审批等级`() {
+        val queries = mapOf(
+            "cat /dev/block/sda" to "读取块设备",
+            "cat '/dev/block/by-name/boot'" to "读取块设备",
+            "/system/bin/toybox cat /dev/block/by-name/boot 2>/dev/null | head -c 16" to "读取块设备",
+            "dd if=/dev/block/sda bs=512 count=1 | hexdump -C" to "读取块设备",
+            "dd of=/dev/null if=/dev/block/sda count=1" to "读取块设备",
+            "hexdump -C -n 16 /dev/block/sda" to "读取块设备",
+            "cat /proc/kcore" to "读取物理内存或内核映像",
+            "dd if=/dev/mem count=1" to "读取物理内存或内核映像",
+            "blockdev --getsize64 /dev/block/by-name/boot" to "查询块设备属性",
+            "fdisk -l /dev/block/sda" to "查询分区表",
+            "fastboot getvar product" to "查询 fastboot 设备信息",
+            "fastboot getvar flash" to "查询 fastboot 设备信息",
+        )
+        for ((script, action) in queries) {
+            for (profile in RootCommandGuard.Profile.entries) {
+                val result = RootCommandGuard.classify(script, profile)
+                assertEquals(script, RootCommandGuard.RiskTier.CRITICAL, result.tier)
+                assertEquals(script, RootCommandGuard.ApprovalRoute.APP_WARNING, result.route)
+                assertEquals(script, RootCommandGuard.Impact.SENSITIVE_READ, result.impact)
+                assertEquals(script, listOf(action), result.actions)
+                assertTrue(script, HighRiskCategory.BLOCK_FLASH_MEMORY_RAW in result.categories)
+                assertEquals(R.string.root_approval_sensitive_read_warning, RootApprovalCoordinator.warningText(result))
+            }
+        }
+        assertEquals(listOf("查询挂载信息"), RootCommandGuard.classify("mount | grep system").actions)
+        try {
+            RootCommandGuard.verifyShizukuPermitted("cat /dev/block/sda", HighRiskPermissions.ALL_DISABLED)
+            fail("只读说明不能代替 Shizuku 授权")
+        } catch (error: RuntimeFailure) {
+            assertEquals("ROOT_SECURITY_VIOLATION", error.code)
+            assertTrue(error.message.orEmpty().contains("只读查询：读取块设备"))
+            assertTrue(error.message.orEmpty().contains("对应设置项"))
+            assertFalse(error.message.orEmpty().contains("/dev/block"))
+        }
+    }
+
+    @Test
+    fun `明确写入和删除优先于读取且命中片段与首条动作一致`() {
+        for (script in listOf(
+            "dd if=/dev/block/sda of=/dev/block/sdb",
+            "cat /dev/block/sda > /dev/block/sdb",
+            "cat /proc/kcore | tee /dev/block/sdb",
+            "cat /dev/block/sda; cp image /dev/block/sdb",
+            "echo 1 > /dev/mem",
+            "fastboot flash boot boot.img",
+            "mkfs.ext4 /dev/block/by-name/userdata",
+        )) {
+            val result = RootCommandGuard.classify(script)
+            assertEquals(script, RootCommandGuard.Impact.DEVICE_WRITE, result.impact)
+            assertEquals(R.string.root_approval_device_write_warning, RootApprovalCoordinator.warningText(result))
+        }
+        for (script in listOf("cat /dev/block/sda\nrm -rf /data", "rm /sdcard/DCIM/*", "wipe data", "echo 1 > /data/system/a")) {
+            val result = RootCommandGuard.classify(script)
+            assertEquals(script, RootCommandGuard.Impact.DATA_LOSS, result.impact)
+            assertEquals(R.string.root_approval_data_loss_warning, RootApprovalCoordinator.warningText(result))
+            assertFalse(script, result.snippet.contains("cat"))
+        }
+    }
+
+    @Test
+    fun `命中工具名和不确定脚本不推断只读或破坏后果`() {
+        for (script in listOf(
+            "echo fastboot", "getprop | grep -i fastboot", "reboot recovery", "echo 'dd of=/dev/block/sda'",
+            "cat /dev/block/sda && reboot", "cat /dev/block/sda | sh", "cat /dev/block/sda > \$target",
+            "dd if=/dev/block/sda of=/data/local/tmp/backup.img", "cp /dev/block/sda /data/local/tmp/backup.img",
+        )) {
+            val result = RootCommandGuard.classify(script)
+            assertEquals(script, RootCommandGuard.Impact.REVIEW, result.impact)
+            assertEquals(script, RootCommandGuard.ApprovalRoute.APP_WARNING, result.route)
+            assertEquals(R.string.root_approval_critical_warning, RootApprovalCoordinator.warningText(result))
         }
     }
 
@@ -868,7 +943,7 @@ class RootSecurityTest {
             }
         }
 
-        // Tier 3: 不可逆变砖/删库红线不硬拦截，但必须打开 App 极危警告页
+        // Tier 3: 命中底层访问或数据销毁规则时必须打开应用极危警告页
         for (critical in listOf(
             "reboot bootloader",
             "fastboot flash boot boot.img",
@@ -906,6 +981,9 @@ class RootSecurityTest {
             } catch (e: RuntimeFailure) {
                 assertEquals("ROOT_APPROVAL_INVALID", e.code)
             }
+            val confirmed = RootApprovalRegistry.issueChallenge(script, assessment, nowMs = 1_000L)
+            assertEquals(confirmed, RootApprovalRegistry.consumeChallengeIfMatching(confirmed, script, nowMs = 2_000L))
+            assertFalse(confirmed == RootApprovalRegistry.consumeChallengeIfMatching(confirmed, script, nowMs = 2_001L))
             // 挑战已被原子消费，重放拒绝
             try {
                 RootApprovalRegistry.consumeDshApproval(id, script, assessment, RootApprovalRegistry.MODE_DSH_APPROVED, nowMs = 2_000L)
@@ -1095,6 +1173,134 @@ class RootSecurityTest {
     }
 
     @Test
+    fun `协同根命令通过配对核验并在执行设备确认严格档命令`() {
+        val originalLauncher = RootCommandRunner.processLauncher
+        val originalPresenter = RootApprovalCoordinator.presenter
+        val originalDismiss = RootApprovalCoordinator.dismissNotificationHook
+        val launches = java.util.concurrent.atomic.AtomicInteger()
+        RootCommandRunner.processLauncher = {
+            launches.incrementAndGet()
+            FakeProcess("fixture-ok\n", 0)
+        }
+        RootApprovalCoordinator.dismissNotificationHook = {}
+        val token = "A".repeat(43)
+        val peer = "dev_" + "B".repeat(43)
+        val generation = java.util.UUID.randomUUID().toString()
+        val revoke = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
+        val root = RootEngineAccess.Status(
+            enabled = true,
+            mode = RootEngineAccess.Mode.READ_WRITE,
+            guardProfile = RootCommandGuard.Profile.STRICT,
+            kernelSuStatus = KernelSuProbe.STATUS_READY,
+            reason = KernelSuProbe.REASON_READY,
+            degraded = false,
+            degradations = emptyList(),
+            suVersion = null,
+        )
+        val bridge = DeviceBridgeServer(
+            shizuku = null,
+            runner = DeviceCommandRunner { _, _ -> },
+            token = token,
+            rootStatusProvider = { root },
+            highRiskPermissionsProvider = { HighRiskPermissions.ALL_DISABLED },
+            watchCompanionPairing = { requestedPeer, requestedGeneration, cancel ->
+                if (requestedPeer != peer || requestedGeneration != generation) {
+                    throw RuntimeFailure("COMPANION_PEER_UNKNOWN", "设备配对已更换")
+                }
+                val unwatch: () -> Unit = { revoke.compareAndSet(cancel, null) }
+                revoke.set(cancel)
+                unwatch
+            },
+        )
+        bridge.start()
+        try {
+            fun post(params: JSONObject): JSONObject {
+                val conn = URL("http://127.0.0.1:${bridge.localPort}/device-command").openConnection() as HttpURLConnection
+                try {
+                    conn.requestMethod = "POST"
+                    conn.connectTimeout = 5_000
+                    conn.readTimeout = 5_000
+                    conn.setRequestProperty("Authorization", "Bearer $token")
+                    conn.doOutput = true
+                    val payload = JSONObject().put("command", "companionShell").put("param", params.toString())
+                    conn.outputStream.use { it.write(payload.toString().toByteArray(StandardCharsets.UTF_8)) }
+                    return JSONObject(conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() })
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            fun command(script: String) = JSONObject().put("action", "run").put("id", java.util.UUID.randomUUID().toString())
+                .put("peer", peer).put("generation", generation).put("script", script).put("justification", "")
+
+            val completed = command("id -u")
+            assertTrue(post(completed).getBoolean("ok"))
+            assertEquals(1, launches.get())
+            assertEquals("COMPANION_SHELL_CANCELLED", post(completed).getString("errorCode"))
+            for (invalid in listOf(
+                command("id -u").put("justification", "测".repeat(171)),
+                command("id -u").put("justification", "两\n行"),
+                command("id -u").put("justification", "左\u202e右"),
+                command("printf '\u2066'"),
+                command("printf '\u0001'"),
+                command("测".repeat(5_462)),
+            )) {
+                assertEquals("COMPANION_SHELL_INVALID", post(invalid).getString("errorCode"))
+            }
+            assertEquals("COMPANION_PEER_UNKNOWN", post(command("id -u")
+                .put("generation", java.util.UUID.randomUUID().toString())).getString("errorCode"))
+            val cancelled = command("id -u")
+            assertTrue(post(JSONObject().put("action", "cancel").put("id", cancelled.getString("id"))).getBoolean("ok"))
+            assertEquals("COMPANION_SHELL_CANCELLED", post(cancelled).getString("errorCode"))
+            val elevated = "value=\$(printf sample)"
+            RootApprovalCoordinator.presenter = { _, request ->
+                assertEquals(peer, request.companionPeer)
+                assertEquals(RootCommandGuard.ApprovalRoute.DSH_APPROVAL, request.assessment.route)
+                RootApprovalCoordinator.resolve(request.requestId, RootApprovalCoordinator.Outcome.REJECTED)
+            }
+            assertEquals("ROOT_APPROVAL_REJECTED", post(command(elevated)).getString("errorCode"))
+            assertEquals(1, launches.get())
+            RootApprovalCoordinator.presenter = { _, _ ->
+                checkNotNull(revoke.get()).invoke()
+                true
+            }
+            assertEquals("ROOT_APPROVAL_CANCELLED", post(command(elevated)).getString("errorCode"))
+            assertEquals(1, launches.get())
+            RootApprovalCoordinator.presenter = { _, request ->
+                RootApprovalCoordinator.resolve(request.requestId, RootApprovalCoordinator.Outcome.APPROVED)
+            }
+            assertTrue(post(command(elevated)).getBoolean("ok"))
+            assertEquals(2, launches.get())
+            val pendingId = java.util.concurrent.LinkedBlockingQueue<String>()
+            RootApprovalCoordinator.presenter = { _, request ->
+                pendingId.offer(request.requestId)
+            }
+            val pendingCommand = command(elevated)
+            val pending = java.util.concurrent.CompletableFuture.supplyAsync { post(pendingCommand) }
+            val newId = checkNotNull(pendingId.poll(3, TimeUnit.SECONDS))
+            val taskId = pendingCommand.getString("id")
+            assertFalse(newId == taskId)
+            assertFalse(RootApprovalCoordinator.resolve(taskId, RootApprovalCoordinator.Outcome.APPROVED))
+            assertFalse(RootApprovalCoordinator.cancel())
+            assertTrue(post(JSONObject().put("action", "cancel").put("id", completed.getString("id"))).getBoolean("ok"))
+            assertTrue(RootApprovalCoordinator.currentRequest(newId) != null)
+            assertTrue(post(JSONObject().put("action", "cancel").put("id", taskId)).getBoolean("ok"))
+            assertEquals("ROOT_APPROVAL_CANCELLED", pending.get(3, TimeUnit.SECONDS).getString("errorCode"))
+            assertEquals(2, launches.get())
+
+            RootCommandRunner.processLauncher = { FakeProcess("", 0, stalls = true) }
+            val timedOut = command("id -u")
+            assertEquals("SHELL_CLEANUP_UNCONFIRMED", post(timedOut).getString("errorCode"))
+            val lateCancel = JSONObject().put("action", "cancel").put("id", timedOut.getString("id"))
+            assertEquals("SHELL_CLEANUP_UNCONFIRMED", post(lateCancel).getString("errorCode"))
+        } finally {
+            bridge.stop()
+            RootCommandRunner.processLauncher = originalLauncher
+            RootApprovalCoordinator.presenter = originalPresenter
+            RootApprovalCoordinator.dismissNotificationHook = originalDismiss
+        }
+    }
+
+    @Test
     fun `Shizuku 权限全关时 Root 严格档仍按四级护栏执行与审批`() {
         val prevLauncher = RootCommandRunner.processLauncher
         val prevPresenter = RootApprovalCoordinator.presenter
@@ -1188,6 +1394,14 @@ class RootSecurityTest {
             assertEquals("critical", critJson.getString("tier"))
             assertEquals("app_warning", critJson.getString("route"))
             assertTrue(critJson.getBoolean("requiresHostConfirm"))
+            assertEquals("data_loss", critJson.getString("impact"))
+
+            val readJson = JSONObject(post("shell", "cat /dev/block/sda").getString("text"))
+            assertEquals("app_warning", readJson.getString("route"))
+            assertEquals("sensitive_read", readJson.getString("impact"))
+            assertEquals("读取块设备", readJson.getJSONArray("actions").getString(0))
+            assertTrue(readJson.getBoolean("requiresHostConfirm"))
+            assertEquals(2, launched.size)
 
             // 3b. 宿主警告页拒绝 -> 不执行 su
             var presenterCalls = 0

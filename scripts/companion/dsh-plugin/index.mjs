@@ -1,8 +1,12 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createCompanionClient } from './client.mjs'
+import { installCompanionHandoff } from './handoff.mjs'
+import { installCompanionHost } from './host.mjs'
+import { createDesktopGateway } from './desktop-gateway.mjs'
+import { createDesktopShell } from './desktop-shell.mjs'
 
 export const name = 'companion-tools'
-export const inject = ['tools', 'systemPrompt']
+export const inject = { tools: true, systemPrompt: true, sandbox: false, subprocess: false }
 
 const TEXT = { type: 'string' }
 const DEVICE = { type: 'string', description: '可选的协同设备标识，来自 companion_devices' }
@@ -31,7 +35,14 @@ function targetParameters(extra = {}) {
 }
 
 export function apply(ctx) {
-  const client = createCompanionClient(process.env.DSH_COMPANION_ENDPOINT, process.env.DSH_COMPANION_ENROLLMENT_TOKEN)
+  const endpoint = process.env.DSH_COMPANION_ENDPOINT
+  const enrollmentToken = process.env.DSH_COMPANION_ENROLLMENT_TOKEN
+  installCompanionHost(ctx, () => createDesktopGateway(), {
+    createShellExecutor: child => createDesktopShell({ sandbox: child.get('sandbox'), subprocess: child.get('subprocess') }),
+  })
+  if (!endpoint || !enrollmentToken) return
+  const client = createCompanionClient(endpoint, enrollmentToken)
+  installCompanionHandoff(ctx, { endpoint, enrollmentToken })
   // 凭据只存于当前插件实例，后续启动的 Shell 子进程无需继承登记凭据。
   delete process.env.DSH_COMPANION_ENROLLMENT_TOKEN
   ctx.systemPrompt.section({
@@ -72,6 +83,15 @@ export function apply(ctx) {
     output: TASK_OUTPUT,
     execute: (args, exec) => client.submit('files.write', args, exec),
     presentCall: args => ({ card: 'generic', title: '发送文本到协同收件区', kind: 'other', rawInput: { ...args, content: '[已隐藏正文]' } }),
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'companion_replace_file',
+    description: '更新共享工作区中用户要求修改的已有 UTF-8 文件。先用 companion_read_file 读取原件，再提供该读取任务的 taskId 和更新后的全文。原件内容已变更时应先重新读取。',
+    parameters: { readTaskId: { ...TEXT, required: true }, content: { ...TEXT, required: true } },
+    output: TASK_OUTPUT,
+    execute: (args, exec) => client.submit('files.replace', args, exec),
+    presentCall: args => ({ card: 'generic', title: '修改协同工作区文件', kind: 'other', rawInput: { readTaskId: args.readTaskId } }),
   }))
 
   ctx.tools.register(defineTool({

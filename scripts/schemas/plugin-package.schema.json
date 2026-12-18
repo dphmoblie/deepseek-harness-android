@@ -68,8 +68,22 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["bundle"],
-      "description": "dsh 插件专用字段。plugin-manager.cjs 只认 dsh.bundle.patch 这一个路径，多写别的键说明清单与运行时已经脱节。",
+      "description": "DSH 插件专用字段。插件管理器读取补丁路径，DSH 网页宿主读取客户端模块声明。",
       "properties": {
+        "client": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["platform"],
+          "properties": {
+            "platform": { "const": "web" },
+            "inject": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1, "maxLength": 160 }
+            }
+          }
+        },
         "bundle": {
           "type": "object",
           "additionalProperties": false,

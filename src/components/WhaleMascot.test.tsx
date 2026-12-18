@@ -61,4 +61,24 @@ describe('鲸鱼娘互动徽章与深海星辉动效', () => {
     expect(document.documentElement.dataset.effects).toBe('rich')
     expect(container.querySelector('.deepsea-atmosphere')).not.toBeNull()
   })
+
+  it('气泡在卸载前先进入平滑淡出态（is-leaving），再于 3.8 秒收起', () => {
+    vi.useFakeTimers()
+    render(<WhaleHeroBadge mood="running" />)
+
+    fireEvent.click(screen.getByRole('button', { name: '戳一戳鲸鱼娘' }))
+    const bubble = screen.getByRole('status')
+    expect(bubble).toHaveClass('tone-running')
+    expect(bubble).not.toHaveClass('is-leaving')
+
+    act(() => {
+      vi.advanceTimersByTime(3550)
+    })
+    expect(screen.getByRole('status')).toHaveClass('is-leaving')
+
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    expect(screen.queryByRole('status')).toBeNull()
+  })
 })

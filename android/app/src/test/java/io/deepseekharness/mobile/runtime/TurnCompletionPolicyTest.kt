@@ -17,6 +17,20 @@ import org.junit.Test
 class TurnCompletionPolicyTest {
 
     @Test
+    fun `只有明确成功且带代次和轮次的收口可弹完成气泡`() {
+        val identity = """"session":"0123456789abcdef","turn":3,"run":"fedcba9876543210""""
+        fun bubble(param: String) = (TurnCompletionPolicy.parseParam(param) as TurnCompletionPolicy.Parsed.Valid).showCompletionBubble
+        assertTrue(bubble("""{$identity,"reason":"turn-end"}"""))
+        for (reason in listOf("turn-error", "turn-blocked", "turn-aborted", "turn-other")) {
+            assertEquals(false, bubble("""{$identity,"reason":"$reason"}"""))
+        }
+        assertEquals(false, bubble("{$identity}"))
+        assertEquals(false, bubble("""{"session":"0123456789abcdef","turn":3,"reason":"turn-end"}"""))
+        assertEquals(false, bubble("""{"reason":"turn-end"}"""))
+        assertEquals(false, bubble(""))
+    }
+
+    @Test
     fun `空参数合法 空对象不合法`() {
         // 访客侧可以什么都不说，只要「完成了一轮」这个事实。
         assertEquals(TurnCompletionPolicy.Parsed.Valid(null), TurnCompletionPolicy.parseParam(""))

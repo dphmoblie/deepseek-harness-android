@@ -43,6 +43,7 @@ class VirtualScreenActivity : Activity() {
     private lateinit var back: Button
     private lateinit var floating: Button
     private lateinit var stop: Button
+    private lateinit var record: Button
     private lateinit var modes: HorizontalScrollView
     private val modeButtons = mutableMapOf<String, Button>()
     /**
@@ -268,7 +269,8 @@ class VirtualScreenActivity : Activity() {
             setText(R.string.virtual_screen_stop)
             setOnClickListener { stopVirtualScreen() }
         }
-        listOf(back, floating, stop).forEach { controls.addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
+        record = Button(this).apply { setText(R.string.virtual_screen_record_start); setOnClickListener { toggleRecording() } }
+        listOf(back, floating, record, stop).forEach { controls.addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
         // 预览帧率切换：与 AI 侧的 mobile_virtual_screen_config 走同一条 config 动作，
         // 会话不重启；实际帧率受目标渲染与设备负载限制，状态行里的 fps 才是实测值。
         val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -317,7 +319,19 @@ class VirtualScreenActivity : Activity() {
     }
 
     private fun sendBack() {
-        sendAction("back", getString(R.string.virtual_screen_back_failed))
+        sendAction("back", getString(R.string.virtual_screen_back_failed), onSuccess = { sessionId ->
+            VirtualScreenWorkflowRecorder.onBackPressed(sessionId)
+        })
+    }
+
+    private fun toggleRecording() {
+        if (VirtualScreenWorkflowRecorder.isRecording()) {
+            VirtualScreenWorkflowRecorder.stopFromPreview(applicationContext)
+        } else {
+            val result = runCatching { VirtualScreenWorkflowRecorder.startCurrent(this) }
+            toast(getString(if (result.isSuccess) R.string.virtual_screen_record_started else R.string.virtual_screen_record_failed))
+        }
+        updateControls(VirtualScreenService.current?.state())
     }
 
     /**
@@ -354,7 +368,7 @@ class VirtualScreenActivity : Activity() {
         sendAction("config", getString(R.string.virtual_screen_mode_failed), mode)
     }
 
-    private fun sendAction(action: String, failureMessage: String, mode: String? = null) {
+    private fun sendAction(action: String, failureMessage: String, mode: String? = null, onSuccess: ((String) -> Unit)? = null) {
         // 不把重复点击排成未来的操作；状态轮询也不能提前解除这道门禁。
         if (actionPending || !resumed) return
         val service = VirtualScreenService.current ?: return
@@ -366,6 +380,7 @@ class VirtualScreenActivity : Activity() {
         updateControls(snapshot)
         worker.execute {
             val failed = runCatching { service.action(request) }.isFailure
+            if (!failed) onSuccess?.invoke(request.getString("sessionId"))
             main.post {
                 actionPending = false
                 if (!isDestroyed) {
@@ -381,6 +396,10 @@ class VirtualScreenActivity : Activity() {
         back.isEnabled = running && !actionPending
         floating.isEnabled = running
         stop.isEnabled = snapshot != null && !stopPending
+        val recording = VirtualScreenWorkflowRecorder.isRecording()
+        record.isEnabled = running && !stopPending && (recording || !VirtualScreenWorkflowRecorder.isBusy())
+        record.text = if (recording) getString(R.string.virtual_screen_record_stop_count, VirtualScreenWorkflowRecorder.stepCount())
+            else getString(R.string.virtual_screen_record_start)
         modes.visibility = if (running) View.VISIBLE else View.GONE
         val active = snapshot?.optString("previewMode").orEmpty()
             .let { if (it == "limited-fps") "limited" else it.removePrefix("realtime-") }

@@ -51,6 +51,12 @@ import io.deepseekharness.mobile.accessibility.AutomationRuleEditor
 import io.deepseekharness.mobile.accessibility.AutomationRulePreferences
 import io.deepseekharness.mobile.accessibility.AutomationRuleStore
 import io.deepseekharness.mobile.accessibility.AutomationRuleTrial
+import io.deepseekharness.mobile.accessibility.AutomationWorkflow
+import io.deepseekharness.mobile.accessibility.AutomationWorkflowException
+import io.deepseekharness.mobile.accessibility.AutomationWorkflowPreferences
+import io.deepseekharness.mobile.accessibility.AutomationWorkflowRunner
+import io.deepseekharness.mobile.accessibility.AutomationWorkflowStore
+import io.deepseekharness.mobile.accessibility.workflowInvalid
 import io.deepseekharness.mobile.accessibility.AutomationRunLogPolicy
 import io.deepseekharness.mobile.accessibility.AutomationSkipMessages
 import io.deepseekharness.mobile.accessibility.AutomationTaskSnapshot
@@ -139,6 +145,8 @@ import io.deepseekharness.mobile.shizuku.ShizukuAutoConnect
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenPolicy
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenPreferences
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenService
+import io.deepseekharness.mobile.virtualscreen.VirtualScreenActivity
+import io.deepseekharness.mobile.virtualscreen.VirtualScreenWorkflowRecorder
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenSettings
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenSettingsUpdate
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenSpec
@@ -423,10 +431,11 @@ class MobileRuntimePlugin : Plugin() {
      * 双端协同客户端只保存 Android Keystore 加密的设备凭据，所有请求仍从原生白名单资源发出。
      * 它不复用回环设备桥，也不把设备桥令牌暴露给远端。
      */
-    private val companionClientDelegate = lazy { CompanionClient(context) }
-    private val companionClient by companionClientDelegate
+    private val companionClient get() = RuntimeHost.companionClient(controller)
     private val companionWorkerDelegate = lazy {
-        CompanionWorker(context, companionClient) { currentCompanionWorkspace() }
+        CompanionWorker(context, companionClient, harnessWorkspaceWriteAllowed = { companionClient.status().harnessWorkspaceWriteEnabled }) {
+            currentCompanionWorkspace()
+        }
     }
     private val companionWorker by companionWorkerDelegate
     private val companionOperations = Any()
@@ -925,7 +934,6 @@ class MobileRuntimePlugin : Plugin() {
         }
         try {
             if (companionWorkerDelegate.isInitialized()) companionWorker.stop()
-            if (companionClientDelegate.isInitialized()) companionClient.close()
         } catch (_: Throwable) {
             result = AuditResult.FAILED
         }
@@ -2754,6 +2762,24 @@ class MobileRuntimePlugin : Plugin() {
         }
     }
 
+    /** 单独控制共享工作区的原文件替换，收件区的能力和目录保持独立。 */
+    @PluginMethod
+    fun setCompanionHarnessWorkspaceWrite(call: PluginCall) {
+        execute(call) {
+            val enabled = call.getBoolean("enabled")
+                ?: throw RuntimeFailure("INVALID_INPUT", "工作区修改开关必须为布尔值")
+            synchronized(companionOperations) {
+                try {
+                    companionClient.setHarnessWorkspaceWriteEnabled(enabled)
+                } catch (failure: CompanionClient.Failure) {
+                    throw RuntimeFailure(failure.code, "请先开启手机工作区共享", failure)
+                }
+                companionClient.status().deviceId?.let(companionWorker::refreshWorkspaceLease)
+                jsObject(companionClient.status().toJson())
+            }
+        }
+    }
+
     /** 仅供手机用户主动分享应用专用收件区中的文件。 */
     @PluginMethod
     fun shareCompanionInboxFile(call: PluginCall) {
@@ -2788,6 +2814,93 @@ class MobileRuntimePlugin : Plugin() {
                 throw RuntimeFailure(failure.code, failure.message ?: "互联请求失败", failure)
             }
         }
+    }
+
+    @PluginMethod
+    fun getCompanionGatewayStatus(call: PluginCall) {
+        execute(call) { jsObject(companionClient.gateway.status()) }
+    }
+
+    @PluginMethod
+    fun pairCompanionGateway(call: PluginCall) {
+        execute(call) {
+            val invitation = call.getString("invitation")?.trim().orEmpty()
+            if (invitation.length !in 20..4096) throw RuntimeFailure("COMPANION_INVALID_REQUEST", "二维码内容无效")
+            synchronized(companionOperations) {
+                jsObject(companionClient.gateway.pair(invitation).also { syncCompanionKeepAliveService() })
+            }
+        }
+    }
+
+    @PluginMethod
+    fun scanCompanionGateway(call: PluginCall) {
+        val host = activity
+        if (host == null) {
+            call.reject("相机界面暂不可打开", "COMPANION_CAMERA_UNAVAILABLE")
+            return
+        }
+        host.runOnUiThread {
+            try {
+                val options = com.journeyapps.barcodescanner.ScanOptions()
+                    .setDesiredBarcodeFormats(com.journeyapps.barcodescanner.ScanOptions.QR_CODE)
+                    .setPrompt("扫描电脑协同面板的配对二维码")
+                    .setBeepEnabled(false)
+                    .setBarcodeImageEnabled(false)
+                    .setOrientationLocked(false)
+                startActivityForResult(call, options.createScanIntent(host), "companionGatewayScanned")
+            } catch (_: Exception) {
+                call.reject("相机界面暂不可打开", "COMPANION_CAMERA_UNAVAILABLE")
+            }
+        }
+    }
+
+    @ActivityCallback
+    private fun companionGatewayScanned(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val invitation = com.journeyapps.barcodescanner.ScanIntentResult.parseActivityResult(result.resultCode, result.data).contents
+        if (invitation == null) {
+            call.reject("已退出扫码", "COMPANION_SCAN_CANCELLED")
+            return
+        }
+        // 邀请凭据只在原生层使用，返回给页面的是脱敏设备状态。
+        execute(call) {
+            synchronized(companionOperations) {
+                jsObject(companionClient.gateway.pair(invitation).also { syncCompanionKeepAliveService() })
+            }
+        }
+    }
+
+    @PluginMethod
+    fun revokeCompanionGateway(call: PluginCall) {
+        execute(call) {
+            val deviceId = call.getString("deviceId")?.trim().orEmpty()
+            synchronized(companionOperations) {
+                jsObject(companionClient.gateway.revoke(deviceId).also { syncCompanionKeepAliveService() })
+            }
+        }
+    }
+
+    @PluginMethod
+    fun setCompanionGatewayMode(call: PluginCall) {
+        execute(call) {
+            val mode = call.getString("mode")?.trim().orEmpty()
+            val relayUrl = call.getString("relayUrl")?.trim()
+            synchronized(companionOperations) { jsObject(companionClient.gateway.setMode(mode, relayUrl)) }
+        }
+    }
+
+    @PluginMethod
+    fun setCompanionGatewayKeepAlive(call: PluginCall) {
+        execute(call) {
+            val enabled = call.getBoolean("enabled") ?: throw RuntimeFailure("INVALID_INPUT", "保活开关必须是布尔值")
+            synchronized(companionOperations) {
+                jsObject(companionClient.gateway.setKeepAlive(enabled).also { syncCompanionKeepAliveService() })
+            }
+        }
+    }
+
+    private fun syncCompanionKeepAliveService() {
+        runCatching { syncKeepAliveService(controller.store.keepRuntimeInBackground()) }
     }
 
     private fun jsObject(json: JSONObject): JSObject = JSObject(json.toString())
@@ -3193,6 +3306,85 @@ class MobileRuntimePlugin : Plugin() {
 
     /**
      * 权限：应用内桥接。
+     * 读取脱敏后的前端组件、WebView 与会话异常记录本（`incidents.log`），用于排查界面卡顿、
+     * 静默失败与对话回合报错。
+     */
+    @PluginMethod
+    fun readIncidentLog(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val maxBytes = DiagnosticPolicy.clampReadBytes(call.getInt("maxBytes"))
+            io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog(context).read(maxBytes).toJs()
+        }
+    }
+
+    /**
+     * 权限：应用内桥接。
+     * 记录一条来自前端壳页的受控诊断事件与脱敏异常记录（如 React 渲染崩溃、未捕获异步拒绝、
+     * 桥接失败/超时、或交互无响应异常）。只接受固定枚举和有界脱敏文本，绝不落盘用户凭据或输入正文。
+     */
+    @PluginMethod
+    fun recordClientDiagnostic(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val rawEvent = call.getString("event")?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+            val event = when (rawEvent) {
+                "session_error" -> DiagnosticEvent.SESSION_ERROR
+                "webview_error" -> DiagnosticEvent.WEBVIEW_ERROR
+                else -> DiagnosticEvent.UI_ERROR
+            }
+            val rawLevel = call.getString("level")?.trim()?.uppercase(java.util.Locale.ROOT).orEmpty()
+            val level = when (rawLevel) {
+                "INFO" -> DiagnosticLevel.INFO
+                "WARN" -> DiagnosticLevel.WARN
+                else -> DiagnosticLevel.ERROR
+            }
+            val source = call.getString("source")?.trim()?.lowercase(java.util.Locale.ROOT)
+                ?.takeIf { it in setOf("shell", "bridge", "webview", "session") }
+                ?: "shell"
+            val code = io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog.normalizeCode(
+                call.getString("code"),
+                fallback = "UI_ERROR",
+            )
+            val component = io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog.normalizeToken(
+                call.getString("component"),
+                fallback = "shell_ui",
+            )
+            val action = io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog.normalizeToken(
+                call.getString("action"),
+            )
+            val reason = io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog.normalizeToken(
+                call.getString("reason"),
+            ) ?: action
+            val status = call.getInt("status")?.takeIf { it in 0..999_999 }
+            val elapsedMs = call.getInt("elapsedMs")?.takeIf { it in 0..3_600_000 }
+            val detail = call.getString("detail")
+
+            val diag = diagnostics() ?: io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLog(context)
+            val fields = buildMap {
+                component?.let { put("component", it) }
+                action?.let { put("action", it) }
+                reason?.let { put("reason", it) }
+                put("code", code)
+                status?.let { put("status", it.toString()) }
+                elapsedMs?.let { put("elapsed_ms", it.toString()) }
+            }
+            diag.record(level, event, fields)
+            if (diag.enabled()) {
+                io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog(context).record(
+                    level = level,
+                    source = source,
+                    code = code,
+                    component = component,
+                    action = action,
+                    status = status,
+                    detail = detail,
+                )
+            }
+            JSObject().put("recorded", diag.enabled())
+        }
+    }
+
+    /**
+     * 权限：应用内桥接。
      * 更新收集开关与保留天数；保留天数由原生侧夹到 1..30，非法输入直接拒绝。
      */
     @PluginMethod
@@ -3218,7 +3410,11 @@ class MobileRuntimePlugin : Plugin() {
         execute(call) {
             val log = requireDiagnostics()
             val harnessLog = if (log.includeHarnessLog()) HarnessOutputTailSource.read(64 * 1024) else null
-            val export = log.export(harnessLog = harnessLog)
+            val incidentLog = io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog(context)
+                .read(64 * 1024)
+                .text
+                .takeIf { it.isNotBlank() }
+            val export = log.export(harnessLog = harnessLog, incidentLog = incidentLog)
                 ?: throw RuntimeFailure("DIAGNOSTIC_EXPORT_EMPTY", "当前没有可导出的诊断日志")
             val uri = FileProvider.getUriForFile(context, log.fileProviderAuthority(), log.exportedFile(export))
             val send = Intent(Intent.ACTION_SEND).apply {
@@ -3366,11 +3562,12 @@ class MobileRuntimePlugin : Plugin() {
         }
     }
 
-    /** 权限：应用内桥接；清空全部诊断日志。 */
+    /** 权限：应用内桥接；清空全部诊断日志与前端/会话异常记录。 */
     @PluginMethod
     fun clearDiagnosticLog(call: PluginCall) {
         execute(call) {
             val log = requireDiagnostics()
+            io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog(context).clear()
             diagnosticStateJs(log, log.clear())
         }
     }
@@ -3380,6 +3577,7 @@ class MobileRuntimePlugin : Plugin() {
         state: io.deepseekharness.mobile.runtime.diagnostics.DiagnosticState = log.state(),
     ): JSObject = state.toJs(
         harnessLogAvailable = !HarnessOutputTailSource.read(4096).isNullOrBlank(),
+        incidentLogAvailable = io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog(context).hasContent(),
     )
 
     /**
@@ -3522,7 +3720,7 @@ class MobileRuntimePlugin : Plugin() {
      */
     @PluginMethod
     fun getAccessibilityAutomationRuns(call: PluginCall) {
-        resolveWhileActive(call) {
+        executeWithoutRuntime(call) {
             val packageName = optionalAutomationPackage(call)
             val service = DeepSeekAccessibilityService.current()
             val runs = JSArray()
@@ -3566,7 +3764,7 @@ class MobileRuntimePlugin : Plugin() {
      */
     @PluginMethod
     fun getAutomationTaskState(call: PluginCall) {
-        resolveWhileActive(call) {
+        executeWithoutRuntime(call) {
             val service = DeepSeekAccessibilityService.current()
             JSObject()
                 .put("connected", service != null)
@@ -3639,8 +3837,137 @@ class MobileRuntimePlugin : Plugin() {
      * 但界面必须说明「规则在，不会被任何事件用到」，不能显示成正常工作。
      */
     @PluginMethod
+    fun listAccessibilityAutomationPackages(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val self = setOf(context.packageName, AccessibilityAutomationPolicy.SELF_PACKAGE)
+            val rulePackages = AutomationRuleStore.packages(AutomationRulePreferences.from(context)).filterNot { it in self }
+            val workflowPackages = AutomationWorkflowStore.packages(AutomationWorkflowPreferences.from(context)).filterNot { it in self }
+            val activePackage = activeWorkflowScreenPackage()?.takeUnless { it in self }
+            val packages = (AccessibilityAutomationStore.allowedPackages(context) + rulePackages + workflowPackages + listOfNotNull(activePackage))
+                .filterNot { it in self }.sorted()
+            JSObject().put("packages", JSONArray(packages)).put("rulePackages", JSONArray(rulePackages))
+                .put("workflowPackages", JSONArray(workflowPackages)).put("activeVirtualScreenPackage", activePackage ?: JSONObject.NULL)
+        }
+    }
+
+    @PluginMethod
+    fun listAutomationWorkflows(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val result = AutomationWorkflowStore.list(AutomationWorkflowPreferences.from(context), workflowString(call, "packageName", 255))
+            JSObject().put("workflows", JSONArray(result.workflows.map { it.toJson() })).put("corruptCount", result.corruptCount)
+        }
+    }
+
+    @PluginMethod
+    fun getAutomationWorkflow(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val workflow = AutomationWorkflowStore.get(AutomationWorkflowPreferences.from(context), workflowId(call))
+            JSObject().put("workflow", workflow?.toJson() ?: JSONObject.NULL)
+        }
+    }
+
+    @PluginMethod
+    fun saveAutomationWorkflow(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val mode = workflowString(call, "mode", 6) ?: workflowInvalid("mode")
+            val workflow = AutomationWorkflow.fromJson(call.data.opt("workflow") as? JSONObject ?: workflowInvalid("workflow"))
+            val saved = AutomationWorkflowStore.save(AutomationWorkflowPreferences.from(context), mode, workflow)
+            JSObject().put("workflow", saved.toJson())
+        }
+    }
+
+    @PluginMethod
+    fun deleteAutomationWorkflow(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            JSObject().put("deleted", AutomationWorkflowStore.delete(AutomationWorkflowPreferences.from(context), workflowId(call)))
+        }
+    }
+
+    @PluginMethod
+    fun startVirtualScreenRecording(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val packageName = workflowString(call, "packageName", 255)
+            val name = workflowString(call, "workflowName", 80)
+            val startIfNeeded = workflowBoolean(call, "startVirtualScreenIfNeeded", false)
+            val showOverlay = workflowBoolean(call, "showOverlay", false)
+            val openPreview = workflowBoolean(call, "openPreview", false)
+            if (packageName != null && (!AccessibilityAutomationPolicy.validPackage(packageName) ||
+                    packageName == context.packageName || !AccessibilityAutomationStore.packageAllowed(context, packageName))) {
+                workflowInvalid("packageName")
+            }
+            VirtualScreenWorkflowRecorder.startCurrent(context, name, packageName, startIfNeeded, showOverlay).let { state ->
+                if (openPreview) activity?.runOnUiThread {
+                    if (!destroying.get()) activity?.let { host ->
+                        runCatching { host.startActivity(Intent(host, VirtualScreenActivity::class.java)) }
+                    }
+                }
+                jsObject(state)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun stopVirtualScreenRecording(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val save = workflowBoolean(call, "save", true)
+            val workflow = VirtualScreenWorkflowRecorder.stop(context, save, workflowString(call, "workflowName", 80),
+                workflowString(call, "description", 500), workflowBoolean(call, "discard", false))
+            jsObject(VirtualScreenWorkflowRecorder.stateJson()).put("workflow", workflow?.toJson() ?: JSONObject.NULL)
+                .put("saved", save && workflow != null)
+        }
+    }
+
+    @PluginMethod
+    fun getVirtualScreenRecordingState(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(VirtualScreenWorkflowRecorder.stateJson()) }
+    }
+
+    @PluginMethod
+    fun runAutomationWorkflow(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val index = if (!call.data.has("startFromStepIndex")) 0 else
+                call.data.opt("startFromStepIndex") as? Int ?: workflowInvalid("startFromStepIndex")
+            jsObject(AutomationWorkflowRunner.start(context, workflowId(call), workflowBoolean(call, "showOverlay", false), index))
+        }
+    }
+
+    @PluginMethod
+    fun pauseAutomationWorkflow(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(AutomationWorkflowRunner.pause()) }
+    }
+
+    @PluginMethod
+    fun resumeAutomationWorkflow(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(AutomationWorkflowRunner.resume()) }
+    }
+
+    @PluginMethod
+    fun stopAutomationWorkflow(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(AutomationWorkflowRunner.stop()) }
+    }
+
+    @PluginMethod
+    fun getAutomationWorkflowRunState(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(AutomationWorkflowRunner.snapshotJson()) }
+    }
+
+    private fun activeWorkflowScreenPackage(): String? = VirtualScreenService.current?.state()
+        ?.takeIf { it.optBoolean("active") }?.let { it.optString("targetPackage", it.optString("packageName")) }
+        ?.takeIf { it.isNotBlank() }
+
+    private fun workflowString(call: PluginCall, key: String, max: Int): String? {
+        if (!call.data.has(key)) return null
+        return (call.data.opt(key) as? String)?.takeIf { it.length <= max && it.none(Char::isISOControl) } ?: workflowInvalid(key)
+    }
+
+    private fun workflowBoolean(call: PluginCall, key: String, default: Boolean): Boolean =
+        if (!call.data.has(key)) default else call.data.opt(key) as? Boolean ?: workflowInvalid(key)
+
+    private fun workflowId(call: PluginCall): String = workflowString(call, "workflowId", 64) ?: workflowInvalid("workflowId")
+
+    @PluginMethod
     fun getAccessibilityAutomationRules(call: PluginCall) {
-        resolveWhileActive(call) {
+        executeWithoutRuntime(call) {
             accessibilityRulesToJs(requiredAutomationPackage(call))
         }
     }
@@ -3656,7 +3983,7 @@ class MobileRuntimePlugin : Plugin() {
      */
     @PluginMethod
     fun getAccessibilityAutomationRule(call: PluginCall) {
-        resolveWhileActive(call) {
+        executeWithoutRuntime(call) {
             val packageName = requiredAutomationPackage(call)
             val ruleId = call.data.opt("ruleId") as? String
                 ?: throw RuntimeFailure("ACCESSIBILITY_CONFIG_INVALID", "规则标识必须是字符串")
@@ -4958,13 +5285,53 @@ class MobileRuntimePlugin : Plugin() {
         }
     }
 
+    /** 悬浮球外观偏好（侧边样式 / 精巧尺寸 / 任务完成浮层模式）：只接受白名单枚举并热刷新运行中的悬浮球。 */
+    @PluginMethod
+    fun setOverlayBallAppearance(call: PluginCall) {
+        execute(call) {
+            overlayBallOperationLock.withLock {
+                val preferences = io.deepseekharness.mobile.overlay.OverlayBallPreferences.from(context)
+                val edgeStyleRaw = call.data.opt("edgeStyle")
+                val ballSizeRaw = call.data.opt("ballSize")
+                val completionModeRaw = call.data.opt("completionMode")
+                val edgeStyle = if (edgeStyleRaw == null || edgeStyleRaw == JSONObject.NULL) {
+                    null
+                } else {
+                    OverlayBallPolicy.OverlayEdgeStyle.fromWire(edgeStyleRaw as? String)
+                        ?: throw RuntimeFailure("SETTINGS_INVALID", "悬浮球侧边样式格式无效")
+                }
+                val ballSize = if (ballSizeRaw == null || ballSizeRaw == JSONObject.NULL) {
+                    null
+                } else {
+                    OverlayBallPolicy.OverlayBallSize.fromWire(ballSizeRaw as? String)
+                        ?: throw RuntimeFailure("SETTINGS_INVALID", "悬浮球尺寸格式无效")
+                }
+                val completionMode = if (completionModeRaw == null || completionModeRaw == JSONObject.NULL) {
+                    null
+                } else {
+                    OverlayBallPolicy.OverlayCompletionMode.fromWire(completionModeRaw as? String)
+                        ?: throw RuntimeFailure("SETTINGS_INVALID", "悬浮球完成提示模式格式无效")
+                }
+                edgeStyle?.let(preferences::writeEdgeStyle)
+                ballSize?.let(preferences::writeBallSize)
+                completionMode?.let(preferences::writeCompletionMode)
+                OverlayBallService.refreshAppearance()
+                overlayBallStateJson()
+            }
+        }
+    }
+
     private fun overlayBallStateJson(canDraw: Boolean = android.provider.Settings.canDrawOverlays(context)): JSObject {
         val serviceActive = OverlayBallService.isRunning
+        val preferences = io.deepseekharness.mobile.overlay.OverlayBallPreferences.from(context)
         return JSObject()
             .put("enabled", controller.store.overlayBallEnabled())
             .put("canDrawOverlays", canDraw)
             .put("serviceActive", serviceActive)
             .put("startError", OverlayBallService.lastStartFailure?.takeUnless { serviceActive })
+            .put("edgeStyle", preferences.readEdgeStyle().wireValue)
+            .put("ballSize", preferences.readBallSize().wireValue)
+            .put("completionMode", preferences.readCompletionMode().wireValue)
     }
 
     /**
@@ -5037,6 +5404,25 @@ class MobileRuntimePlugin : Plugin() {
                     "APPLICATION_SETTINGS_UNAVAILABLE",
                     "无法打开应用详情设置页",
                 )
+            }
+            null
+        }
+    }
+
+    /** 仅限应用内桥接，无输入。状态只包含本应用是否为默认助理的固定枚举。 */
+    @PluginMethod
+    fun getSystemAssistantState(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            JSObject().put("status", SystemAssistant.status(context).wire)
+        }
+    }
+
+    /** 仅限应用内桥接，无输入。目标固定为系统设置，不授予角色或返回其他应用信息。 */
+    @PluginMethod
+    fun openSystemAssistantSettings(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            if (!SystemAssistant.openSettings(context)) {
+                throw RuntimeFailure("ASSISTANT_SETTINGS_UNAVAILABLE", "无法打开系统助理设置")
             }
             null
         }
@@ -5203,7 +5589,9 @@ class MobileRuntimePlugin : Plugin() {
      */
     private fun syncKeepAliveService(keepRuntimeInBackground: Boolean) {
         val running = controller.state().phase == RuntimePhase.RUNNING
-        val shouldRun = HarnessKeepAlivePolicy.shouldRunService(keepRuntimeInBackground, running)
+        // 配对生效且协同保活已开启时，共享正在运行的 Harness 前台服务。
+        val enabled = keepRuntimeInBackground || (running && companionClient.gateway.keepAlive())
+        val shouldRun = HarnessKeepAlivePolicy.shouldRunService(enabled, running)
         if (shouldRun) {
             HarnessKeepAliveService.start(context)
         } else {
@@ -5215,7 +5603,7 @@ class MobileRuntimePlugin : Plugin() {
             mapOf(
                 "active" to shouldRun.toString(),
                 "running" to running.toString(),
-                "enabled" to keepRuntimeInBackground.toString(),
+                "enabled" to enabled.toString(),
             ),
         )
     }
@@ -5281,6 +5669,18 @@ class MobileRuntimePlugin : Plugin() {
         } catch (_: RejectedExecutionException) {
             rejectRuntimeClosed(call)
             false
+        }
+    }
+
+    private fun executeWithoutRuntime(call: PluginCall, operation: () -> JSObject?) {
+        if (destroying.get()) {
+            rejectRuntimeClosed(call)
+            return
+        }
+        try {
+            executor.execute(PluginTask(call, true, operation, needsRuntime = false))
+        } catch (_: RejectedExecutionException) {
+            rejectRuntimeClosed(call)
         }
     }
 
@@ -5355,6 +5755,8 @@ class MobileRuntimePlugin : Plugin() {
             if (result == null) call.resolve() else call.resolve(result)
         } catch (failure: RuntimeFailure) {
             if (!call.isReleased) call.reject(failure.message ?: "操作失败", failure.code)
+        } catch (failure: AutomationWorkflowException) {
+            if (!call.isReleased) call.reject(failure.message ?: "工作流操作失败", failure.code)
         } catch (_: Throwable) {
             if (!call.isReleased) call.reject("本机运行时操作失败", "INTERNAL_ERROR")
         }
@@ -5425,14 +5827,19 @@ class MobileRuntimePlugin : Plugin() {
         private val call: PluginCall,
         private val resolveOnReturn: Boolean,
         private val operation: () -> JSObject?,
+        private val needsRuntime: Boolean = true,
     ) : Runnable {
         override fun run() {
             if (destroying.get()) {
                 rejectRuntimeClosed()
             } else {
                 resolveSafely(call, resolveOnReturn) {
-                    runtimeLoaded.await()
-                    requireRuntimeLoaded()
+                    if (needsRuntime) {
+                        runtimeLoaded.await()
+                        requireRuntimeLoaded()
+                    } else {
+                        ensurePluginActive()
+                    }
                     operation()
                 }
             }

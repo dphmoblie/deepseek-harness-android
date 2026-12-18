@@ -26,7 +26,8 @@ const CREDENTIAL = /^[\x21-\x7e]{16,256}$/u
 const DEVICE_TOKEN = /^[A-Za-z0-9_-]{43}$/u
 const SHA256 = /^[a-f0-9]{64}$/iu
 const PLATFORMS = new Set(['android', 'windows', 'browser'])
-const OPERATIONS = new Set(['device.info', 'files.list', 'files.read', 'files.write'])
+const HANDOFF_OPERATIONS = new Set(['dsh.snapshot', 'dsh.prompt'])
+const OPERATIONS = new Set(['device.info', 'files.list', 'files.read', 'files.write', 'files.replace', ...HANDOFF_OPERATIONS])
 const WEB_ASSET = /^\/assets\/[A-Za-z0-9_-]+\.(?:js|css|png)$/u
 const WEB_TYPES = new Map([
   ['html', 'text/html; charset=utf-8'], ['js', 'text/javascript; charset=utf-8'],
@@ -274,6 +275,7 @@ function publicSession(session) {
     id: session.id,
     title: session.title,
     creatorId: session.creatorId,
+    ...(session.handoff && { handoff: true }),
     memberDeviceIds: session.memberDeviceIds,
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
@@ -487,19 +489,21 @@ async function route(request, response, url, store, actor) {
     if (id === undefined && method === 'GET') return sendJson(response, 200, { devices: Object.values(store.state.devices).map(publicDevice) })
     if (action === 'heartbeat' && rest.length === 0 && method === 'POST') return heartbeat(request, response, store, actorFor(actor, id), actor)
     if (action === 'tasks' && rest.length === 1 && rest[0] === 'next' && method === 'GET') return nextTasks(response, store, actorFor(actor, id), url)
+    if (action === 'tasks' && rest.length === 1 && rest[0] === 'handoff' && method === 'GET') return nextTasks(response, store, actorFor(actor, id), url, true)
   }
 
   if (resource === 'sessions' && rest.length === 0) {
     if (id === undefined && method === 'POST') return createSession(request, response, store, actor)
     if (id === undefined && method === 'GET') {
       const sessions = Object.values(store.state.sessions)
-        .filter(session => session.memberDeviceIds.includes(actor.id))
+        .filter(session => !session.revokedAt && session.memberDeviceIds.includes(actor.id))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(publicSession)
       return sendJson(response, 200, { sessions })
     }
     if (id && action === undefined && method === 'GET') return getSession(response, store, id, url, actor)
     if (id && action === 'events' && method === 'GET') return sessionEvents(request, response, store, id, url, actor)
     if (id && action === 'members' && method === 'POST') return addSessionMembers(request, response, store, id, actor)
+    if (id && action === 'revoke' && method === 'POST') return revokeHandoff(response, store, id, actor)
   }
 
   if (resource === 'tasks' && rest.length === 0) {
@@ -507,6 +511,7 @@ async function route(request, response, url, store, actor) {
     if (id && action === undefined && method === 'GET') {
       const task = store.task(id)
       assertTaskAccess(task, actor)
+      if (HANDOFF_OPERATIONS.has(task.operation)) assertSessionAccess(store.session(task.sessionId), actor.id)
       return sendJson(response, 200, { task: publicTask(task) })
     }
     const handler = new Map([['claim', claimTask], ['progress', progressTask], ['complete', completeTask], ['cancel', cancelTask]]).get(action)
@@ -574,11 +579,17 @@ async function heartbeat(request, response, store, deviceId, device) {
 async function createSession(request, response, store, actor) {
   const body = await readJson(request)
   const creatorId = actorFor(actor, body.deviceId)
+  const memberDeviceIds = sessionMembers(store, [creatorId], body.memberDeviceIds ?? [])
+  if (body.handoff !== undefined && typeof body.handoff !== 'boolean') throw new ApiError('INVALID_INPUT', '接力标志必须是布尔值')
+  if (body.handoff && (memberDeviceIds.length !== 2 || ![...HANDOFF_OPERATIONS].every(op => actor.capabilities.includes(op)))) {
+    throw new ApiError('INVALID_INPUT', '请由运行 DSH 的设备指定一个接力设备')
+  }
   const session = {
     id: newId('ses'),
     title: cleanText(body.title ?? '新会话', 'title', 160),
     creatorId,
-    memberDeviceIds: sessionMembers(store, [creatorId], body.memberDeviceIds ?? []),
+    memberDeviceIds,
+    ...(body.handoff && { handoff: true }),
     createdAt: now(),
     updatedAt: now(),
     eventSeq: 0,
@@ -602,6 +613,7 @@ async function addSessionMembers(request, response, store, id, actor) {
   const session = store.session(id)
   const body = await readJson(request)
   if (session.creatorId !== actor.id) throw new ApiError('SESSION_ACCESS_DENIED', '只有创建者可以添加会话设备', 403)
+  if (session.handoff) throw new ApiError('SESSION_ACCESS_DENIED', '接力会话只允许最初指定的设备加入', 403)
   const members = sessionMembers(store, session.memberDeviceIds, body.memberDeviceIds)
   if (members.length !== session.memberDeviceIds.length) {
     session.memberDeviceIds = members
@@ -609,6 +621,25 @@ async function addSessionMembers(request, response, store, id, actor) {
     routeWaitingTasks(store)
   }
   sendJson(response, 200, { session: publicSession(session) })
+}
+
+function revokeHandoff(response, store, id, actor) {
+  const session = store.session(id)
+  if (!session.handoff || session.creatorId !== actor.id) {
+    throw new ApiError('SESSION_ACCESS_DENIED', '只有原会话设备可以撤销接力', 403)
+  }
+  if (!session.revokedAt) {
+    session.revokedAt = now()
+    for (const task of Object.values(store.state.tasks)) {
+      if (task.sessionId === id && ['waiting', 'queued'].includes(task.status)) {
+        Object.assign(task, { status: 'canceled', waitingReason: null, updatedAt: now(),
+          error: { code: 'HANDOFF_REVOKED', message: '原会话设备已撤销接力' } })
+      }
+    }
+    store.recordEvent(id, 'session.revoked', actor.id, {})
+    for (const stream of store.listeners.get(id) ?? []) stream.end()
+  }
+  sendJson(response, 200, { revoked: true })
 }
 
 function getSession(response, store, id, url, actor) {
@@ -671,18 +702,33 @@ function sessionEvents(request, response, store, id, url, actor) {
 }
 
 function assertSessionAccess(session, deviceId) {
+  if (session.revokedAt) throw new ApiError('HANDOFF_REVOKED', '原会话设备已撤销接力', 403)
   if (!session.memberDeviceIds.includes(deviceId)) throw new ApiError('SESSION_ACCESS_DENIED', '设备未关联该会话', 403)
+}
+
+const TASK_KEYS = {
+  'device.info': [], 'dsh.snapshot': [], 'dsh.prompt': ['text'],
+  'files.list': ['workspaceId', 'relativePath'], 'files.read': ['workspaceId', 'relativePath'],
+  'files.write': ['workspaceId', 'relativePath', 'content', 'sha256'],
+  'files.replace': ['workspaceId', 'relativePath', 'content', 'sha256', 'expectedSha256'],
+}
+
+function handoffText(value, maxBytes) {
+  const text = validateInlineText(value)
+  if (!text.trim() || Buffer.byteLength(text, 'utf8') > maxBytes) throw new ApiError('INVALID_INPUT', '接力消息正文为空或超出长度限制')
+  return text
 }
 
 function normalizeTaskPayload(operation, value = {}) {
   if (!record(value)) throw new ApiError('INVALID_INPUT', 'payload 必须是对象')
-  const allowed = operation === 'device.info'
-    ? []
-    : operation === 'files.write'
-      ? ['workspaceId', 'relativePath', 'content', 'sha256']
-      : ['workspaceId', 'relativePath']
+  const allowed = TASK_KEYS[operation]
   if (Object.keys(value).some(key => !allowed.includes(key))) throw new ApiError('INVALID_INPUT', 'payload 包含未登记的参数')
-  if (operation === 'device.info') return {}
+  if (allowed.length === 0) return {}
+  if (operation === 'dsh.prompt') {
+    const text = handoffText(value.text, 16 * 1024)
+    if (text.trimStart().startsWith('/')) throw new ApiError('INVALID_INPUT', '接力仅接收对话消息')
+    return { text }
+  }
   const payload = {
     workspaceId: assertId(value.workspaceId, 'workspaceId', WORKSPACE_ID),
     relativePath: validateRelativePath(value.relativePath, operation === 'files.list'),
@@ -694,6 +740,11 @@ function normalizeTaskPayload(operation, value = {}) {
     }
     const { sha256: digest } = verifyTextDigest(value.content, value.sha256)
     return { ...payload, content: value.content, sha256: digest }
+  }
+  if (operation === 'files.replace') {
+    if (INBOX_PLATFORMS.has(payload.workspaceId)) throw new ApiError('INVALID_INPUT', '文件修改须使用支持写入的共享工作区')
+    const { sha256: digest } = verifyTextDigest(value.content, value.sha256)
+    return { ...payload, content: value.content, sha256: digest, expectedSha256: normalizeDigest(value.expectedSha256) }
   }
   return payload
 }
@@ -806,6 +857,14 @@ async function createTask(request, response, store, actor) {
   const fileRefs = normalizeFileRefs(body.fileRefs)
   const constraints = taskConstraints(body, operation, payload, fileRefs)
   const fixedDeviceId = constraints.explicitTarget ?? constraints.fileDeviceId
+  // 接力命令只接受分享时指定的设备，且始终由原会话所在设备执行。
+  if (HANDOFF_OPERATIONS.has(operation) && (!session.handoff || actor.id === session.creatorId || fixedDeviceId !== session.creatorId || fileRefs.length)) {
+    throw new ApiError('SESSION_ACCESS_DENIED', '接力任务必须由获准设备发送给原会话设备', 403)
+  }
+  if (session.handoff && !HANDOFF_OPERATIONS.has(operation)) throw new ApiError('INVALID_INPUT', '文件任务使用普通协同会话')
+  if (operation === 'files.replace' && !constraints.explicitTarget) {
+    throw new ApiError('INVALID_INPUT', '修改文件必须指定原文件所在设备')
+  }
   if (fixedDeviceId) assertSessionAccess(session, fixedDeviceId)
   const key = sourceDeviceId + ':' + requestId
   const requestDigest = sha256(canonicalJson({ sessionId, operation, constraints, payload, fileRefs }))
@@ -832,15 +891,16 @@ async function createTask(request, response, store, actor) {
   sendJson(response, 202, { task: publicTask(task), duplicate: false })
 }
 
-function nextTasks(response, store, id, url) {
+function nextTasks(response, store, id, url, handoff = false) {
   const device = store.device(id)
-  const limit = boundedInteger(Number(url.searchParams.get('limit') ?? 20), 'limit', 1, 50)
+  const limit = boundedInteger(Number(url.searchParams.get('limit') ?? (handoff ? 3 : 20)), 'limit', 1, 50)
   device.lastSeenAt = now()
   device.leaseExpiresAt = Date.now() + DEVICE_LEASE_MS
   routeWaitingTasks(store)
   const tasks = []
   let bytes = 32
   for (const task of Object.values(store.state.tasks)) {
+    if (HANDOFF_OPERATIONS.has(task.operation) !== handoff) continue
     if (task.status !== 'queued' || task.targetDeviceId !== id || !task.constraints || !capable(device, task)) continue
     const visible = publicTask(task)
     bytes += Buffer.byteLength(JSON.stringify(visible)) + 1
@@ -884,15 +944,33 @@ async function progressTask(request, response, store, task, actor) {
 
 function completionResult(task, result) {
   if (!record(result)) throw new ApiError('INVALID_INPUT', 'result 必须是对象')
-  if (task.operation !== 'files.read' && task.operation !== 'files.write') return result
+  if (task.operation === 'dsh.prompt') {
+    if (result.accepted !== true) throw new ApiError('INVALID_INPUT', '接力提交回执无效')
+    return { accepted: true }
+  }
+  if (task.operation === 'dsh.snapshot') {
+    if (!['idle', 'running'].includes(result.turnState) || !Array.isArray(result.messages) || result.messages.length > 20) {
+      throw new ApiError('INVALID_INPUT', '接力会话回执无效')
+    }
+    let bytes = 0
+    const messages = result.messages.map(message => {
+      if (!record(message) || !['user', 'assistant'].includes(message.role)) throw new ApiError('INVALID_INPUT', '接力会话消息角色无效')
+      const text = handoffText(message.text, 4096)
+      bytes += Buffer.byteLength(text, 'utf8')
+      return { role: message.role, text }
+    })
+    if (bytes > MAX_INLINE_TEXT_BYTES) throw new ApiError('PAYLOAD_TOO_LARGE', '接力会话回执超过大小限制', 413)
+    return { turnState: result.turnState, messages }
+  }
+  if (!['files.read', 'files.write', 'files.replace'].includes(task.operation)) return result
   const { workspaceId, relativePath } = task.payload
   if (result.workspaceId !== workspaceId || result.relativePath !== relativePath) {
     throw new ApiError('FILE_SOURCE_MISMATCH', '回执文件与任务路径不一致', 409)
   }
-  if (task.operation === 'files.write') {
+  if (task.operation === 'files.write' || task.operation === 'files.replace') {
     const { bytes, sha256: digest } = verifyTextDigest(task.payload.content, task.payload.sha256)
     if (result.bytes !== bytes || normalizeDigest(result.sha256) !== digest) {
-      throw new ApiError('FILE_DIGEST_MISMATCH', '收件回执与请求内容不一致', 409)
+      throw new ApiError('FILE_DIGEST_MISMATCH', '文件回执与请求内容不一致', 409)
     }
     return { workspaceId, relativePath, bytes, sha256: digest }
   }

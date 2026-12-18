@@ -5,6 +5,8 @@ const nativeRuntime = vi.hoisted(() => ({
   reset: vi.fn(),
   switchRuntimeVersion: vi.fn(),
   deleteRuntimeVersion: vi.fn(),
+  getSystemAssistantState: vi.fn(),
+  openSystemAssistantSettings: vi.fn(),
 }))
 
 vi.mock('@capacitor/core', () => ({
@@ -14,6 +16,19 @@ vi.mock('@capacitor/core', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+})
+
+it('系统智能助理只接收本应用状态枚举，打开系统设置时不传外部参数', async () => {
+  for (const status of ['default', 'other', 'unknown', 'unavailable']) {
+    nativeRuntime.getSystemAssistantState.mockResolvedValueOnce({ status, extra: '忽略' })
+    await expect(runtimeBridge.getSystemAssistantState()).resolves.toBe(status)
+  }
+  for (const value of [null, true, { status: 'browser' }, { status: 'invalid' }, { status: true }, {}]) {
+    nativeRuntime.getSystemAssistantState.mockResolvedValueOnce(value)
+    await expect(runtimeBridge.getSystemAssistantState()).rejects.toThrow('系统智能助理状态格式无效')
+  }
+  await runtimeBridge.openSystemAssistantSettings()
+  expect(nativeRuntime.openSystemAssistantSettings).toHaveBeenCalledWith()
 })
 
 const resetState = {

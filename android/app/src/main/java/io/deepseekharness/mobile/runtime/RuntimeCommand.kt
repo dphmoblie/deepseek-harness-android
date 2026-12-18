@@ -43,6 +43,7 @@ internal data class ProotArgvInput(
     /** 设备桥端口。**端口不是秘密**，取值本身由访客环境文件承载。 */
     val deviceBridgePort: Int? = null,
     val secrets: RuntimeSecretDelivery = RuntimeSecretDelivery.NONE,
+    val moduleResolution: String? = null,
 )
 
 object RuntimeCommand {
@@ -169,6 +170,7 @@ object RuntimeCommand {
         bindMounts: List<ProotBindMount> = emptyList(),
         secrets: RuntimeSecretDelivery = RuntimeSecretDelivery.NONE,
         harnessSession: Boolean = false,
+        moduleResolution: String? = null,
         deviceBridgePort: Int? = null,
     ): List<String> {
         if (!store.runnerAvailable()) {
@@ -186,6 +188,7 @@ object RuntimeCommand {
                 harnessPidFilePath = store.harnessPidFile.absolutePath.takeIf { harnessSession },
                 deviceBridgePort = deviceBridgePort,
                 secrets = secrets,
+                moduleResolution = moduleResolution,
             ),
         )
     }
@@ -230,6 +233,10 @@ object RuntimeCommand {
             // 识别 PRoot 退出后被重新挂父进程的 Harness 子进程。
             add("DSH_PIDFILE=$pidFilePath")
             add("NODE_OPTIONS=--require=$MOBILE_AUTH_PRELOAD_GUEST_PATH")
+            // 只有固定学习标记或宿主认可的公开文件摘要；不传缓存路径或凭据。
+            input.moduleResolution?.takeIf { it == "record" || it.matches(Regex("[0-9a-f]{64}")) }?.let {
+                add("DSH_MOBILE_RESOLUTION=$it")
+            }
         }
         if (input.secrets.isEmpty || secretsPath == null) {
             // 同样用 sh 包装：env -i HOME=/root 是第一道防线，这里显式 export 是第二道。

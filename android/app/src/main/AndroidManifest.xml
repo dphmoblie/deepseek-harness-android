@@ -57,6 +57,13 @@
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
         <provider android:authorities="moe.shizuku.privileged.api.shizuku" />
+        <!-- 助理设置只解析这两个系统页面，无需用户额外授予读取应用列表权限。 -->
+        <intent>
+            <action android:name="android.settings.VOICE_INPUT_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.MANAGE_DEFAULT_APPS_SETTINGS" />
+        </intent>
         <!-- 「用外部浏览器打开 Harness」需要列出可用浏览器；只查询能处理网页的 Activity。 -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -236,6 +243,27 @@
             android:exported="false"
             android:noHistory="true"
             android:theme="@style/AppTheme.Transparent" />
+
+        <!-- 只允许持有系统签名权限的系统界面唤醒。独立任务避免把后台的管理页带到小窗下面。 -->
+        <activity
+            android:name=".AssistantEntryActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:permission="android.permission.ACCESS_VOICE_INTERACTION_SERVICE"
+            android:taskAffinity=""
+            android:theme="@style/AppTheme.Transparent">
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- 覆盖 ZXing 默认的 sensorLandscape，扫码页跟随当前设备方向，不再强制横屏。 -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:screenOrientation="unspecified"
+            tools:replace="screenOrientation" />
 
         <activity
             android:name=".MainActivity"

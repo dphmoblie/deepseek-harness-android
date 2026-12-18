@@ -1000,6 +1000,47 @@ test('dsh 完全权限（approval=never）下：Tier 1 尊重 dsh 直接放行�
   })
 })
 
+test('极危审批按宿主识别的操作提示风险，旧宿主和未知值只展示触发原因', async t => {
+  for (const [impact, action, zh, en] of [
+    ['sensitive_read', '读取块设备', /只读查询.*敏感信息/u, /read-only query/u],
+    ['device_write', '写入物理块设备', /无法启动/u, /prevent booting/u],
+    ['data_loss', '删除数据根', /数据永久丢失/u, /permanent data loss/u],
+    [undefined, '访问块设备路径', /触发原因/u, /Trigger:/u],
+    ['unknown', '访问块设备路径', /触发原因/u, /Trigger:/u],
+  ]) {
+    const prompts = []
+    const f = fixture(t, () => ({
+      ok: false, exitCode: 1, truncated: false, errorCode: 'ROOT_APPROVAL_REQUIRED',
+      text: JSON.stringify({
+        schemaVersion: 1, channel: 'root', tier: 'critical', route: 'app_warning',
+        requiresHostConfirm: true, actions: [action], impact,
+        challengeId: '55555555-2222-3333-4444-555555555555',
+      }),
+    }), {
+      get: name => (name === 'approval' ? {
+        effectivePolicy: () => 'ask',
+        request: async req => { prompts.push(req); return 'rejected' },
+      } : undefined),
+    })
+    await assert.rejects(
+      f.tools.get('mobile_device_shell').execute({ script: 'cat /dev/block/sda' }, { agent: { session: {} } }),
+      /ROOT_APPROVAL_REJECTED/u,
+    )
+    assert.equal(prompts.length, 1)
+    const { displayReason, reason } = prompts[0]
+    assert.ok(displayReason.zh.includes(action))
+    assert.match(displayReason.zh, zh)
+    assert.match(displayReason.en, en)
+    assert.match(displayReason.zh, /打开应用极危警告页/u)
+    assert.doesNotMatch(reason, /\/dev\/block/u)
+    if (impact !== 'device_write' && impact !== 'data_loss') {
+      assert.doesNotMatch(displayReason.zh, /变砖|数据销毁|无法启动|永久丢失/u)
+      assert.doesNotMatch(displayReason.en, /brick|destruction|prevent booting|permanent data loss/u)
+    }
+    assert.deepEqual(f.requests.map(r => r.command), ['shell'])
+  }
+})
+
 test('极危根命令在 ask 策略下先经 dsh 官方询问，取消信号时联动发送 shellApprovalCancel', async t => {
   const challengeId = '55555555-2222-3333-4444-555555555555'
   const prompts = []

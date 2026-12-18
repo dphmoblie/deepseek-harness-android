@@ -15,10 +15,12 @@ import androidx.core.app.NotificationManagerCompat
 import io.deepseekharness.mobile.AppForeground
 import io.deepseekharness.mobile.AppLanguage
 import io.deepseekharness.mobile.KeepAliveEntryActivity
+import io.deepseekharness.mobile.OverlayBallService
 import io.deepseekharness.mobile.R
 import io.deepseekharness.mobile.runtime.audit.AuditEvent
 import io.deepseekharness.mobile.runtime.audit.AuditResult
 import io.deepseekharness.mobile.runtime.audit.PrivateAuditLog
+import io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLog
@@ -122,6 +124,7 @@ internal object TaskNotification {
     /** 每次 Harness 启动更换代次，停止后的迟到请求不能点亮新一轮通知。 */
     fun setHarnessRun(context: Context, runId: String?) = synchronized(turnCompletedLock) {
         harnessRunId = runId
+        OverlayBallService.dismissTaskCompletion()
         lastActiveDiagnosticReason = null
         turnActivity.clear()
         clearPendingCompletion()
@@ -316,6 +319,43 @@ internal object TaskNotification {
             refreshTaskStatus(context)
         }
         if (started) return@synchronized TurnCompletionReceipt(true, null, true, null, false)
+        if (parsed.reason in setOf("turn-error", "turn-blocked", "turn-other")) {
+            val appContext = context.applicationContext
+            val turnReason = parsed.reason!!
+            val turnNumber = parsed.turn
+            java.util.concurrent.CompletableFuture.runAsync {
+                runCatching {
+                    val diag = DiagnosticLog(appContext)
+                    val code = when (turnReason) {
+                        "turn-error" -> "SESSION_TURN_ERROR"
+                        "turn-blocked" -> "SESSION_TURN_BLOCKED"
+                        else -> "SESSION_TURN_ENDED_UNEXPECTED"
+                    }
+                    val level = if (turnReason == "turn-error") DiagnosticLevel.ERROR else DiagnosticLevel.WARN
+                    val reasonToken = turnReason.replace('-', '_')
+                    diag.record(
+                        level,
+                        DiagnosticEvent.SESSION_ERROR,
+                        buildMap {
+                            put("component", "dsh_session")
+                            put("reason", reasonToken)
+                            put("code", code)
+                            if (turnNumber != null && turnNumber in 0..999_999_999L) put("count", turnNumber.toString())
+                        },
+                    )
+                    if (diag.enabled()) {
+                        ClientIncidentLog(appContext).record(
+                            level = level,
+                            source = "session",
+                            code = code,
+                            component = "dsh_session",
+                            action = reasonToken,
+                            detail = if (turnNumber != null) "turn=$turnNumber ended with $turnReason" else "turn ended with $turnReason",
+                        )
+                    }
+                }
+            }
+        }
         val dropped = turnCompletionState.claim(now)
         if (dropped != null) {
             // 限流命中：静默忽略。审计只记受控码，请求原文一律不落。
@@ -337,6 +377,8 @@ internal object TaskNotification {
             )
         }
         val queued = postTurnCompleted(context, now, parsed.reason)
+        // 前台也可在已授权的悬浮球上看到反馈。只传时间，不传会话、消息或访客文本。
+        if (parsed.showCompletionBubble) OverlayBallService.showTaskCompletion(now)
         turnCompletionSequence += 1
         lastTurnCompletedAtMillis = System.currentTimeMillis()
         audit(

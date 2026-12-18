@@ -479,6 +479,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
             if (operation == "child" && (childId == null || !ENTRY.matches(childId))) invalid()
         }
         if (store.installedManifest() == null) throw RuntimeFailure("RUNTIME_NOT_INSTALLED", "请先安装 Ubuntu 运行时")
+        if (operation !in setOf("list", "graph", "verify", "checkpoint")) RuntimeModuleCache.invalidate(appContext)
         prepareScript()
         val argv = mutableListOf("/opt/node/bin/node", "/root/.dsh-mobile/plugin-manager.cjs", operation)
         if (operation == "import") {

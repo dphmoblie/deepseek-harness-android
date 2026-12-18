@@ -179,6 +179,32 @@ html[data-effects='minimal'] .plugin-file { animation: none; }
 
 .plugin-skeletons { margin-top: 12px; }
 
+.plugin-empty-card {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 24px 18px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-card);
+  background: var(--card-color, var(--surface));
+  color: var(--card-muted, var(--muted));
+  text-align: center;
+}
+
+@supports (color: color-mix(in srgb, red, blue)) {
+  .plugin-empty-card {
+    background: color-mix(in srgb, var(--card-color, var(--surface)) var(--card-opacity, 82%), transparent);
+  }
+}
+
+.plugin-empty-card .plugin-empty {
+  margin: 0;
+  color: var(--card-muted, var(--muted));
+  font-size: 0.85rem;
+  line-height: 1.55;
+}
+
 .plugin-file + .plugin-file { margin-top: 8px; }
 
 .plugin-file-head {

@@ -1285,6 +1285,7 @@ class RuntimeStore(context: Context) {
         // 所以宁可让下一次启动多付一次探测。安装失败同样会走到这里再回滚，
         // 代价只是一次探测，方向始终是安全的。
         RuntimeGuestVerification.from(appContext).invalidate()
+        RuntimeModuleCache.invalidate(appContext)
     }
 
     @Synchronized
@@ -1293,6 +1294,7 @@ class RuntimeStore(context: Context) {
         manifestCacheLoaded = false
         // 中断恢复会先让清单失效再重新读取：这一路径同样代表「磁盘上的运行时可能被换过」。
         RuntimeGuestVerification.from(appContext).invalidate()
+        RuntimeModuleCache.invalidate(appContext)
     }
 
     fun writeInstalledManifest(destination: File, manifest: RuntimeManifest) {

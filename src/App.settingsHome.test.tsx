@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { arriveAtSettingsHome } from './__tests__/appTestHarness'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { beforeEachAppTest, bridge, shizuku } from './__tests__/appTestHarness'
+import { beforeEachAppTest, bridge, settings, shizuku } from './__tests__/appTestHarness'
 
 vi.mock('./platform/native', () => ({ runtimeBridge: bridge }))
 vi.mock('./components/TerminalPanel', () => ({
@@ -87,8 +87,8 @@ describe('设置首页：分组与分类筛选', () => {
 
     const runtimeGroup = screen.getByRole('region', { name: '运行与数据' })
     expect(within(runtimeGroup).getByRole('button', { name: /运行与网络/ })).toBeVisible()
-    expect(within(runtimeGroup).getByRole('button', { name: /Ubuntu 运行时/ })).toBeVisible()
-    expect(within(runtimeGroup).getByRole('button', { name: /版本管理/ })).toBeVisible()
+    expect(within(runtimeGroup).queryByRole('button', { name: /^Ubuntu 运行时/ })).toBeNull()
+    expect(within(runtimeGroup).getByRole('button', { name: /^版本管理/ })).toBeVisible()
     expect(within(runtimeGroup).getByRole('button', { name: /文件管理/ })).toBeVisible()
     // Harness 服务的启停统一在首页启动卡片，设置首页不再单列服务行。
     expect(within(runtimeGroup).queryByText('Harness 服务')).toBeNull()
@@ -218,8 +218,8 @@ describe('设置首页：分组与分类筛选', () => {
 
     const runtimeGroup = screen.getByRole('region', { name: 'Runtime & Data' })
     expect(within(runtimeGroup).getByRole('button', { name: /Runtime & Network/ })).toBeVisible()
-    expect(within(runtimeGroup).getByRole('button', { name: /Ubuntu runtime/ })).toBeVisible()
-    expect(within(runtimeGroup).getByRole('button', { name: /Version management/ })).toBeVisible()
+    expect(within(runtimeGroup).queryByRole('button', { name: /^Ubuntu runtime/ })).toBeNull()
+    expect(within(runtimeGroup).getByRole('button', { name: /^Version management/ })).toBeVisible()
     expect(within(runtimeGroup).getByRole('button', { name: /File management/ })).toBeVisible()
     expect(within(runtimeGroup).queryByText('Harness service')).toBeNull()
 
@@ -361,5 +361,43 @@ describe('设置首页：分组与分类筛选', () => {
     fireEvent.blur(searchInput)
     fireEvent.keyDown(searchInput, { key: 'Enter' })
     expect(screen.getByRole('status')).toHaveTextContent('找到 2 项匹配结果')
+  })
+
+  it('通用设置读取失败不阻断独立入口「系统智能助理」，并可跳转后台保活与悬浮球', async () => {
+    await openSettingsHome()
+    bridge.getSettings.mockRejectedValue(new Error('读取失败'))
+    fireEvent.click(screen.getByRole('button', { name: /^模型与密钥/ }))
+    expect(await screen.findByText('无法读取最新设置，请重试')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '返回设置' }))
+    const reads = bridge.getSettings.mock.calls.length
+
+    const input = await screen.findByRole('searchbox', { name: '搜索设置项或功能' })
+    fireEvent.change(input, { target: { value: '数字助理' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('button', { name: /^系统智能助理/ }))
+
+    expect(await screen.findByRole('heading', { level: 1, name: '系统智能助理' })).toBeVisible()
+    expect(await screen.findByText('未设为默认')).toBeVisible()
+    expect(bridge.getSettings).toHaveBeenCalledTimes(reads)
+    expect(bridge.saveSettings).not.toHaveBeenCalled()
+
+    bridge.getSettings.mockResolvedValue(settings)
+    fireEvent.click(screen.getByRole('button', { name: /后台保活与悬浮球/ }))
+    expect(await screen.findByRole('heading', { level: 1, name: '后台保活与悬浮球' })).toBeVisible()
+  })
+
+  it('切到英文后「系统智能助理」页无中文残留', async () => {
+    window.localStorage.setItem('dsh-mobile-language-v1', 'en')
+    render(<App />)
+    await arriveAtSettingsHome()
+
+    const runtimeGroup = await screen.findByRole('region', { name: 'Runtime & Data' }, { timeout: SETTINGS_HOME_TIMEOUT_MS })
+    fireEvent.click(within(runtimeGroup).getByRole('button', { name: /Runtime & Network/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /System assistant/ }))
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'System assistant' })).toBeVisible()
+    expect(await screen.findByText('Not the default')).toBeVisible()
+    const screenNode = document.querySelector('.settings-screen') as HTMLElement
+    expect(screenNode.textContent ?? '').not.toMatch(/[\u4e00-\u9fff]/)
   })
 })

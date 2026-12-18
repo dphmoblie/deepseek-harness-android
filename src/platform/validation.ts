@@ -56,7 +56,12 @@ import type {
   ModelProviderId,
   NotificationPermission,
   NotificationPermissionResult,
+  OverlayBallAppearanceUpdate,
+  OverlayBallSize,
   OverlayBallState,
+  OverlayCompletionMode,
+  OverlayEdgeStyle,
+  SystemAssistantStatus,
   PageNetworkAccess,
   ProviderApiKeys,
   RootEngineStatus,
@@ -501,6 +506,8 @@ export function validateSettingsUpdate(settings: RuntimeSettingsUpdate): Runtime
     ...(Object.keys(customProviderApiKeys).length === 0 ? {} : { customProviderApiKeys }),
     ...(clearCustomProviderApiKeys.length === 0 ? {} : { clearCustomProviderApiKeys }),
   }
+  // 后台保持同样是用户显式选择：省略表示「不改」，不能把已开启的前台服务悄悄关掉。
+  if (settings.keepRuntimeInBackground === undefined) delete result.keepRuntimeInBackground
   if (settings.overlayBallEnabled === undefined) delete result.overlayBallEnabled
   // 与悬浮球同一语义：省略表示「不改这一项」，不能因为校验层补了默认 false 就把它写成关闭。
   if (settings.prewarmHarness === undefined) delete result.prewarmHarness
@@ -1112,11 +1119,15 @@ export function validateDiagnosticLogState(value: unknown): DiagnosticLogState {
   if (state.harnessLogAvailable !== undefined && typeof state.harnessLogAvailable !== 'boolean') {
     throw new Error('诊断日志运行日志可用状态格式无效')
   }
+  if (state.incidentLogAvailable !== undefined && typeof state.incidentLogAvailable !== 'boolean') {
+    throw new Error('诊断日志异常记录可用状态格式无效')
+  }
   return {
     enabled: state.enabled,
     retentionDays: assertDiagnosticRetentionDays(state.retentionDays as number),
     includeHarnessLog,
     ...(state.harnessLogAvailable === undefined ? {} : { harnessLogAvailable: state.harnessLogAvailable }),
+    ...(state.incidentLogAvailable === undefined ? {} : { incidentLogAvailable: state.incidentLogAvailable }),
     fileCount: diagnosticCount(state.fileCount, '诊断日志文件数'),
     totalBytes: diagnosticCount(state.totalBytes, '诊断日志总字节数'),
     lastEntryAtMillis: diagnosticCount(state.lastEntryAtMillis, '诊断日志最近记录时间'),
@@ -1834,6 +1845,45 @@ export function validateDeviceShellAccess(value: unknown): { enabled: boolean } 
   return { enabled: (value as Record<string, boolean>).enabled }
 }
 
+const OVERLAY_EDGE_STYLES = new Set<OverlayEdgeStyle>(['whale-peek', 'edge-line', 'mini-tab', 'full-orb'])
+const OVERLAY_BALL_SIZES = new Set<OverlayBallSize>(['compact', 'standard', 'large'])
+const OVERLAY_COMPLETION_MODES = new Set<OverlayCompletionMode>(['whale-line', 'ai-reply', 'simple', 'off'])
+
+function optionalOverlayEdgeStyle(value: unknown): OverlayEdgeStyle | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value === 'string' && OVERLAY_EDGE_STYLES.has(value as OverlayEdgeStyle)) return value as OverlayEdgeStyle
+  throw new Error('悬浮球侧边样式格式无效')
+}
+
+function optionalOverlayBallSize(value: unknown): OverlayBallSize | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value === 'string' && OVERLAY_BALL_SIZES.has(value as OverlayBallSize)) return value as OverlayBallSize
+  throw new Error('悬浮球尺寸格式无效')
+}
+
+function optionalOverlayCompletionMode(value: unknown): OverlayCompletionMode | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value === 'string' && OVERLAY_COMPLETION_MODES.has(value as OverlayCompletionMode)) {
+    return value as OverlayCompletionMode
+  }
+  throw new Error('悬浮球完成提示模式格式无效')
+}
+
+export function assertOverlayBallAppearanceUpdate(value: unknown): OverlayBallAppearanceUpdate {
+  const source = asRecord(value, '悬浮球外观设置')
+  const edgeStyle = optionalOverlayEdgeStyle(source.edgeStyle)
+  const ballSize = optionalOverlayBallSize(source.ballSize)
+  const completionMode = optionalOverlayCompletionMode(source.completionMode)
+  if (edgeStyle === undefined && ballSize === undefined && completionMode === undefined) {
+    throw new Error('悬浮球外观设置不能为空')
+  }
+  return {
+    ...(edgeStyle === undefined ? {} : { edgeStyle }),
+    ...(ballSize === undefined ? {} : { ballSize }),
+    ...(completionMode === undefined ? {} : { completionMode }),
+  }
+}
+
 /**
  * 校验原生返回的悬浮球状态。
  *
@@ -1842,14 +1892,27 @@ export function validateDeviceShellAccess(value: unknown): { enabled: boolean } 
  */
 export function validateOverlayBallState(value: unknown): OverlayBallState {
   const source = asRecord(value, '悬浮球状态')
-  // 失败令牌可选：老版本原生不下发时按无失败处理，不影响界面其余部分。
+  // 失败令牌与外观枚举可选：老版本原生不下发时按默认值处理，不影响界面其余部分。
   const startError = optionalFailureToken(source.startError)
+  const edgeStyle = optionalOverlayEdgeStyle(source.edgeStyle)
+  const ballSize = optionalOverlayBallSize(source.ballSize)
+  const completionMode = optionalOverlayCompletionMode(source.completionMode)
   return {
     enabled: requiredBoolean(source.enabled, '悬浮球开关'),
     canDrawOverlays: requiredBoolean(source.canDrawOverlays, '悬浮球权限'),
     serviceActive: requiredBoolean(source.serviceActive, '悬浮球服务状态'),
     ...(startError === null ? {} : { startError }),
+    ...(edgeStyle === undefined ? {} : { edgeStyle }),
+    ...(ballSize === undefined ? {} : { ballSize }),
+    ...(completionMode === undefined ? {} : { completionMode }),
   }
+}
+
+/** 不把未知枚举、其他应用标识或浏览器预览状态从原生透传到界面。 */
+export function validateSystemAssistantState(value: unknown): SystemAssistantStatus {
+  const { status } = asRecord(value, '系统智能助理状态')
+  if (status === 'default' || status === 'other' || status === 'unknown' || status === 'unavailable') return status
+  throw new Error('系统智能助理状态格式无效')
 }
 
 /**

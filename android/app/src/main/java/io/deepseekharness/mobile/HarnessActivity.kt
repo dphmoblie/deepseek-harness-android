@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.WindowManager
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
 import android.webkit.RenderProcessGoneDetail
@@ -39,8 +40,10 @@ import io.deepseekharness.mobile.runtime.RuntimeFailure
 import io.deepseekharness.mobile.runtime.RuntimeStore
 import io.deepseekharness.mobile.runtime.RuntimeWorkspaceFiles
 import io.deepseekharness.mobile.runtime.WorkspaceFileSharing
+import io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel
+import java.util.concurrent.atomic.AtomicLong
 import java.io.ByteArrayInputStream
 import java.net.URI
 import java.util.concurrent.Executors
@@ -58,8 +61,12 @@ class HarnessActivity : AppCompatActivity() {
     private var entryUrlForRetry: String? = null
     /** 已经装过 document-start 补丁的源；同一个 WebView 重绑定时不重复安装。 */
     private var polyfilledOriginRule: String? = null
+    /** 已经装过 document-start 诊断脚本的源；换源时重装。 */
+    private var diagnosticsOriginRule: String? = null
     /** 已经装过 document-start 主题脚本的源；换源时重装（主题值变化由 HarnessThemeBridge 自己换）。 */
     private var themedOriginRule: String? = null
+    private val lastBlockedLogAt = AtomicLong(0L)
+    private val lastConsoleLogAt = AtomicLong(0L)
     /** The OAuth page is opened by Harness with window.open(); keep its transport WebView detached. */
     private var authorizationPopup: WebView? = null
     private val pageRetryHandler = Handler(Looper.getMainLooper())
@@ -322,8 +329,10 @@ class HarnessActivity : AppCompatActivity() {
             HarnessCacheMode.NORMAL -> WebSettings.LOAD_DEFAULT
             HarnessCacheMode.BYPASS -> WebSettings.LOAD_NO_CACHE
         }
+        var documentGeneration = 0L
         webView.webViewClient = RestrictedWebViewClient(
             origin, access.username, access.password,
+            onMainFrameStarted = { documentGeneration++ },
             onDeepSeekAuthorization = ::openDeepSeekAuthorization,
             onMainFrameFailure = {
                 if (pageLoadGate === gate && AppAuthenticationState.ownsHarnessAccess(authenticationOwner)) {
@@ -335,6 +344,19 @@ class HarnessActivity : AppCompatActivity() {
                     AppAuthenticationState.ownsHarnessAccess(authenticationOwner)
                 ) {
                     gate.firstCommitMillis(SystemClock.elapsedRealtime())?.let { elapsed ->
+                        val firstDocument = documentGeneration
+                        HarnessInputReadiness.observe(webView, openedAt, isCurrent = {
+                            !isFinishing && !isDestroyed && pageLoadGate === gate &&
+                                firstDocument == documentGeneration && AppAuthenticationState.ownsHarnessAccess(authenticationOwner) &&
+                                webView.url?.let { origin.allows(Uri.parse(it)) } == true
+                        }) { phase, duration ->
+                            ForkJoinPool.commonPool().execute {
+                                settingsStore.diagnostics.record(
+                                    DiagnosticLevel.INFO, DiagnosticEvent.HARNESS_PAGE,
+                                    mapOf("phase" to phase, "elapsed_ms" to duration.toString()),
+                                )
+                            }
+                        }
                         ForkJoinPool.commonPool().execute {
                             settingsStore.diagnostics.record(
                                 DiagnosticLevel.INFO, DiagnosticEvent.HARNESS_PAGE,
@@ -355,6 +377,7 @@ class HarnessActivity : AppCompatActivity() {
                 // toSorted，「选择工作区目录」和模型列表会在点开时报 "is not a function"。缺失才补，
                 // 支持 document-start 的 provider 上这里只是重复执行一遍幂等脚本。
                 HarnessPolyfill.apply(view)
+                HarnessDiagnostics.apply(view)
                 // 官方预览面板没有分享入口；补一个按钮，点击回到原生分享。
                 HarnessWorkspaceShare.apply(view)
                 // 官方文件面板的路径不可点；补一层可点的面包屑（只在工作区内跳转）。
@@ -362,6 +385,9 @@ class HarnessActivity : AppCompatActivity() {
             },
             onWorkspaceShare = ::shareWorkspaceFile,
             pageNetwork = { settingsStore.pageNetworkAccess() },
+            onWebViewDiagnostic = { level, event, code, reason, status, detail ->
+                recordHarnessDiagnostic(settingsStore, level, event, code, reason, status, detail)
+            },
         )
         // 旧 WebView 缺 ES2023 数组方法、AbortSignal.any 与 throwIfAborted：能在 document-start
         // 注入时最先补上，不至于等 onPageFinished 才生效；不支持该能力的 provider 由
@@ -370,6 +396,10 @@ class HarnessActivity : AppCompatActivity() {
         if (polyfilledOriginRule != originRule) {
             HarnessPolyfill.installDocumentStart(webView, originRule)
             polyfilledOriginRule = originRule
+        }
+        if (diagnosticsOriginRule != originRule) {
+            HarnessDiagnostics.installDocumentStart(webView, originRule)
+            diagnosticsOriginRule = originRule
         }
         // 主题也要在页面脚本之前落地：只在 onPageFinished 注入时，页面 boot 脚本已经按它
         // 自己的明暗偏好画过一帧（「刷新前后方向相反」的观感来源之一）。注册的那份脚本带的是
@@ -645,6 +675,29 @@ class HarnessActivity : AppCompatActivity() {
             if (window === authorizationPopup) closeAuthorizationPopup()
         }
 
+        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+            val msg = consoleMessage?.message()
+            val levelName = consoleMessage?.messageLevel()?.name ?: "LOG"
+            val parsed = ClientIncidentLog.parseHarnessConsoleDiagnostic(msg, levelName)
+            if (parsed != null) {
+                val now = SystemClock.elapsedRealtime()
+                val prev = lastConsoleLogAt.get()
+                if (now - prev >= 250L && lastConsoleLogAt.compareAndSet(prev, now)) {
+                    val store = RuntimeStore(this@HarnessActivity)
+                    recordHarnessDiagnostic(
+                        store = store,
+                        level = parsed.level,
+                        event = parsed.event,
+                        code = parsed.code,
+                        reason = parsed.reason,
+                        status = parsed.status,
+                        detail = parsed.detail,
+                    )
+                }
+            }
+            return super.onConsoleMessage(consoleMessage)
+        }
+
         override fun onShowFileChooser(
             webView: WebView?,
             filePathCallback: ValueCallback<Array<Uri>>?,
@@ -725,6 +778,45 @@ class HarnessActivity : AppCompatActivity() {
         }
     }
 
+    private fun recordHarnessDiagnostic(
+        store: RuntimeStore,
+        level: DiagnosticLevel,
+        event: DiagnosticEvent,
+        code: String,
+        reason: String,
+        status: Int? = null,
+        detail: String? = null,
+    ) {
+        if (code == "NETWORK_POLICY_BLOCKED") {
+            val now = SystemClock.elapsedRealtime()
+            val prev = lastBlockedLogAt.get()
+            if (now - prev < 4_000L || !lastBlockedLogAt.compareAndSet(prev, now)) return
+        }
+        val appContext = applicationContext
+        ForkJoinPool.commonPool().execute {
+            runCatching {
+                val fields = buildMap {
+                    put("component", "harness_webview")
+                    put("reason", reason)
+                    put("code", code)
+                    if (status != null && status > 0) put("status", status.toString())
+                }
+                store.diagnostics.record(level, event, fields)
+                if (store.diagnostics.enabled()) {
+                    ClientIncidentLog(appContext).record(
+                        level = level,
+                        source = if (event == DiagnosticEvent.SESSION_ERROR) "session" else "webview",
+                        code = code,
+                        component = "harness_webview",
+                        action = reason,
+                        status = status,
+                        detail = detail,
+                    )
+                }
+            }
+        }
+    }
+
     private fun handleMainFrameFailure() {
         if (isFinishing || isDestroyed) return
         if (pageRetryCount < 2) {
@@ -773,6 +865,7 @@ class HarnessActivity : AppCompatActivity() {
         },
         private val onMainFrameLoaded: (WebView) -> Unit = {},
         private val onMainFrameVisible: () -> Unit = {},
+        private val onMainFrameStarted: () -> Unit = {},
         private val onWorkspaceShare: (String) -> Unit = {},
         /**
          * 页面网络访问档位，逐请求现读：默认只连本机，调用方按设置传入。
@@ -781,7 +874,19 @@ class HarnessActivity : AppCompatActivity() {
          * 应当立刻生效，而不是等他关掉再开一次。
          */
         private val pageNetwork: () -> PageNetworkAccess = { PageNetworkAccess.APP },
+        private val onWebViewDiagnostic: (
+            level: DiagnosticLevel,
+            event: DiagnosticEvent,
+            code: String,
+            reason: String,
+            status: Int?,
+            detail: String?,
+        ) -> Unit = { _, _, _, _, _, _ -> },
     ) : WebViewClient() {
+        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+            onMainFrameStarted()
+        }
+
         override fun onPageCommitVisible(view: WebView?, url: String?) {
             if (url != null && view?.url == url && origin.allows(Uri.parse(url))) onMainFrameVisible()
         }
@@ -849,11 +954,48 @@ class HarnessActivity : AppCompatActivity() {
             // 用户选的档位只放宽「页面自己发起」的跨源请求；主框架导航仍由
             // shouldOverrideUrlLoading 拦在外面，这里不会因为放行档位而把整个页面换掉。
             if (HarnessPageNetworkPolicy.allows(pageNetwork(), uri.toString(), request.isForMainFrame)) return null
+            if (!request.isForMainFrame) {
+                onWebViewDiagnostic(
+                    DiagnosticLevel.WARN,
+                    DiagnosticEvent.WEBVIEW_ERROR,
+                    "NETWORK_POLICY_BLOCKED",
+                    "cross_origin_blocked",
+                    403,
+                    "Blocked cross-origin subresource by pageNetworkAccess=${pageNetwork().wireValue}",
+                )
+            }
             return blockedResponse()
         }
 
         override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: android.net.http.SslError?) {
+            onWebViewDiagnostic(
+                DiagnosticLevel.ERROR,
+                DiagnosticEvent.WEBVIEW_ERROR,
+                "WEBVIEW_SSL_ERROR",
+                "ssl_error",
+                error?.primaryError,
+                "SSL handshake rejected (primaryError=${error?.primaryError ?: -1})",
+            )
             handler?.cancel()
+        }
+
+        override fun onReceivedHttpError(
+            view: WebView?,
+            request: WebResourceRequest?,
+            errorResponse: WebResourceResponse?,
+        ) {
+            val statusCode = errorResponse?.statusCode ?: return
+            if (statusCode < 400) return
+            val pathBucket = request?.url?.path?.take(64).orEmpty()
+            val reason = if (request?.isForMainFrame == true) "main_http_error" else "sub_http_error"
+            onWebViewDiagnostic(
+                if (statusCode >= 500 || statusCode == 401 || statusCode == 402) DiagnosticLevel.ERROR else DiagnosticLevel.WARN,
+                if (pathBucket.startsWith("/api") || statusCode == 401 || statusCode == 402) DiagnosticEvent.SESSION_ERROR else DiagnosticEvent.WEBVIEW_ERROR,
+                "WEBVIEW_HTTP_$statusCode",
+                reason,
+                statusCode,
+                "HTTP $statusCode $pathBucket",
+            )
         }
 
         override fun onReceivedError(
@@ -861,10 +1003,31 @@ class HarnessActivity : AppCompatActivity() {
             request: WebResourceRequest?,
             error: WebResourceError?,
         ) {
-            if (request?.isForMainFrame == true) onMainFrameFailure()
+            val errCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.errorCode else null
+            val desc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.description?.toString() else null
+            val mainFrame = request?.isForMainFrame == true
+            val pathBucket = request?.url?.path?.take(64).orEmpty()
+            onWebViewDiagnostic(
+                if (mainFrame) DiagnosticLevel.ERROR else DiagnosticLevel.WARN,
+                DiagnosticEvent.WEBVIEW_ERROR,
+                if (mainFrame) "WEBVIEW_MAIN_LOAD_FAILED" else "WEBVIEW_RESOURCE_LOAD_FAILED",
+                if (mainFrame) "main_load_error" else "sub_load_error",
+                errCode?.let { kotlin.math.abs(it) },
+                listOf(pathBucket, desc.orEmpty()).filter { it.isNotEmpty() }.joinToString(" - "),
+            )
+            if (mainFrame) onMainFrameFailure()
         }
 
         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+            val crashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) detail?.didCrash() == true else true
+            onWebViewDiagnostic(
+                DiagnosticLevel.ERROR,
+                DiagnosticEvent.WEBVIEW_ERROR,
+                "WEBVIEW_RENDERER_GONE",
+                if (crashed) "did_crash" else "killed_by_system",
+                null,
+                if (crashed) "Harness WebView renderer crashed" else "Harness WebView renderer killed (OOM/background)",
+            )
             val activity = view?.context as? HarnessActivity
             if (activity != null && !activity.isFinishing) {
                 activity.rendererRecovery = true

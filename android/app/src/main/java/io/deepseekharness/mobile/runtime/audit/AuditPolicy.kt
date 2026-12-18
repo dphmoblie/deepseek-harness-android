@@ -103,6 +103,7 @@ enum class AuditEvent {
      * 脚本正文、命中片段与 AI 说明一律不落审计，避免把敏感命令长期留在本地。
      */
     ROOT_COMMAND_APPROVAL,
+    COMPANION_SHELL,
 
     /** 无障碍应用白名单与系统设置入口。 */
     ACCESSIBILITY_CONFIG,
@@ -117,6 +118,7 @@ enum class AuditEvent {
     VIRTUAL_SCREEN_SESSION,
     VIRTUAL_SCREEN_READ,
     VIRTUAL_SCREEN_ACTION,
+    AUTOMATION_WORKFLOW_RUN,
 
     /** 外置投递区：一键导入（inbox 的 tar → 工作区 mailbox-import）。 */
     MAILBOX_IMPORT,

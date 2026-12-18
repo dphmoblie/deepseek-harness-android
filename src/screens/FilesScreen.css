@@ -344,12 +344,16 @@
   max-width:340px;
 }
 
-.fm-empty svg {
+.fm-empty > svg {
   border:1px dashed var(--fm-line);
   border-radius:18px;
   padding:12px;
   box-sizing:content-box;
   color:var(--muted);
+}
+
+.fm-empty .whale-sticker-stage {
+  margin:0 auto 4px;
 }
 
 .fm-empty h2 {

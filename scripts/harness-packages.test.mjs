@@ -339,6 +339,98 @@ test('旧独立版仅在桥接依赖实现相同时更新精确版本，保留�
   }
 })
 
+function installedBridge(t, { compatible = true } = {}) {
+  const runtime = installedVersion(t)
+  const { directory, root } = runtime
+  const selected = '0.2.1-rc.2'
+  const bundled = '0.2.1-rc.1'
+  const bridge = '@deepseek-harness/dsh-mobile-shizuku'
+  const peer = '@deepseek-ai/dsh-tools'
+  const builtin = path.join(root, 'opt/dsh-bundled')
+  const source = path.join(builtin, 'plugins/dsh-mobile-shizuku')
+  const destination = path.join(directory, 'node_modules', bridge)
+  const manifest = { name: bridge, version: '0.1.0', type: 'module', peerDependencies: { [peer]: bundled } }
+  emit(source, 'package.json', { ...manifest, exports: { './client': './lib/companion-client.js' }, dsh: { client: { platform: 'web' } } })
+  const modules = ['turn-signal.js', 'pty-guard.js', 'session-error-reporter.js', 'companion-handoff.mjs', 'rpc.mjs', 'sessions.mjs', 'workspaces.mjs',
+    'shell.mjs', 'host.mjs', 'companion-gateway.mjs', 'companion-client.js', 'index.js']
+  for (const name of modules) emit(source, `lib/${name}`, `// 新模块 ${name}`)
+  fs.mkdirSync(path.join(builtin, 'node_modules/@deepseek-harness'), { recursive: true })
+  fs.symlinkSync(source, path.join(builtin, 'node_modules', bridge), 'junction')
+  emit(destination, 'package.json', manifest)
+  emit(destination, 'lib/index.js', '// 旧入口')
+  emit(destination, 'lib/turn-signal.js', '// 旧信号')
+  for (const base of [builtin, directory]) {
+    emit(base, `node_modules/${peer}/package.json`, { name: peer, version: base === builtin ? bundled : selected, main: 'lib/index.js' })
+    emit(base, `node_modules/${peer}/lib/index.js`, compatible || base === builtin ? '// 兼容' : '// 不兼容')
+  }
+  const digest = fingerprint(directory)
+  emit(directory, 'inventory.json', digest.files)
+  emit(directory, 'ready.json', { version: selected, arch: process.arch, abi: process.versions.modules, sha256: digest.sha256, bytes: digest.bytes })
+  return { ...runtime, bridge, peer, selected, source, destination, modules }
+}
+
+test('独立版补齐新版协同模块与面板，保留非受管文件，后续升级仍核对旧指纹', t => {
+  const { manager, directory, bridge, peer, selected, source, destination, modules } = installedBridge(t)
+  emit(destination, 'lib/custom.js', '// 保留')
+  const ready = manager.verify(selected)
+  const client = createRequire(path.join(directory, 'resolve.cjs')).resolve(`${bridge}/client`)
+  assert.equal(client, path.join(destination, 'lib/companion-client.js'))
+  const plugin = JSON.parse(fs.readFileSync(path.join(destination, 'package.json'), 'utf8'))
+  assert.equal(plugin.peerDependencies[peer], selected)
+  assert.equal(plugin.dsh.client.platform, 'web')
+  for (const name of modules) assert.equal(fs.readFileSync(path.join(destination, 'lib', name), 'utf8'), `// 新模块 ${name}`)
+  assert.equal(fs.readFileSync(path.join(destination, 'lib/custom.js'), 'utf8'), '// 保留')
+  const inventory = JSON.parse(fs.readFileSync(path.join(directory, 'inventory.json'), 'utf8'))
+  assert.equal(inventory.filter(file => file.endsWith('shell.mjs')).length, 1)
+  assert.equal(fingerprint(directory, inventory).sha256, ready.sha256)
+  const renames = t.mock.method(fs, 'renameSync')
+  assert.equal(manager.verify(selected).sha256, ready.sha256)
+  assert.equal(renames.mock.callCount(), 0)
+  renames.mock.restore()
+  emit(source, 'lib/shell.mjs', '// 第二版')
+  emit(destination, 'lib/shell.mjs', '// 未授权改动')
+  assert.throws(() => manager.verify(selected), /HARNESS_INTEGRITY_INVALID/u)
+  emit(destination, 'lib/shell.mjs', '// 新模块 shell.mjs')
+  assert.notEqual(manager.verify(selected).sha256, ready.sha256)
+  assert.equal(fs.readFileSync(path.join(destination, 'lib/shell.mjs'), 'utf8'), '// 第二版')
+})
+
+test('多文件刷新中断后只续写已校验的事务，完成后再同步新 APK', t => {
+  for (const step of ['rpc.mjs', 'index.js', 'inventory.json']) {
+    const { manager, directory, selected, source, destination } = installedBridge(t)
+    const rename = fs.renameSync
+    const interrupted = t.mock.method(fs, 'renameSync', (from, to) => {
+      rename(from, to)
+      if (path.basename(to) === step) throw new Error('interrupted')
+    })
+    assert.throws(() => manager.verify(selected), /interrupted/u)
+    interrupted.mock.restore()
+    emit(source, 'lib/host.mjs', '// 第三版')
+    emit(destination, 'lib/rpc.mjs', '// 未授权改动')
+    assert.throws(() => manager.verify(selected), /HARNESS_INTEGRITY_INVALID/u)
+    emit(destination, 'lib/rpc.mjs', '// 新模块 rpc.mjs')
+    const ready = manager.verify(selected)
+    assert.equal(ready.pendingBridge, undefined)
+    assert.equal(fs.readFileSync(path.join(destination, 'lib/host.mjs'), 'utf8'), '// 第三版')
+    assert.equal(manager.verify(selected).sha256, ready.sha256)
+  }
+})
+
+test('设备桥依赖不兼容、内置模块不全或目录越界时，保留旧版副本和外部文件', t => {
+  for (const mode of ['incompatible', 'incomplete', 'linked']) {
+    const { manager, selected, root, source, destination } = installedBridge(t, { compatible: mode !== 'incompatible' })
+    if (mode === 'incomplete') fs.unlinkSync(path.join(source, 'lib/host.mjs'))
+    if (mode === 'linked') {
+      const outside = path.join(root, 'outside')
+      fs.renameSync(path.join(destination, 'lib'), outside)
+      fs.symlinkSync(outside, path.join(destination, 'lib'), 'junction')
+      assert.throws(() => manager.verify(selected), /HARNESS_PATH_INVALID/u)
+    } else manager.verify(selected)
+    assert.equal(fs.readFileSync(path.join(destination, 'lib/index.js'), 'utf8'), '// 旧入口')
+    assert.equal(fs.existsSync(path.join(destination, 'lib/shell.mjs')), false)
+  }
+})
+
 test('复制设备桥按实际依赖位置比对：支持旧 pnpm 隔离布局，拒绝被不同的嵌套副本遮蔽', t => {
   const bridge = '@deepseek-harness/dsh-mobile-shizuku'
   const peer = '@deepseek-ai/dsh-tools'

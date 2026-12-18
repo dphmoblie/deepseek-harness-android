@@ -937,6 +937,10 @@ class MobileRuntimeController(
         supervisor.access()
     }
 
+    /** 停止请求、长操作或运行周期切换后，助理不得再把旧页面挂到其他应用上方。 */
+    internal fun canDisplayAssistant(access: HarnessAccess, epoch: Long): Boolean =
+        !closed.get() && !operations.isActive() && currentStartEpoch() == epoch && supervisor.stillOwnsAccess(access)
+
     /**
      * Read and publish the current one-cycle access while holding the runtime lock. A caller
      * must use this for a launch so stop/restart cannot slip between reading the token and

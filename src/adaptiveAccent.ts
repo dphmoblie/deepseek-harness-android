@@ -9,6 +9,8 @@
  * 它把 Blob 拆成 ImageData 后立刻交回给纯函数，测试只驱动纯函数即可。
  */
 
+import { isCardBorderEffect, isCardBorderSpeed, type CardBorderEffect, type CardBorderSpeed } from './appearance'
+
 /** 强调色来源：预置色板 / 用户指定 / 从背景自适应。三者互斥，各自独立存储。 */
 export type AccentSource = 'default' | 'custom' | 'adaptive'
 
@@ -66,6 +68,15 @@ export interface SyncedTheme {
    * 中间崩溃就会出现「开关说开了、页面却没有地址」这种半截状态。
    */
   syncBackground: boolean
+  /**
+   * DSH 页面同步的卡片/输入框边框动效模式（受控枚举）。
+   * 老记录没有该字段时按 `'frost'` 迁移，保持既有静谧外观不变。
+   */
+  borderEffect?: CardBorderEffect
+  /** DSH 页面同步的边框光效强度（20..100%，整数）；老记录缺省按 75 迁移。 */
+  borderGlowIntensity?: number
+  /** DSH 页面同步的边框呼吸/流光节奏（受控枚举）；老记录缺省按 `'normal'` 迁移。 */
+  borderSpeed?: CardBorderSpeed
 }
 
 export interface AccentSync {
@@ -328,6 +339,19 @@ export function validateSyncedTheme(value: unknown): SyncedTheme {
   if (typeof rightPanelOpacity !== 'number' || !Number.isInteger(rightPanelOpacity) || rightPanelOpacity < 0 || rightPanelOpacity > 100) {
     throw new Error('同步主题参数无效')
   }
+  // 边框光效同步字段：老记录按静谧微霜 + 75% + 标准迁移，新记录严格走白名单与整数范围校验。
+  const borderEffect = data.borderEffect === undefined ? 'frost' : data.borderEffect
+  if (!isCardBorderEffect(borderEffect)) {
+    throw new Error('同步主题参数无效')
+  }
+  const borderGlowIntensity = data.borderGlowIntensity === undefined ? 75 : data.borderGlowIntensity
+  if (typeof borderGlowIntensity !== 'number' || !Number.isInteger(borderGlowIntensity) || borderGlowIntensity < 20 || borderGlowIntensity > 100) {
+    throw new Error('同步主题参数无效')
+  }
+  const borderSpeed = data.borderSpeed === undefined ? 'normal' : data.borderSpeed
+  if (!isCardBorderSpeed(borderSpeed)) {
+    throw new Error('同步主题参数无效')
+  }
   return {
     mode: data.mode,
     accent: data.accent,
@@ -338,6 +362,9 @@ export function validateSyncedTheme(value: unknown): SyncedTheme {
     sidebarOpacity,
     rightPanelOpacity,
     syncBackground: syncBackground === true,
+    borderEffect,
+    borderGlowIntensity,
+    borderSpeed,
   }
 }
 

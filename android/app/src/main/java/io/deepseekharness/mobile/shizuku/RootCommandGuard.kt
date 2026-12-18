@@ -18,7 +18,7 @@ import java.util.Locale
  *      `danger-full-access` 时尊重 dsh 直接放行）；
  *    - [RiskTier.HIGH]：整机级高危（电源、关 SELinux、停系统服务、写核心分区、改系统属性存储、
  *      嵌套 `su -c`/`adb shell`）。需在 dsh 询问（若非 `never`）并经 Android 宿主 App 页确认；
- *    - [RiskTier.CRITICAL]：不可逆变砖/数据销毁红线（刷机、`fastboot`、`/dev/block` 读写、
+ *    - [RiskTier.CRITICAL]：敏感底层访问与破坏性操作（刷机、`fastboot`、`/dev/block` 读写、
  *      `rm -rf /data` 等数据销毁、`/dev/mem`/`/proc/kcore`）。**不再硬拦截**，但**必须打开
  *      App 极危警告页**展示完整脚本并经用户强确认后才允许执行，访客侧不可自行绕过。
  * 3. 多条规则同时命中时永远按**最高风险档**定级（`CRITICAL > HIGH > ELEVATED > LOW`），
@@ -64,8 +64,16 @@ object RootCommandGuard {
         /** dsh 询问（若非 `never`）+ Android 宿主 App 页确认（不可被访客绕过）。 */
         HOST_CONFIRM("host_confirm"),
 
-        /** 不可逆极危红线：必须打开 App 极危警告页并强确认（不可被访客绕过）。 */
+        /** 必须打开 App 极危警告页并强确认（不可被访客绕过）。 */
         APP_WARNING("app_warning"),
+    }
+
+    /** 仅描述脚本中能辨认的操作，不参与权限校验、审批路由或执行授权。 */
+    enum class Impact(val wireValue: String) {
+        REVIEW("review"),
+        SENSITIVE_READ("sensitive_read"),
+        DEVICE_WRITE("device_write"),
+        DATA_LOSS("data_loss"),
     }
 
     /** 一次静态分类的完整结论。 */
@@ -82,9 +90,14 @@ object RootCommandGuard {
         val bypassSandboxWrapper: Boolean,
         /** 命中的高危类别（去重且按严重度排序），供 Shizuku 权限检查使用。 */
         val categories: List<HighRiskCategory> = emptyList(),
+        val impact: Impact = Impact.REVIEW,
     ) {
         val requiresHostConfirm: Boolean
             get() = route == ApprovalRoute.HOST_CONFIRM || route == ApprovalRoute.APP_WARNING
+
+        /** 桥接错误只回传固定动作名。命中片段留给本机确认页，不带入模型回执。 */
+        internal val triggerDescription: String
+            get() = (if (impact == Impact.SENSITIVE_READ) "只读查询：" else "") + actions.joinToString("、")
     }
 
     /** 一条规则：`action` 为显示用动作名，`category` 对应 Shizuku 权限，`pattern` 作用于归一化文本。 */
@@ -93,6 +106,7 @@ object RootCommandGuard {
         val category: HighRiskCategory,
         val pattern: Regex,
         val unconfinedCaps: Boolean = false,
+        val impact: Impact = Impact.REVIEW,
     )
 
     /** 核心分区：这些路径改可写或删改等于突破只读保护。 */
@@ -142,9 +156,9 @@ object RootCommandGuard {
     private val ANSI_C_QUOTE = Regex("""\$'[^'\r\n]{1,64}'""")
 
     /**
-     * Tier 3 · 不可逆变砖 / 数据销毁红线。Root 执行须由用户在 App 极危警告页强确认。
+     * Tier 3 · 敏感底层访问与破坏性操作。Root 执行须由用户在 App 极危警告页强确认。
      *
-     * 少数极高危词（fastboot、mkfs、块设备等）保留全位置匹配：正常脚本几乎不会作为普通文本出现。
+     * 全位置匹配可以命中参数或查询文本，规则名只报告匹配依据，不据此推断已写入。
      */
     private val CRITICAL_RULES: List<Rule> = listOf(
         Rule(
@@ -154,7 +168,7 @@ object RootCommandGuard {
             unconfinedCaps = true,
         ),
         Rule(
-            "调用刷写工具",
+            "匹配到刷写工具名称",
             HighRiskCategory.BLOCK_FLASH_MEMORY_RAW,
             Regex("""\b(fastboot|fastbootd|flash_erase|flash_image|blkdiscard)\b"""),
             unconfinedCaps = true,
@@ -164,39 +178,40 @@ object RootCommandGuard {
             HighRiskCategory.BLOCK_FLASH_MEMORY_RAW,
             Regex(command("adb") + """\s+sideload\b"""),
             unconfinedCaps = true,
+            impact = Impact.DEVICE_WRITE,
         ),
         Rule(
-            "第三方刷机工具",
+            "匹配到第三方刷机工具名称",
             HighRiskCategory.BLOCK_FLASH_MEMORY_RAW,
             Regex("""\b(mtkclient|edl|odin|heimdall)\b"""),
             unconfinedCaps = true,
         ),
         Rule(
-            "擦除分区数据",
+            "匹配到分区擦除指令",
             HighRiskCategory.SYSTEM_DATA_DESTRUCTION,
             Regex("""\bwipe\s+(data|cache|system)\b"""),
             unconfinedCaps = true,
         ),
         Rule(
-            "用 fastboot 擦除",
+            "匹配到 fastboot 擦除参数",
             HighRiskCategory.SYSTEM_DATA_DESTRUCTION,
             Regex("""\bfastboot\b[^|;&]{0,20}\s-w\b"""),
             unconfinedCaps = true,
         ),
         Rule(
-            "改分区表或格式化",
+            "匹配到分区或文件系统工具名称",
             HighRiskCategory.BLOCK_FLASH_MEMORY_RAW,
             Regex("""\b(parted|sfdisk|sgdisk|fdisk|mke2fs|mkfs(\.[a-z0-9]+)?|tune2fs|make_ext4fs)\b"""),
             unconfinedCaps = true,
         ),
         Rule(
-            "块设备低级操作",
+            "匹配到块设备工具名称",
             HighRiskCategory.BLOCK_FLASH_MEMORY_RAW,
             Regex("""\b(blockdev|mknod)\b"""),
             unconfinedCaps = true,
         ),
         Rule(
-            "直写物理块设备",
+            "输出操作涉及块设备路径",
             HighRiskCategory.BLOCK_FLASH_MEMORY_RAW,
             // `/dev//block`、`/dev/../dev/block` 这类多斜杠或绕路写法一并命中。
             Regex("""(>|of\s*=|tee\s+)[^|;&]*/(dev|by-name)/{1,}(block|disk|mmcblk|nvme|sd[a-z]|ufs)"""),
@@ -209,7 +224,7 @@ object RootCommandGuard {
             unconfinedCaps = true,
         ),
         Rule(
-            "读写块设备",
+            "访问块设备路径",
             HighRiskCategory.BLOCK_FLASH_MEMORY_RAW,
             Regex(
                 command("(?:cat|dd|cp|mv|install|base64|strings|xxd|hexdump|debugfs|e2fsck|fsck|resize2fs|lpmake)") +
@@ -235,16 +250,19 @@ object RootCommandGuard {
             HighRiskCategory.SYSTEM_DATA_DESTRUCTION,
             Regex(command("(?:rm|unlink|rmdir)") + """[^|;&]*\s/+(?:\s|$|[;|&)])"""),
             unconfinedCaps = true,
+            impact = Impact.DATA_LOSS,
         ),
         Rule(
             "删除数据根",
             HighRiskCategory.SYSTEM_DATA_DESTRUCTION,
             Regex(command("(?:rm|unlink|rmdir)") + """[^|;&]*\s/data/?\s*(?:$|[;|&)])"""),
+            impact = Impact.DATA_LOSS,
         ),
         Rule(
             "删除数据通配",
             HighRiskCategory.SYSTEM_DATA_DESTRUCTION,
             Regex(command("(?:rm|unlink|rmdir)") + """[^|;&]*\s/data/\*"""),
+            impact = Impact.DATA_LOSS,
         ),
         Rule(
             "删除时使用不确定路径",
@@ -255,6 +273,7 @@ object RootCommandGuard {
                 command("(?:rm|unlink|rmdir)") +
                     """[^|;&]*\s(?:\$|`|/(?:\$|`|[*?]|\[|data/(?:\.\.?(?:/|$)|/{2,})))""",
             ),
+            impact = Impact.DATA_LOSS,
         ),
         Rule(
             "删除系统数据",
@@ -263,11 +282,13 @@ object RootCommandGuard {
                 command("(?:rm|unlink|rmdir)") +
                     """[^|;&]*\s/data/$CORE_DATA_SUBDIRS(?:\s|/|$|[;|&)])""",
             ),
+            impact = Impact.DATA_LOSS,
         ),
         Rule(
             "删除内置存储根",
             HighRiskCategory.SHARED_STORAGE_DELETE,
             Regex(command("(?:rm|unlink|rmdir)") + """[^|;&]*\s/$SHARED_STORAGE_PREFIX/?\s*(?:$|[;|&)])"""),
+            impact = Impact.DATA_LOSS,
         ),
         Rule(
             "删除内置存储关键目录或通配",
@@ -276,6 +297,7 @@ object RootCommandGuard {
                 command("(?:rm|unlink|rmdir|shred|truncate)") +
                     """[^|;&]*\s/$SHARED_STORAGE_PREFIX/(?:[^\s|;&]*(?:[*?]|\[)|(?:dcim|pictures|download|documents|movies|music)\b)""",
             ),
+            impact = Impact.DATA_LOSS,
         ),
         Rule(
             "批量删除",
@@ -285,6 +307,7 @@ object RootCommandGuard {
                 command("find") +
                     """[^|;&]*\s/data(?!/local/tmp(?:/|\s|$|[;|&)])|/adb/modules(?:/|\s|$|[;|&)]))\b[^|;&]*\s-(?:delete\b|(?:exec|ok)(?:dir)?\s+(?:\S+/)?(?:rm|unlink|rmdir|shred|truncate)\b)""",
             ),
+            impact = Impact.DATA_LOSS,
         ),
         Rule(
             "批量删除",
@@ -293,9 +316,10 @@ object RootCommandGuard {
                 command("find") +
                     """[^|;&]*\s/$SHARED_STORAGE_PREFIX\b[^|;&]*\s-(?:delete\b|(?:exec|ok)(?:dir)?\s+(?:\S+/)?(?:rm|unlink|rmdir|shred|truncate)\b)""",
             ),
+            impact = Impact.DATA_LOSS,
         ),
         Rule(
-            "覆写系统数据",
+            "输出或覆写操作涉及系统数据目录",
             HighRiskCategory.SYSTEM_DATA_DESTRUCTION,
             Regex(
                 command("(?:shred|truncate)") +
@@ -304,7 +328,7 @@ object RootCommandGuard {
             ),
         ),
         Rule(
-            "覆盖系统数据",
+            "复制、移动或链接操作涉及系统数据目录",
             HighRiskCategory.SYSTEM_DATA_DESTRUCTION,
             Regex(
                 command("(?:cp|mv|install|dd|ln)") +
@@ -313,7 +337,7 @@ object RootCommandGuard {
         ),
         // ---- 物理内存 ----
         Rule(
-            "物理内存",
+            "涉及物理内存或内核映像路径",
             HighRiskCategory.BLOCK_FLASH_MEMORY_RAW,
             Regex("""(/dev/mem|/dev/kmem|/proc/kcore)\b"""),
             unconfinedCaps = true,
@@ -499,7 +523,7 @@ object RootCommandGuard {
             unconfinedCaps = true,
         ),
         Rule(
-            "镜像或设备直写工具",
+            "镜像、设备工具或输出参数",
             HighRiskCategory.RAW_DEVICE_IMAGE_TOOL,
             Regex(command("(?:dd|losetup|dmsetup)") + """|\bof\s*="""),
             unconfinedCaps = true,
@@ -562,6 +586,84 @@ object RootCommandGuard {
         ),
     )
 
+    private const val BLOCK_PATH = """/dev/(?:block|disk|mmcblk|nvme|sd[a-z]|ufs)"""
+    private const val MEMORY_PATH = """(?:/dev/k?mem|/proc/kcore)"""
+    private val OUTPUT_TARGET = """(?:>>?\s*|""" + command("dd") + """[^|;&]*\sof\s*=\s*|""" +
+        command("tee") + """\s+(?:-a\s+)?)"""
+
+    // 只细化已命中的类别，绝不增加或删除权限项。输出目标必须紧跟操作符，不能跨过输入参数。
+    private val WRITE_DETAILS = listOf(
+        Rule(
+            "写入物理块设备", HighRiskCategory.BLOCK_FLASH_MEMORY_RAW,
+            Regex("""$OUTPUT_TARGET$BLOCK_PATH|""" + command("(?:cp|mv|install)") +
+                """[^|;&]*\s$BLOCK_PATH[^\s;|&]*$TRAILING_REDIRS"""),
+            impact = Impact.DEVICE_WRITE,
+        ),
+        Rule(
+            "写入物理内存", HighRiskCategory.BLOCK_FLASH_MEMORY_RAW,
+            Regex("""$OUTPUT_TARGET$MEMORY_PATH\b"""),
+            impact = Impact.DEVICE_WRITE,
+        ),
+        Rule(
+            "刷写、擦除或格式化分区", HighRiskCategory.BLOCK_FLASH_MEMORY_RAW,
+            Regex(command("(?:fastboot|fastbootd)") + """(?:\s+-s\s+[^;|&\s]+)?\s+(?:flash|erase|format|-w)\b|""" +
+                command("""(?:flash_erase|flash_image|blkdiscard|mke2fs|mkfs(?:\.[a-z0-9]+)?|make_ext4fs)""") +
+                """[^;|&]*\s$BLOCK_PATH"""),
+            impact = Impact.DEVICE_WRITE,
+        ),
+        Rule(
+            "擦除或覆盖系统数据", HighRiskCategory.SYSTEM_DATA_DESTRUCTION,
+            Regex(command("wipe") + """\s+(?:data|cache|system)\b|""" +
+                """$OUTPUT_TARGET/data/$CORE_DATA_SUBDIRS\b|""" +
+                command("(?:cp|mv|install|ln|shred|truncate)") +
+                """[^|;&]*\s/data/$CORE_DATA_SUBDIRS(?:/[^\s;|&]*)?$TRAILING_REDIRS"""),
+            impact = Impact.DATA_LOSS,
+        ),
+    )
+
+    // 只对完整、参数受限的查询给出读取提示。不能从命令开头或没有发现写入推导出整段只读。
+    private val READ_COMMANDS = listOf(
+        "查询块设备属性" to Regex("""blockdev --get(?:ro|size|size64|sz|ss|pbsz|bsz|iomin|ioopt|alignoff) $BLOCK_PATH[\w./-]*"""),
+        "查询分区表" to Regex("""(?:fdisk|sfdisk|parted) (?:-l|--list)(?: $BLOCK_PATH[\w./-]*)?"""),
+        "查询 fastboot 设备信息" to Regex("""fastboot (?:devices(?: -l)?|getvar [\w.:-]+)"""),
+        "查询挂载信息" to Regex("""mount(?: -[lv])?"""),
+    )
+    private val READ_SOURCE = Regex(
+        """(?:cat|base64|strings|hexdump|xxd)(?: -(?:[bCeEnstuvx]+|[lns] ?\d+|-)){0,6} (\S+)""",
+    )
+    private val BLOCK_INPUT = Regex("""$BLOCK_PATH[\w./-]*""")
+    private val MEMORY_INPUT = Regex(MEMORY_PATH)
+    private val QUOTED_PATH = Regex("""(["'])(/[\w./-]+)\1""")
+    private val DD_READ_OPTION = Regex("""(?:(?:bs|ibs|obs|count|skip)=\d+[kKmMgG]?|status=none|of=/dev/null)""")
+    private val READ_FILTER = Regex("""(?:head|tail|wc|grep|cut|sha256sum|md5sum|hexdump|strings)(?: [\w./:+-]+){0,12}""")
+    private val TOOL_PREFIX = Regex("""^$COMMAND_PREFIX""")
+    private val NULL_REDIRECT = Regex("""(?:^| )[012]?>\s*/dev/null(?= |$)""")
+
+    private fun readAction(script: String): String? {
+        val text = script.trim()
+        if (text.any { it in "\n\r;`$&()\\" }) return null
+        val stages = text.split('|').map { stage ->
+            stage.trim().replace(WHITESPACE, " ").replace(QUOTED_PATH, "$2")
+                .replace(NULL_REDIRECT, "").trim().replaceFirst(TOOL_PREFIX, "")
+        }
+        if (stages.drop(1).any { !READ_FILTER.matches(it) }) return null
+        val cmd = stages.first()
+        READ_COMMANDS.firstOrNull { it.second.matches(cmd) }?.let { return it.first }
+        val source = if (cmd.startsWith("dd ")) {
+            val args = cmd.substring(3).split(' ')
+            val input = args.singleOrNull { it.startsWith("if=") } ?: return null
+            if (args.any { it != input && !DD_READ_OPTION.matches(it) }) return null
+            input.removePrefix("if=")
+        } else {
+            READ_SOURCE.matchEntire(cmd)?.groupValues?.get(1) ?: return null
+        }
+        return when {
+            BLOCK_INPUT.matches(source) -> "读取块设备"
+            MEMORY_INPUT.matches(source) -> "读取物理内存或内核映像"
+            else -> null
+        }
+    }
+
     /**
      * 对待执行的 Root 脚本做分级评估（唯一规则真源）。
      *
@@ -598,9 +700,18 @@ object RootCommandGuard {
         }
 
         val allOrdered = criticalMatches + highMatches + elevatedMatches
-        val actions = allOrdered.map { it.first.action }.distinct().take(MAX_REPORTED_ACTIONS)
         val categories = allOrdered.map { it.first.category }.distinct()
-        val snippet = primaryMatches.firstOrNull()?.second?.take(MAX_SNIPPET_CHARS).orEmpty()
+        // 先检查全部命中，再裁剪展示列表。读写混合时优先展示写入/删除及其对应片段。
+        val writes = if (tier == RiskTier.CRITICAL) {
+            matchRules(effective, WRITE_DETAILS).filter { it.first.category in categories } +
+                criticalMatches.filter { it.first.impact != Impact.REVIEW }
+        } else emptyList()
+        val read = if (writes.isEmpty() && categories.isNotEmpty()) readAction(script) else null
+        val impact = writes.firstOrNull()?.first?.impact ?: if (read != null) Impact.SENSITIVE_READ else Impact.REVIEW
+        val actions = if (read != null) listOf(read) else {
+            (writes + allOrdered).map { it.first.action }.distinct().take(MAX_REPORTED_ACTIONS)
+        }
+        val snippet = (writes.firstOrNull() ?: primaryMatches.firstOrNull())?.second?.take(MAX_SNIPPET_CHARS).orEmpty()
         val needsUnconfinedCaps = tier == RiskTier.HIGH ||
             tier == RiskTier.CRITICAL ||
             allOrdered.any { it.first.unconfinedCaps }
@@ -614,6 +725,7 @@ object RootCommandGuard {
             needsUnconfinedCaps = needsUnconfinedCaps,
             bypassSandboxWrapper = bypassSandboxWrapper,
             categories = categories,
+            impact = impact,
         )
     }
 
@@ -622,23 +734,14 @@ object RootCommandGuard {
      */
     fun verifyShizukuPermitted(script: String, permissions: HighRiskPermissions): Assessment {
         val assessment = classify(script)
-        if (assessment.categories.isNotEmpty()) {
-            val action = assessment.actions.firstOrNull() ?: "高危文件或命令操作"
-            if (!permissions.enabled) {
-                val cats = assessment.categories.joinToString("、") { it.title }
-                throw RuntimeFailure(
-                    "ROOT_SECURITY_VIOLATION",
-                    "Shizuku 命令被安全护栏拦截：$action（AI 高危操作控制总开关已关闭，涉及细分项：$cats；命中片段: ${assessment.snippet}）",
-                )
-            }
-            val blockedCategories = assessment.categories.filterNot { permissions.isCategoryEnabled(it) }
-            if (blockedCategories.isNotEmpty()) {
-                val cats = blockedCategories.joinToString("、") { it.title }
-                throw RuntimeFailure(
-                    "ROOT_SECURITY_VIOLATION",
-                    "Shizuku 命令被安全护栏拦截：$action（未开启高危权限细分开关：$cats；命中片段: ${assessment.snippet}）",
-                )
-            }
+        val blocked = assessment.categories.filterNot(permissions::isAllowed)
+        if (blocked.isNotEmpty()) {
+            val reason = if (permissions.enabled) "未开启高危权限细分开关" else "AI 高危操作控制总开关已关闭"
+            val settings = blocked.joinToString("、") { "「${it.title}」" }
+            throw RuntimeFailure(
+                "ROOT_SECURITY_VIOLATION",
+                "Shizuku 命令被安全护栏拦截，未执行。本次操作：${assessment.triggerDescription}。$reason。对应设置项：$settings。",
+            )
         }
         return assessment
     }
@@ -651,10 +754,9 @@ object RootCommandGuard {
     fun verifySafe(script: String, profile: Profile = Profile.STRICT) {
         val assessment = classify(script, profile)
         if (assessment.route == ApprovalRoute.ALLOW) return
-        val action = assessment.actions.firstOrNull() ?: "高风险根命令"
         throw RuntimeFailure(
             "ROOT_SECURITY_VIOLATION",
-            "根命令被安全护栏拦截或需确认：$action（命中片段: ${assessment.snippet}）",
+            "根命令被安全护栏拦截，需确认后才能执行。触发原因：${assessment.triggerDescription}。",
         )
     }
 

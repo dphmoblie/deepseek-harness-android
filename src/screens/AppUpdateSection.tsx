@@ -256,7 +256,7 @@ export function AppUpdateSection({ loadUpdate, loadLocalUpdate, setUpdateChannel
       </div>
 
       <p className="settings-note">{t("仅更新应用本体（APK），已安装的 Ubuntu 运行环境保持不变。")}</p>
-      <p className="settings-note">{t("更新运行环境请前往「设置 → Ubuntu 运行时」，可在线选择版本。")}</p>
+      <p className="settings-note">{t("更新运行环境请前往「设置 → 版本管理 → Ubuntu 运行时」，可在线选择版本。")}</p>
 
       {loading && state === null && <p className="harness-log-state">{t("正在读取应用版本…")}</p>}
 

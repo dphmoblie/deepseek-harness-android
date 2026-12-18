@@ -20,9 +20,9 @@ import java.nio.file.attribute.PosixFilePermissions
  * `token=` 的地址，就会把外置浏览器送到 dsh 的 401 页。因此每次启动前都把 APK 里的
  * 预载原子替换到当前运行时，保证宿主侧修复不依赖用户先重装/升级运行环境。
  *
- * 同样刷新任务信号模块，使已安装 rootfs 也能向新版 APK 上报轮次开始与结束。
- * 常规刷新只改两个固定文件。兼容补丁仅在精确匹配旧版 dsh-app-boot 时原子替换第三个固定文件。
- * 不改 manifest、不动 rootfs 链接，也不触碰运行时摘要。
+ * 同样刷新设备插件支持模块，使已安装 rootfs 可使用新版任务信号和协同面板。
+ * 常规刷新限定在下列固定路径，启动兼容补丁仅处理精确匹配的旧版 dsh-app-boot。
+ * 运行时清单、摘要和 rootfs 链接由运行时管理器维护。
  * 目标必须是普通文件；临时文件与目标同目录，写入并 fsync 后再原子替换。
  */
 internal object MobileAuthPreload {
@@ -32,8 +32,28 @@ internal object MobileAuthPreload {
     const val TURN_SIGNAL_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/turn-signal.js"
     const val PTY_GUARD_ASSET_PATH = "support/mobile-pty-guard.js"
     const val PTY_GUARD_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/pty-guard.js"
+    const val SESSION_ERROR_REPORTER_ASSET_PATH = "support/mobile-session-error-reporter.js"
+    const val SESSION_ERROR_REPORTER_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/session-error-reporter.js"
     const val DEVICE_PLUGIN_INDEX_ASSET_PATH = "support/mobile-shizuku-index.js"
     const val DEVICE_PLUGIN_INDEX_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/index.js"
+    const val DEVICE_PLUGIN_PACKAGE_ASSET_PATH = "support/mobile-shizuku-package.json"
+    const val DEVICE_PLUGIN_PACKAGE_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/package.json"
+    const val COMPANION_HANDOFF_ASSET_PATH = "support/mobile-companion-handoff.mjs"
+    const val COMPANION_HANDOFF_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/companion-handoff.mjs"
+    const val COMPANION_GATEWAY_ASSET_PATH = "support/mobile-companion-gateway.mjs"
+    const val COMPANION_GATEWAY_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/companion-gateway.mjs"
+    const val COMPANION_HOST_ASSET_PATH = "support/host.mjs"
+    const val COMPANION_HOST_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/host.mjs"
+    const val COMPANION_RPC_ASSET_PATH = "support/rpc.mjs"
+    const val COMPANION_RPC_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/rpc.mjs"
+    const val COMPANION_SESSIONS_ASSET_PATH = "support/sessions.mjs"
+    const val COMPANION_SESSIONS_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/sessions.mjs"
+    const val COMPANION_SHELL_ASSET_PATH = "support/shell.mjs"
+    const val COMPANION_SHELL_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/shell.mjs"
+    const val COMPANION_WORKSPACES_ASSET_PATH = "support/workspaces.mjs"
+    const val COMPANION_WORKSPACES_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/workspaces.mjs"
+    const val COMPANION_CLIENT_ASSET_PATH = "support/mobile-companion-client.js"
+    const val COMPANION_CLIENT_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/lib/companion-client.js"
 
     const val DSH_APP_BOOT_COMPAT_ASSET_PATH = "support/dsh-app-boot-patched.js"
     private const val OLD_BOOT_BYTES = 227100
@@ -80,19 +100,62 @@ internal object MobileAuthPreload {
         install(root, GUEST_PATH, "认证预载", openAsset)
     }
 
-    fun installTurnSignal(root: File, openAsset: () -> InputStream) {
-        install(root, TURN_SIGNAL_GUEST_PATH, "任务信号模块", openAsset)
+    // 先更新依赖，最后才发布指向新模块的入口和清单。每个诊断码均来自固定表。
+    private data class PluginAsset(val asset: String, val guest: String, val reason: String)
+    private val pluginAssets = listOf(
+        PluginAsset(TURN_SIGNAL_ASSET_PATH, TURN_SIGNAL_GUEST_PATH, "turn-signal"),
+        PluginAsset(PTY_GUARD_ASSET_PATH, PTY_GUARD_GUEST_PATH, "pty-guard"),
+        PluginAsset(SESSION_ERROR_REPORTER_ASSET_PATH, SESSION_ERROR_REPORTER_GUEST_PATH, "session-error-reporter"),
+        PluginAsset(COMPANION_HANDOFF_ASSET_PATH, COMPANION_HANDOFF_GUEST_PATH, "companion-handoff"),
+        PluginAsset(COMPANION_RPC_ASSET_PATH, COMPANION_RPC_GUEST_PATH, "companion-rpc"),
+        PluginAsset(COMPANION_SESSIONS_ASSET_PATH, COMPANION_SESSIONS_GUEST_PATH, "companion-sessions"),
+        PluginAsset(COMPANION_WORKSPACES_ASSET_PATH, COMPANION_WORKSPACES_GUEST_PATH, "companion-workspaces"),
+        PluginAsset(COMPANION_SHELL_ASSET_PATH, COMPANION_SHELL_GUEST_PATH, "companion-shell"),
+        PluginAsset(COMPANION_HOST_ASSET_PATH, COMPANION_HOST_GUEST_PATH, "companion-host"),
+        PluginAsset(COMPANION_GATEWAY_ASSET_PATH, COMPANION_GATEWAY_GUEST_PATH, "companion-gateway"),
+        PluginAsset(COMPANION_CLIENT_ASSET_PATH, COMPANION_CLIENT_GUEST_PATH, "companion-client"),
+        PluginAsset(DEVICE_PLUGIN_INDEX_ASSET_PATH, DEVICE_PLUGIN_INDEX_GUEST_PATH, "device-plugin-index"),
+        PluginAsset(DEVICE_PLUGIN_PACKAGE_ASSET_PATH, DEVICE_PLUGIN_PACKAGE_GUEST_PATH, "device-plugin-package"),
+    )
+    private data class Change(val item: PluginAsset, val content: ByteArray, val previous: ByteArray?)
+
+    /** 所有资源和目标先过校验。可恢复的写入失败按逆序恢复旧模块，避免发布不完整的面板。 */
+    @Synchronized
+    fun refreshDevicePlugin(root: File, openAsset: (String) -> InputStream, onFailure: (String) -> Unit) {
+        val changes = mutableListOf<Change>()
+        var complete = true
+        for (item in pluginAssets) {
+            try {
+                val target = checkedTarget(root, item.guest, "设备插件")
+                val content = readAssetBytes("设备插件") { openAsset(item.asset) }
+                if (content.isEmpty()) throw RuntimeFailure("RUNTIME_CONFIG_FAILED", "设备插件资源为空")
+                val previous = if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    readAssetBytes("原设备插件") { Files.newInputStream(target, LinkOption.NOFOLLOW_LINKS) }
+                } else null
+                if (!content.contentEquals(previous)) changes += Change(item, content, previous)
+            } catch (_: RuntimeFailure) {
+                complete = false
+                onFailure(item.reason)
+            }
+        }
+        if (!complete) return
+        for ((index, change) in changes.withIndex()) {
+            try {
+                replaceAtomically(checkedTarget(root, change.item.guest, "设备插件"), change.content, "设备插件")
+            } catch (_: RuntimeFailure) {
+                onFailure(change.item.reason)
+                // 无法恢复时由启动流程报错，下一次启动会重新检查全部固定文件。
+                for (prior in changes.take(index).asReversed()) {
+                    val target = checkedTarget(root, prior.item.guest, "设备插件")
+                    if (prior.previous == null) Files.deleteIfExists(target)
+                    else replaceAtomically(target, prior.previous, "原设备插件")
+                }
+                return
+            }
+        }
     }
 
-    fun installPtyGuard(root: File, openAsset: () -> InputStream) {
-        install(root, PTY_GUARD_GUEST_PATH, "PTY 诊断守卫", openAsset)
-    }
-
-    fun installDevicePluginIndex(root: File, openAsset: () -> InputStream) {
-        install(root, DEVICE_PLUGIN_INDEX_GUEST_PATH, "设备工具插件入口", openAsset)
-    }
-
-    private fun install(root: File, guestPath: String, description: String, openAsset: () -> InputStream) {
+    private fun checkedTarget(root: File, guestPath: String, description: String): Path {
         val relative = guestPath.removePrefix("/").split('/')
         var directory = root
         for (part in relative.dropLast(1)) {
@@ -109,6 +172,11 @@ internal object MobileAuthPreload {
             throw RuntimeFailure("RUNTIME_CONFIG_FAILED", "运行时${description}目标不是普通文件")
         }
 
+        return targetPath
+    }
+
+    private fun install(root: File, guestPath: String, description: String, openAsset: () -> InputStream) {
+        val targetPath = checkedTarget(root, guestPath, description)
         val content = readAssetBytes(description, openAsset)
         if (hasSameContent(targetPath, content)) {
             runCatching {

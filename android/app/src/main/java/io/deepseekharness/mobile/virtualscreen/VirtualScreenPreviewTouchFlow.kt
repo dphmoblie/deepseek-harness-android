@@ -129,6 +129,7 @@ internal class VirtualScreenPreviewTouchFlow(
 
     /** 这次手势是否已经改判为拖窗。 */
     private var dragActive = false
+    val isDragging: Boolean get() = dragActive
 
     /** 上一次真的发出拖动位置更新的时刻。 */
     private var dragLastAt = 0L

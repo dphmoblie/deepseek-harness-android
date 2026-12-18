@@ -158,7 +158,7 @@ describe('应用背景与卡片', () => {
   })
 
   it('恢复卡片只重置卡片字段，清除背景不改卡片，两个按钮都不嵌在选择器标签里', async () => {
-    const card = { opacity: 62, blur: 12, color: '#115588', controlOpacity: 71 }
+    const card = { ...appearance.DEFAULT_CARD, opacity: 62, blur: 12, color: '#115588', controlOpacity: 71 }
     appearance.saveCard(card)
     render(<AppearanceSettings scope="background" loadBackground={() => Promise.resolve(video())} />)
     await screen.findByText('已选背景，重选将替换')

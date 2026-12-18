@@ -8,6 +8,7 @@ import type { MailboxDirectoryState, MailboxExportResult, MailboxImportResult, M
 import { errorMessage } from '../ui/messages'
 import { storageDirMessage } from '../ui/storageDir'
 import { historyIndex } from '../viewHistory'
+import { WhaleStickerCard } from '../components/WhaleMascot'
 import { MailboxSessionFilter } from './MailboxSessionFilter'
 import './FilesScreen.css'
 
@@ -759,7 +760,7 @@ export function FilesScreen(props: FilesScreenProps) {
             {directory.truncated && !directory.nextCursor && <p className="fm-note">{t('目录内容较多，仅显示部分项目。')}</p>}
             {entries.length === 0 && filteringMailbox && !directory.nextCursor && <p className="fm-note" role="status">{t('当前目录中没有匹配的会话投递文件。')}</p>}
             {entries.length === 0 && !filteringMailbox && <div className="fm-empty">
-              <Folder size={34} /><h2>{t('这个目录还是空的')}</h2><p>{t('新建的文件和上传的文件都会落到 {0}。', displayPath)}</p>
+              <WhaleStickerCard sticker="sleep" size={92} emote="sleep" /><h2>{t('这个目录还是空的')}</h2><p>{t('新建的文件和上传的文件都会落到 {0}。', displayPath)}</p>
               <button type="button" className="button button-primary" disabled={!canAct} onClick={() => askInput('file')}>{t('新建文件')}</button>
               <button type="button" className="button button-secondary" disabled={!canAct} onClick={() => void perform(() => runtimeBridge.uploadManagedFile(managedRoot, path), true)}>{t('从手机上传')}</button>
             </div>}

@@ -9,6 +9,7 @@ import { VirtualScreenSettings } from './components/VirtualScreenSettings'
 import { AutomationRuleForm } from './components/AutomationRuleForm'
 import type { AutomationRuleDefaults } from './components/AutomationRuleForm'
 import { AutomationAppConfigForm } from './components/AutomationAppConfigForm'
+import { AutomationWorkflowPanel } from './components/AutomationWorkflowPanel'
 import { AutomationDisclaimer } from './components/AutomationDisclaimer'
 import { AppDisclaimer } from './components/AppDisclaimer'
 import { HighRiskPermissionsCard } from './components/HighRiskPermissionsCard'
@@ -17,9 +18,21 @@ import { AppBackground } from './components/AppBackground'
 import { LanguageSettings } from './components/LanguageSettings'
 import { AppearanceSettings } from './components/AppearanceSettings'
 import { AppOrientationSettings } from './components/AppOrientationSettings'
+import { SystemAssistantSettings } from './components/SystemAssistantSettings'
+import { OverlayAppearancePanel } from './components/OverlayAppearancePanel'
 import { NavigationBarSetting } from './components/NavigationBarSetting'
 import { SessionManager } from './components/SessionManager'
-import { DiagnosticLogPanel, HarnessLogPanel } from './ui/logs'
+import { DiagnosticLogPanel, FeedbackBundleCard, HarnessLogPanel, IncidentLogPanel } from './ui/logs'
+import { recordBusyBlocked, recordNavigation, reportClientIncident } from './clientDiagnostics'
+import { NoviceHelpDialog, NoviceLaunchGuide, type NoviceHelpTab } from './components/NoviceGuide'
+import {
+  markFirstUseCompleted,
+  readFirstUseCompleted,
+  readNoviceGuideDismissed,
+  subscribeFirstUseGuideState,
+  writeNoviceGuideDismissed,
+} from './firstUseGuideState'
+import { readThemeMode } from './theme'
 import { FilesScreen, type FilesRoot } from './screens/FilesScreen'
 import { AboutSettings } from './screens/AboutSettings'
 import { historyIndex } from './viewHistory'
@@ -32,8 +45,12 @@ import {
   VERSION_PAGE_ICONS, isSettingsView, isSupportPage, matchesSettingsHomeQuery, settingsPageOf,
   type AppView, type SettingsHomeEntry, type SettingsHomeGroup, type SettingsPage,
 } from './settingsDirectory'
-import { lazy, Suspense, type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { DeepSeaAtmosphere, WhaleBootStage, WhaleHeroBadge, WhaleProgressTrack, type WhaleMood } from './components/WhaleMascot'
+import { lazy, Suspense, type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { DeepSeaAtmosphere, WhaleAlertBadge, WhaleBootStage, WhaleHeroBadge, WhaleProgressTrack, WhaleStickerCard, type WhaleMood } from './components/WhaleMascot'
+import { CardCornerSparkles, CardSilkBorder } from './components/CardDecorations'
+import { useCardAppearance } from './appearance'
+import { useVisualEffects } from './visualEffects'
+import { resolveWhaleSticker } from './whaleStickers'
 import { triggerHaptic } from './platform/haptics'
 import { errorMessage, runtimeErrorMessage, type NoticeTone } from './ui/messages'
 import { formatRecordedAt } from './ui/formatTime'
@@ -52,7 +69,9 @@ import {
   AlertTriangle,
   ArrowLeft,
   BellRing,
+  BookOpen,
   Bot,
+  Bug,
   CheckCircle2,
   ChevronRight,
   CloudDownload,
@@ -105,10 +124,11 @@ import { ModelProviderBatchCheck } from './components/ModelProviderBatchCheck'
 import { ApiKeyInput } from './components/ApiKeyInput'
 import { DeviceCapabilityCard } from './components/DeviceCapabilityCard'
 import { CompanionPanel } from './components/CompanionPanel'
+import { CompanionGatewayPanel } from './components/CompanionGatewayPanel'
 import { RootEngineCard } from './components/RootEngineCard'
 import { AppUpdateReminderDialog } from './components/AppUpdateReminderDialog'
 import { useAppUpdateReminder } from './appUpdateReminder'
-import { runtimeBridge } from './platform/native'
+import { nativeCompanion, runtimeBridge } from './platform/native'
 import { Capacitor } from '@capacitor/core'
 import { observeKeyboardInset } from './keyboardInset'
 import { applyShellFontScale, SHELL_FONT_BASELINE_PX } from './shellFont'
@@ -125,6 +145,7 @@ import type {
   AccessibilityAutomationAction,
   AccessibilityAutomationAppConfig,
   AccessibilityAutomationAppConfigDetail,
+  AccessibilityAutomationPackages,
   AccessibilityAutomationRuleInput,
   AccessibilityAutomationRuleWriteMode,
   AccessibilityAutomationRun,
@@ -146,6 +167,7 @@ import type {
   ModelCatalogResult,
   ModelConnectivityResult,
   ModelProviderId,
+  OverlayBallAppearanceUpdate,
   OverlayBallState,
   PageNetworkAccess,
   ProviderApiKeys,
@@ -351,9 +373,19 @@ const EMPTY_DIAGNOSTIC: DiagnosticLogState = {
   retentionDays: DIAGNOSTIC_RETENTION_DEFAULT,
   includeHarnessLog: true,
   harnessLogAvailable: false,
+  incidentLogAvailable: false,
   fileCount: 0,
   totalBytes: 0,
   lastEntryAtMillis: 0,
+}
+
+const FALLBACK_SETTINGS: RuntimeSettings = {
+  manifestUrl: '',
+  manifestSha256: '',
+  keepScreenAwake: true,
+  terminalFontSize: 14,
+  configuredModelProviders: [],
+  pageNetworkAccess: 'app',
 }
 /**
  * 重置确认的考虑时间（秒）。
@@ -507,6 +539,22 @@ function sameSnapshot<T extends object>(previous: T, next: T): boolean {
   return true
 }
 
+/** 完整比较无障碍自动化状态快照：包含总开关、服务连接态与自动白名单，防止轮询丢弃状态变更。 */
+function sameAccessibilityState(
+  previous: AccessibilityAutomationState,
+  next: AccessibilityAutomationState,
+): boolean {
+  return previous.enabled === next.enabled &&
+    previous.whitelistEnabled === next.whitelistEnabled &&
+    previous.passwordConfigured === next.passwordConfigured &&
+    previous.automationRuntime === next.automationRuntime &&
+    previous.serviceStatus === next.serviceStatus &&
+    previous.allowedPackages.length === next.allowedPackages.length &&
+    previous.allowedPackages.every((value, index) => value === next.allowedPackages[index]) &&
+    previous.alwaysAllowedPackages.length === next.alwaysAllowedPackages.length &&
+    previous.alwaysAllowedPackages.every((value, index) => value === next.alwaysAllowedPackages[index])
+}
+
 
 /**
  * 剔除「已经落盘且没再改过」的凭据条目。
@@ -610,6 +658,7 @@ type NavDirection = 'none' | 'tab' | 'forward' | 'back'
 
 function viewDepth(view: AppView): number {
   if (view === 'conversation' || view === 'plugins' || view === 'settings') return 0
+  if (view === 'environment') return 2
   const page = settingsPageOf(view)
   if (page !== null) return SETTINGS_PAGE_META[page].parent === undefined ? 1 : 2
   return 1
@@ -682,9 +731,9 @@ function AppSidebar({ activeView, onNavigate }: AppSidebarProps) {
 /** 手机横竖屏使用底部导航；会话管理由页头鲸鱼入口打开。 */
 function BottomNavigation({ activeView, onNavigate }: AppSidebarProps) {
   const items: { view: AppView; label: string; icon: ReactNode; active: boolean }[] = [
-    { view: 'conversation', label: '首页', icon: <MessageSquare size={20} />, active: activeView === 'conversation' || activeView === 'sessions' },
-    { view: 'plugins', label: '插件', icon: <Blocks size={20} />, active: isPluginView(activeView) },
-    { view: 'settings', label: '设置', icon: <Settings2 size={20} />, active: isSettingsView(activeView) || activeView === 'environment' || activeView === 'terminal' || activeView === 'files' || activeView === 'companion' },
+    { view: 'conversation', label: '首页', icon: <MessageSquare size={18} />, active: activeView === 'conversation' || activeView === 'sessions' },
+    { view: 'plugins', label: '插件', icon: <Blocks size={18} />, active: isPluginView(activeView) },
+    { view: 'settings', label: '设置', icon: <Settings2 size={18} />, active: isSettingsView(activeView) || activeView === 'environment' || activeView === 'terminal' || activeView === 'files' || activeView === 'companion' },
   ]
   return (
     <nav className="bottom-navigation" aria-label={t('底部导航')}>
@@ -804,17 +853,24 @@ interface ConversationScreenProps {
   settingsRestarting: boolean
   keepAlive: KeepAliveState
   runtime: RuntimeState
+  settings: RuntimeSettings | null
   onInstall: () => void
   onLaunch: () => void
   onOpenSession: (sessionId?: string) => void
   /** 启动卡片上那一格按需求从「应用设置」换成「停止」：只管停 Harness 服务。 */
   onStop: () => void
   onOpenTerminal: () => void
+  onOpenModels: () => void
+  onOpenDiagnostics: () => void
+  onOpenSettings: () => void
+  onOpenNoviceHelp: (tab?: NoviceHelpTab) => void
   onlineUpdateAvailable: boolean
   onUpdate: () => void
 }
 
-function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, settingsRestarting, onInstall, onLaunch, onOpenSession, onStop, onOpenTerminal, onlineUpdateAvailable, onUpdate }: ConversationScreenProps) {
+function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, settings, settingsRestarting, onInstall, onLaunch, onOpenSession, onStop, onOpenTerminal, onOpenModels, onOpenDiagnostics, onOpenSettings, onOpenNoviceHelp, onlineUpdateAvailable, onUpdate }: ConversationScreenProps) {
+  const cardAppearance = useCardAppearance()
+  const richEffects = useVisualEffects() === 'rich'
   const installed = runtimeInstalled(runtime)
   const transitioning = runtimeTransitioning(runtime)
   const updateAvailable = installed && (runtime.updateAvailable || onlineUpdateAvailable) && !transitioning
@@ -846,16 +902,23 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
 
   return (
     <div className="screen conversation-gate">
-      {/* 运行阶段徽章只保留页头那一处：同一屏里重复两个相同状态纯属噪声。 */}
-      <div className="screen-heading">
+      <div className="screen-heading home-heading">
         <div>
           <p className="eyebrow">{t("Harness 对话")}</p>
           <h1>{versionBusy ? t("正在处理版本") : runtime.phase === 'error' ? t("运行环境出现问题") : installed ? (launchingHarness ? t("正在进入对话") : stoppingHarness ? t("正在停止运行环境") : t("对话已就绪")) : t("准备运行环境")}</h1>
+        </div>
+        <div className="header-actions">
+          <PhaseBadge phase={runtime.phase} />
+          <button className="icon-button header-settings" type="button" aria-label={t("打开应用设置")} title={t("应用设置")} onClick={onOpenSettings}>
+            <Settings2 size={19} />
+          </button>
         </div>
       </div>
 
       <section className="launch-panel" data-phase={whaleMood}>
         <span className="launch-panel-sheen" aria-hidden="true" />
+        {richEffects && cardAppearance.borderEffect === 'silk' && <CardSilkBorder radius={20} />}
+        {richEffects && cardAppearance.borderSparkles && <CardCornerSparkles />}
         <WhaleHeroBadge mood={whaleMood} />
         <div className="launch-copy">
           <h2>
@@ -940,8 +1003,12 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
               <Play size={18} fill="currentColor" />{t("打开对话")}</button>
           )}
           {runtime.phase === 'error' && installed && (
-            <button className="button button-secondary" type="button" onClick={onOpenTerminal} disabled={busy !== null || versionBusy}>
-              <SquareTerminal size={18} />{t("打开终端排查")}</button>
+            <>
+              <button className="button button-secondary" type="button" onClick={onOpenTerminal} disabled={busy !== null || versionBusy}>
+                <SquareTerminal size={18} />{t("打开终端排查")}</button>
+              <button className="button button-secondary" type="button" onClick={onOpenDiagnostics} disabled={busy !== null || versionBusy}>
+                <Bug size={18} />{t("查看日志与反馈")}</button>
+            </>
           )}
           {/* 这一格是「停止 Harness 服务」：应用设置入口在顶部图标与底部导航里都有，
               不必占着启动卡片的重心；没在跑的时候不摆一个按不动的停止键。 */}
@@ -954,7 +1021,7 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
 
       {keepAlive.reconnectRequired && !transitioning && (
         <div className="inline-alert warning" role="alert">
-          <AlertTriangle size={19} />
+          <WhaleAlertBadge sticker="error" />
           <div>
             <strong>{t("需要重新连接")}</strong>
             <span>{t("应用进程已被系统结束，当前连接已失效。请重新连接以启动 Harness。")}</span>
@@ -971,6 +1038,16 @@ function ConversationScreen({ busy, harnessVersionBusy, keepAlive, runtime, sett
           <AlertTriangle size={19} />
           <div><strong>{t("缺少本机运行组件")}</strong><span>{runnerIssueMessage(runtime)}</span></div>
         </div>
+      )}
+      {!transitioning && (
+        <NoviceLaunchGuide
+          runtime={runtime}
+          settings={settings}
+          firstUseCompleted={serviceRunning}
+          onOpenModels={onOpenModels}
+          onOpenDiagnostics={onOpenDiagnostics}
+          onOpenHelp={onOpenNoviceHelp}
+        />
       )}
       {installed && !transitioning && <SessionManager embedded disabled={busy !== null || versionBusy || settingsRestarting} onBack={() => undefined} onOpenHarness={onOpenSession} />}
     </div>
@@ -1060,18 +1137,34 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, s
     <div className="screen environment-screen">
       <div className="screen-heading management-heading">
         <div>
-          <p className="eyebrow">{t("应用管理")}</p>
+          <p className="eyebrow">{t("版本管理")}</p>
           <h1>{t("Ubuntu 运行时")}</h1>
         </div>
         <div className="heading-actions">
           <PhaseBadge phase={runtime.phase} />
-          <button className="icon-button" type="button" aria-label={t("返回设置")} title={t("返回设置")} onClick={onBack}><ArrowLeft size={19} /></button>
+          <button className="icon-button" type="button" aria-label={t("返回上一级")} title={t("返回上一级")} onClick={onBack}><ArrowLeft size={19} /></button>
         </div>
       </div>
 
       <section className="runtime-overview">
         <div className="runtime-title-row">
-          <span className="runtime-logo" aria-hidden="true"><img src={appMark} alt="" width={34} height={34} /></span>
+          {(() => {
+            const stickerKey = inProgress ? 'think' : runtime.phase === 'error' ? 'error' : 'default'
+            const resolved = resolveWhaleSticker(stickerKey)
+            return (
+              <span className={`runtime-logo whale-badge-frame mood-${stickerKey}${resolved.fullBleed ? ' is-full-bleed' : ''}`} aria-hidden="true">
+                <img
+                  key={stickerKey}
+                  className={`whale-sprite-img whale-mood-swap${resolved.fullBleed ? ' is-full-bleed' : ''}`}
+                  src={resolved.src}
+                  alt=""
+                  width={38}
+                  height={38}
+                  decoding="async"
+                />
+              </span>
+            )
+          })()}
           <div>
             <h2>Ubuntu 24.04</h2>
             <p>{runtime.installedVersion === undefined ? t("等待安装") : t("运行时 {0}", runtime.installedVersion)}</p>
@@ -1167,7 +1260,7 @@ function EnvironmentScreen({ busy, bundledSource, harnessVersionBusy, runtime, s
 
       {runtime.phase === 'error' && (
         <div className="inline-alert danger" role="alert">
-          <AlertTriangle size={19} />
+          <WhaleAlertBadge sticker="error" />
           <div><strong>{installed ? t("运行环境启动失败") : t("安装未完成")}</strong><span>{runtimeErrorMessage(runtime.errorCode)}<RuntimeErrorCode code={runtime.errorCode} /></span></div>
         </div>
       )}
@@ -1292,6 +1385,7 @@ interface SettingsHomeScreenProps {
   onOpenView: (view: AppView) => void
   onOpenPermissions: () => void
   onOpenDisclaimer: () => void
+  onOpenNoviceHelp: (tab?: NoviceHelpTab) => void
 }
 
 /**
@@ -1299,7 +1393,7 @@ interface SettingsHomeScreenProps {
  *
  * 筛选只决定这一屏显示哪些入口，不改变任何行为：点下去走的是同一条路。
  */
-function SettingsHomeScreen({ busy, launchBlocked, diagnostic, keepAlive, runtime, shizuku, onLaunch, onOpenPage, onOpenView, onOpenPermissions, onOpenDisclaimer }: SettingsHomeScreenProps) {
+function SettingsHomeScreen({ busy, launchBlocked, diagnostic, keepAlive, runtime, shizuku, onLaunch, onOpenPage, onOpenView, onOpenPermissions, onOpenDisclaimer, onOpenNoviceHelp }: SettingsHomeScreenProps) {
   /** 过滤词只活在组件里：离开设置首页即清空，下次进来不该被上次的搜索框卡住。 */
   const [query, setQuery] = useState('')
   /** 已确认的查找词：只有点搜索图标或按回车才落地。输入过程本身不筛选——
@@ -1312,6 +1406,11 @@ function SettingsHomeScreen({ busy, launchBlocked, diagnostic, keepAlive, runtim
   const searchInputRef = useRef<HTMLInputElement>(null)
   /** 分类芯片默认收起：由搜索框旁的筛选钮展开。 */
   const [filterOpen, setFilterOpen] = useState(false)
+  const [firstUseHidden, setFirstUseHidden] = useState(() => readNoviceGuideDismissed() || readFirstUseCompleted())
+  useEffect(() => subscribeFirstUseGuideState(() => {
+    setFirstUseHidden(readNoviceGuideDismissed() || readFirstUseCompleted())
+  }), [])
+  const showFirstUseBanner = !firstUseHidden && runtime.phase !== 'running'
   const searching = appliedQuery.trim() !== ''
   /** 浏览首页时只显示四大分类的一级入口；搜索时同步检索全部三级子功能，命中后一步直达。 */
   const groups = SETTINGS_HOME_GROUPS
@@ -1345,7 +1444,7 @@ function SettingsHomeScreen({ busy, launchBlocked, diagnostic, keepAlive, runtim
 
   /** 运行环境更新提示跟随当前状态；子项搜索结果补充上级路径，方便一眼识别归属。 */
   const hintOf = (entry: SettingsHomeEntry): string => {
-    const base = entry.id === 'environment' && runtime.updateAvailable
+    const base = (entry.id === 'environment' || entry.id === 'versions') && runtime.updateAvailable
       ? t("发现内置运行环境更新")
       : t(entry.hint)
     return entry.breadcrumb === undefined ? base : `${t(entry.breadcrumb)} › ${base}`
@@ -1354,11 +1453,13 @@ function SettingsHomeScreen({ busy, launchBlocked, diagnostic, keepAlive, runtim
   /** 右侧状态徽标：与二级页里显示的是同一个事实，不在两处各写一遍。 */
   const badgeOf = (entry: SettingsHomeEntry): string => entry.id === 'runtime-page'
     ? (keepAlive.foregroundServiceActive ? t("后台保活中") : keepAlive.keepRuntimeInBackground ? t("已开启") : t("未开启"))
-    : entry.id === 'device-shell'
-      ? (!shizuku.installed ? t("未安装") : shizuku.connected ? t("已连接") : shizuku.permission === 'granted' ? t("已授权") : t("待授权"))
-      : entry.id === 'diagnostics'
-        ? (diagnostic == null ? t('未知') : diagnostic.enabled ? t("记录中") : t("已关闭"))
-        : ''
+    : entry.id === 'versions'
+      ? t(PHASE_META[runtime.phase].label)
+      : entry.id === 'device-shell'
+        ? (!shizuku.installed ? t("未安装") : shizuku.connected ? t("已连接") : shizuku.permission === 'granted' ? t("已授权") : t("待授权"))
+        : entry.id === 'diagnostics'
+          ? (diagnostic == null ? t('未知') : diagnostic.enabled ? t("记录中") : t("已关闭"))
+          : ''
 
   const openEntry = (entry: SettingsHomeEntry): void => {
     if (entry.target.kind === 'page') onOpenPage(entry.target.page)
@@ -1459,18 +1560,48 @@ function SettingsHomeScreen({ busy, launchBlocked, diagnostic, keepAlive, runtim
       )}
 
       {!searching && category === 'all' && (
-        <section className="settings-quick" aria-label={t("常用设置")}>
-          <p className="management-group-title">{t("常用设置")}</p>
-          <div className="settings-quick-grid">
-            {quickSettings.map(({ page, icon }) => (
-              <a className="settings-quick-button" key={page} href={`#${SETTINGS_PAGE_META[page].view}`} onClick={event => { event.preventDefault(); onOpenPage(page) }}>
-                <span className="settings-quick-icon">{icon}</span>
-                <span>{t(SETTINGS_PAGE_META[page].title)}</span>
-                <ChevronRight size={15} aria-hidden="true" />
-              </a>
-            ))}
-          </div>
-        </section>
+        <>
+          {showFirstUseBanner && (
+            <section className="settings-novice-banner" aria-label={t("初次使用与排障")}>
+              <WhaleStickerCard sticker="default" size={42} lazy={false} />
+              <div className="settings-novice-banner-copy">
+                <strong>{t("第一次使用？不需要全部看懂")}</strong>
+                <small>{t("日常聊天只需装好运行环境并接入模型；其余专业选项保持默认即可。")}</small>
+              </div>
+              <button
+                className="icon-button settings-novice-banner-close"
+                type="button"
+                aria-label={t("收起初次使用提示")}
+                title={t("收起初次使用提示")}
+                onClick={() => { triggerHaptic('light'); writeNoviceGuideDismissed(true) }}
+              >
+                <X size={15} />
+              </button>
+              <div className="settings-novice-banner-actions">
+                <button className="novice-step-link" type="button" onClick={() => onOpenNoviceHelp('steps')}>
+                  <BookOpen size={14} />
+                  <span>{t("使用指南")}</span>
+                </button>
+                <button className="novice-step-link" type="button" onClick={() => onOpenPage('diagnostics-log')}>
+                  <Bug size={14} />
+                  <span>{t("报错反馈")}</span>
+                </button>
+              </div>
+            </section>
+          )}
+          <section className="settings-quick" aria-label={t("常用设置")}>
+            <p className="management-group-title">{t("常用设置")}</p>
+            <div className="settings-quick-grid">
+              {quickSettings.map(({ page, icon }) => (
+                <a className="settings-quick-button" key={page} href={`#${SETTINGS_PAGE_META[page].view}`} onClick={event => { event.preventDefault(); onOpenPage(page) }}>
+                  <span className="settings-quick-icon">{icon}</span>
+                  <span>{t(SETTINGS_PAGE_META[page].title)}</span>
+                  <ChevronRight size={15} aria-hidden="true" />
+                </a>
+              ))}
+            </div>
+          </section>
+        </>
       )}
 
       <div className="settings-directory">
@@ -1635,6 +1766,14 @@ interface SettingsScreenProps {
   loadHarnessLog: (maxBytes?: number) => Promise<HarnessLog>
   /** 读取诊断日志正文窗口；同样只在展开或切换窗口时调用。 */
   loadDiagnosticLog: (maxBytes?: number) => Promise<DiagnosticLogText>
+  /** 读取前端、WebView 与会话脱敏异常记录。 */
+  loadIncidentLog: (maxBytes?: number) => Promise<DiagnosticLogText>
+  /** 仅在点击生成反馈包时按需读取本机应用版本号。 */
+  loadAppVersion: () => Promise<string | undefined>
+  appLanguage: string
+  currentSettings: RuntimeSettings | null
+  onOpenNoviceHelp: (tab?: NoviceHelpTab) => void
+  onOpenDiagnosticsLog: () => void
   overlayBall: OverlayBallState | null
   overlayBallUpdating: boolean
   overlayBallReadFailed: boolean
@@ -1657,6 +1796,7 @@ interface SettingsScreenProps {
    */
   onDraftChange: (update: (current: SettingsDraft) => SettingsDraft, dirty?: boolean) => void
   onSetOverlayBallEnabled: (enabled: boolean) => void
+  onSetOverlayBallAppearance: (update: OverlayBallAppearanceUpdate) => void
   onLaunch: () => void
   /** 用户确认「密钥已在 Harness 内配置过」时的放行入口。 */
   onLaunchConfirmed: () => void
@@ -1668,6 +1808,8 @@ interface SettingsScreenProps {
   onSelectExternalBrowser: (packageName: string | null) => void
   /** 跳转到系统「显示在其他应用上层」设置页；权限只能由用户手动开启。 */
   onOpenOverlaySettings: () => void
+  /** 跳到「后台保活与悬浮球」页（供系统智能助理页一键跳转并刷新设置）。 */
+  onOpenOverlayKeepAlive: () => void
   onOpenShizuku: () => void
   /** 跳到「Shizuku 与设备 Shell」页（供设备能力清单一键跳转）。 */
   onOpenDeviceShell: () => void
@@ -1760,7 +1902,7 @@ function SettingsPageFrame({ page, busy, onBack, children }: Pick<SettingsScreen
   )
 }
 
-function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsRestarting, diagnostic: diagnosticState, onReloadDiagnostic, draft, keepAlive, loadDiagnosticLog, loadHarnessLog, lastStop, overlayBall, overlayBallUpdating, overlayBallReadFailed, onDraftChange, onSetOverlayBallEnabled, page, runSelfCheck, runtime, settingsReadStatus, shizuku, onAuthorize, onBack, onClearAccessibilityPassword, onClearDiagnostic, onConnect, onDiagnosticSettings, onLaunch, onLaunchConfirmed, onOpenAccessibilitySettings, onOpenDisclaimer, onOpenExternalHarness, externalBrowsers, onSelectExternalBrowser, onOpenOverlaySettings, onOpenPermissions, onOpenPromotedNotificationSettings, onOpenRootEngine, onOpenShizuku, onOpenDeviceShell, onOpenSubpage, onOpenShellView, onReloadSettings, onRequestNotificationPermission, onResetAccessibilityPassword, onSaveAccessibilityPackages, onSaveAccessibilityPassword, onSaveCredentials, settledCredentials, onSetAccessibilityRuntime, onSetAutomationRuleEnabled, onShareDiagnostic }: SettingsScreenProps) {
+function SettingsScreen({ accessibility, appLanguage, busy, currentSettings, harnessVersionBusy, settingsRestarting, diagnostic: diagnosticState, onReloadDiagnostic, draft, keepAlive, loadAppVersion, loadDiagnosticLog, loadHarnessLog, loadIncidentLog, lastStop, overlayBall, overlayBallUpdating, overlayBallReadFailed, onDraftChange, onSetOverlayBallEnabled, onSetOverlayBallAppearance, page, runSelfCheck, runtime, settingsReadStatus, shizuku, onAuthorize, onBack, onClearAccessibilityPassword, onClearDiagnostic, onConnect, onDiagnosticSettings, onLaunch, onLaunchConfirmed, onOpenAccessibilitySettings, onOpenDiagnosticsLog, onOpenDisclaimer, onOpenExternalHarness, onOpenNoviceHelp, externalBrowsers, onSelectExternalBrowser, onOpenOverlayKeepAlive, onOpenOverlaySettings, onOpenPermissions, onOpenPromotedNotificationSettings, onOpenRootEngine, onOpenShizuku, onOpenDeviceShell, onOpenSubpage, onOpenShellView, onReloadSettings, onRequestNotificationPermission, onResetAccessibilityPassword, onSaveAccessibilityPackages, onSaveAccessibilityPassword, onSaveCredentials, settledCredentials, onSetAccessibilityRuntime, onSetAutomationRuleEnabled, onShareDiagnostic }: SettingsScreenProps) {
   const diagnostic = diagnosticState ?? EMPTY_DIAGNOSTIC
   const [confirmDiagnosticExport, setConfirmDiagnosticExport] = useState(false)
   // 只覆盖用户改过的字段。空名单和关闭开关也是有效输入，只有 undefined 才跟随原生快照。
@@ -1832,6 +1974,14 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
   /** 规则读数；`null` 同样是「还没读到」，与「读到了但一条规则都没有」分开显示。 */
   const [automationRules, setAutomationRules] = useState<AccessibilityAutomationRules | null>(null)
   const [automationRulesStatus, setAutomationRulesStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const [automationRulesError, setAutomationRulesError] = useState<string | null>(null)
+  /** 合并白名单、已保存规则、已保存工作流与当前副屏应用的候选包名清单。 */
+  const [automationPackages, setAutomationPackages] = useState<AccessibilityAutomationPackages>({
+    packages: [],
+    rulePackages: [],
+    workflowPackages: [],
+    activeVirtualScreenPackage: null,
+  })
   /** 正在对哪条规则做单条操作（开关 / 读回全文）；在途时只禁用这一条。 */
   const [automationRulePending, setAutomationRulePending] = useState<string | null>(null)
   /** 正在写入（保存 / 删除）；非空时表单与其它写入口一律禁用。 */
@@ -1992,6 +2142,32 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
     applyAutomationRuntime(action)
   }
 
+  const loadAutomationPackages = useCallback(() => {
+    void runtimeBridge.listAccessibilityAutomationPackages()
+      .then(result => setAutomationPackages(result))
+      .catch(() => {
+        // 读不到扩展包名清单时退回到白名单里的已知包名，不阻断页面交互。
+      })
+  }, [])
+  useEffect(() => {
+    if (page !== 'automation-params') return
+    loadAutomationPackages()
+  }, [accessibility.allowedPackages, accessibility.whitelistEnabled, loadAutomationPackages, page])
+
+  const automationCandidatePackages = useMemo(() => {
+    const selfSet = new Set(accessibility.alwaysAllowedPackages)
+    const whitelistTargets = accessibility.allowedPackages.filter(name => !selfSet.has(name))
+    const merged = [
+      ...whitelistTargets,
+      ...automationPackages.rulePackages,
+      ...automationPackages.workflowPackages,
+      ...(automationPackages.activeVirtualScreenPackage === null ? [] : [automationPackages.activeVirtualScreenPackage]),
+      ...automationPackages.packages,
+      ...(rulesPackage === '' ? [] : [rulesPackage]),
+    ]
+    return [...new Set(merged.filter(name => !selfSet.has(name)))]
+  }, [accessibility.allowedPackages, accessibility.alwaysAllowedPackages, automationPackages, rulesPackage])
+
   /**
    * 读取某个包的规则。
    *
@@ -2001,6 +2177,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
   const loadAutomationRules = useCallback((packageName: string, generation: number) => {
     if (packageName === '') return
     setAutomationRulesStatus('loading')
+    setAutomationRulesError(null)
     void runtimeBridge.getAccessibilityAutomationRules(packageName)
       .then(result => {
         if (automationReadGeneration.current !== generation
@@ -2008,11 +2185,13 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
         if (result.packageName !== packageName) throw new Error('规则返回的应用与请求不一致')
         setAutomationRules(result)
         setAutomationRulesStatus('idle')
+        setAutomationRulesError(null)
       })
-      .catch(() => {
+      .catch(error => {
         if (automationReadGeneration.current !== generation || automationReadPackage.current !== packageName) return
         setAutomationRules(null)
         setAutomationRulesStatus('failed')
+        setAutomationRulesError(errorMessage(error))
       })
   }, [])
   /**
@@ -2061,11 +2240,11 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
     loadAutomationAppConfig(packageName, generation)
   }, [loadAutomationAppConfig, loadAutomationRules])
   useEffect(() => {
-    // 刚进「自动参数」且白名单里已有目标应用时，先把第一个包的两份读数读出来，省掉一次点击。
+    // 刚进「自动参数」且已有候选目标应用（白名单 / 已存规则 / 已存工作流 / 当前副屏）时，自动选中第一个。
     if (page !== 'automation-params' || rulesPackage !== '' || automationReadPackage.current !== '') return
-    const first = accessibility.allowedPackages.find(name => !accessibility.alwaysAllowedPackages.includes(name))
+    const first = automationCandidatePackages[0]
     if (first !== undefined) selectRulesPackage(first)
-  }, [accessibility.alwaysAllowedPackages, accessibility.allowedPackages, page, rulesPackage, selectRulesPackage])
+  }, [automationCandidatePackages, page, rulesPackage, selectRulesPackage])
 
   /** 开/关一条规则：在途只禁用这一条，其余仍可操作；写完重读整包读数（不做乐观更新）。 */
   const toggleAutomationRule = (ruleId: string, enabled: boolean): void => {
@@ -2222,6 +2401,18 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
         )}
         {page === 'diagnostics-log' && (
         <>
+        <FeedbackBundleCard
+          loadAppVersion={loadAppVersion}
+          language={appLanguage}
+          theme={readThemeMode()}
+          runtime={runtime}
+          settings={currentSettings ?? FALLBACK_SETTINGS}
+          diagnostic={diagnostic}
+          loadIncidentLog={loadIncidentLog}
+          loadDiagnosticLog={loadDiagnosticLog}
+          loadHarnessLog={loadHarnessLog}
+          onOpenNoviceHelp={() => onOpenNoviceHelp('troubleshoot')}
+        />
         {diagnosticState == null ? (
           <section className="settings-section" aria-label={t('诊断日志')}>
             {diagnosticState === null ? <>
@@ -2302,9 +2493,9 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
               : t("仅含内部状态码与计数，不含路径、URL 或凭据，到期自动清理。")}
           </p>
           <div className="settings-inline-actions">
-            <button className="button button-secondary" type="button" onClick={() => diagnostic.includeHarnessLog ? setConfirmDiagnosticExport(true) : onShareDiagnostic()} disabled={busy !== null || (diagnostic.fileCount === 0 && !(diagnostic.includeHarnessLog && diagnostic.harnessLogAvailable === true))}>
+            <button className="button button-secondary" type="button" onClick={() => diagnostic.includeHarnessLog ? setConfirmDiagnosticExport(true) : onShareDiagnostic()} disabled={busy !== null || (diagnostic.fileCount === 0 && diagnostic.incidentLogAvailable !== true && !(diagnostic.includeHarnessLog && diagnostic.harnessLogAvailable === true))}>
               {busy === 'diagnostic-share' ? <Loader2 className="spin" size={18} /> : <Share2 size={18} />}{t("导出并分享")}</button>
-            <button className="button button-danger-quiet" type="button" onClick={onClearDiagnostic} disabled={busy !== null || diagnostic.fileCount === 0}>
+            <button className="button button-danger-quiet" type="button" onClick={onClearDiagnostic} disabled={busy !== null || (diagnostic.fileCount === 0 && diagnostic.incidentLogAvailable !== true)}>
               {busy === 'diagnostic-clear' ? <Loader2 className="spin" size={18} /> : <Trash2 size={18} />}{t("清空日志")}</button>
           </div>
           {confirmDiagnosticExport && <div role="alertdialog" aria-labelledby="diagnostic-export-confirm">
@@ -2313,7 +2504,8 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
             <button className="button button-secondary" type="button" onClick={() => setConfirmDiagnosticExport(false)} disabled={busy !== null}>{t("取消导出")}</button>
           </div>}
         </section>}
-        {/* 诊断日志正文可直接在应用内查看；运行日志是否随导出附带由上方开关控制。 */}
+        {/* 前端与会话异常、诊断时间线与运行日志全部支持按需展开与自动中文判读。 */}
+        <IncidentLogPanel loadIncidentLog={loadIncidentLog} />
         <DiagnosticLogPanel loadDiagnosticLog={loadDiagnosticLog} />
         <HarnessLogPanel loadHarnessLog={loadHarnessLog} />
         </>
@@ -2330,8 +2522,23 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
             runtime={runtime}
             onOpenDisclaimer={onOpenDisclaimer}
             onOpenAutomationDisclaimer={() => setAutomationDisclaimer({ mode: 'read' })}
+            onOpenDiagnostics={onOpenDiagnosticsLog}
           />
         )}
+      </SettingsPageFrame>
+    )
+  }
+
+  // 系统智能助理只依赖独立的原生角色查询与悬浮球状态，不应被通用设置读取失败阻断。
+  if (page === 'runtime-assistant') {
+    const overlayPermissionKnown = overlayBall !== null && !overlayBallReadFailed
+    return (
+      <SettingsPageFrame page={page} busy={busy} onBack={onBack}>
+        <SystemAssistantSettings
+          running={runtime.phase === 'running'}
+          overlay={overlayPermissionKnown ? overlayBall : null}
+          onOpenOverlay={onOpenOverlayKeepAlive}
+        />
       </SettingsPageFrame>
     )
   }
@@ -2947,18 +3154,16 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
         )}
 
         {page === 'appearance' && (
-        <>
-        <LanguageSettings />
         <div className="settings-subsection" aria-labelledby="appearance-subpages">
           <div className="section-title">
             <span className="section-icon"><Palette size={19} /></span>
-            <div><h3 id="appearance-subpages">{t("主题与显示")}</h3><p>{t("字号配色、背景外观与对话页主题同步")}</p></div>
+            <div><h3 id="appearance-subpages">{t("主题与显示")}</h3><p>{t("语言、字号配色、背景外观与对话页主题同步")}</p></div>
           </div>
+          <LanguageSettings embedded />
           <SettingsPageRow icon={<Settings2 size={20} />} page="appearance-display" onOpen={onOpenSubpage} />
           <SettingsPageRow icon={<Image size={20} />} page="appearance-background" onOpen={onOpenSubpage} />
           <SettingsPageRow icon={<RefreshCw size={20} />} page="appearance-dsh" onOpen={onOpenSubpage} />
         </div>
-        </>
         )}
         {page === 'appearance-display' && (
         <>
@@ -3009,6 +3214,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
             <div><h3 id="runtime-subpages">{t("运行与网络")}</h3><p>{t("后台保活、预启动、悬浮球与浏览方式")}</p></div>
           </div>
           <SettingsPageRow icon={<BellRing size={20} />} page="runtime-keepalive" onOpen={onOpenSubpage} />
+          <SettingsPageRow icon={<Bot size={20} />} page="runtime-assistant" onOpen={onOpenSubpage} />
           <SettingsPageRow icon={<Wifi size={20} />} page="runtime-network" onOpen={onOpenSubpage} />
         </div>
         )}
@@ -3062,6 +3268,7 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
                   ? t("点按打开快捷菜单，长按呼出对话小窗")
                   : t("需要「显示在其他应用上层」权限才能使用")}
               </small>
+              {overlayBallEnabled && <small>{t("任务成功完成后，球旁会显示 3 秒提示。")}</small>}
               {overlayBallEnabled && overlayPermissionKnown && !overlayBall.canDrawOverlays ? (
                 <small className="status-text-error">{t("系统权限已关闭")}</small>
               ) : null}
@@ -3080,6 +3287,13 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
           {overlayPermissionKnown && !overlayBall.canDrawOverlays && (
             <button className="button button-secondary" type="button" onClick={onOpenOverlaySettings} disabled={busy !== null}>
               <ExternalLink size={18} />{t("前往系统设置开启")}</button>
+          )}
+          {overlayBallEnabled && overlayBall !== null && (
+            <OverlayAppearancePanel
+              state={overlayBall}
+              disabled={overlayBallUpdating}
+              onChange={onSetOverlayBallAppearance}
+            />
           )}
           <div className="settings-status-list">
             <div className="settings-status-row">
@@ -3583,6 +3797,15 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
               <p className="settings-note">{t("只显示最近 20 条，共 {0} 条。", automationRuns.runs.length)}</p>
             )}
           </div>
+          <AutomationWorkflowPanel
+            bridge={runtimeBridge}
+            candidatePackages={automationCandidatePackages}
+            activeVirtualScreenPackage={automationPackages.activeVirtualScreenPackage}
+            selectedPackage={rulesPackage}
+            whitelistEnabled={accessibility.whitelistEnabled ?? true}
+            allowedPackages={accessibility.allowedPackages}
+            onPackagesChanged={loadAutomationPackages}
+          />
           <div className="settings-subsection" aria-labelledby="accessibility-automation-rules">
             <div className="section-title section-title-action">
               <span className="section-icon"><ListChecks size={19} /></span>
@@ -3604,24 +3827,42 @@ function SettingsScreen({ accessibility, busy, harnessVersionBusy, settingsResta
             <p className="settings-note">
               {t("保存前需确认，停用不删除规则")}
             </p>
-            {accessibility.allowedPackages.filter(name => !accessibility.alwaysAllowedPackages.includes(name)).length === 0 ? (
+            {automationCandidatePackages.length === 0 ? (
               <p className="settings-note" role="status" data-testid="automation-rules-no-packages">
-                {t("白名单中暂无其他应用，请先前往「无障碍与白名单」添加目标应用。")}
+                {accessibility.whitelistEnabled === false
+                  ? t("当前尚未选择目标应用，请从下方选择已安装应用以查看或新建规则。")
+                  : t("白名单中暂无其他应用，请先前往「无障碍与白名单」添加目标应用。")}
               </p>
             ) : (
               <div className="settings-note" data-testid="automation-rule-packages">
-                {accessibility.allowedPackages
-                  .filter(name => !accessibility.alwaysAllowedPackages.includes(name))
-                  .map(name => (
-                    <button key={name} className="button button-secondary" type="button"
-                      onClick={() => selectRulesPackage(name)} disabled={automationRuleLocked}
-                      aria-pressed={rulesPackage === name}>
-                      {name}
-                    </button>
-                  ))}
+                {automationCandidatePackages.map(name => (
+                  <button key={name} className="button button-secondary" type="button"
+                    onClick={() => selectRulesPackage(name)} disabled={automationRuleLocked}
+                    aria-pressed={rulesPackage === name}>
+                    {name}
+                  </button>
+                ))}
               </div>
             )}
-            {automationRulesStatus === 'failed' && <p className="settings-note" role="alert">{t("规则读取失败，请稍后重试")}</p>}
+            {(accessibility.whitelistEnabled === false || automationCandidatePackages.length === 0) && (
+              <ApplicationPicker
+                bridge={runtimeBridge}
+                selected={rulesPackage === '' ? [] : [rulesPackage]}
+                disabled={automationRuleLocked}
+                onChange={packages => {
+                  const picked = packages[packages.length - 1]
+                  if (picked !== undefined && picked !== '') selectRulesPackage(picked)
+                }}
+              />
+            )}
+            {automationRulesStatus === 'failed' && (
+              <>
+                <p className="settings-note" role="alert">{t("规则读取失败，请稍后重试")}</p>
+                {automationRulesError !== null && (
+                  <p className="settings-note" role="alert" data-testid="automation-rules-read-error">{automationRulesError}</p>
+                )}
+              </>
+            )}
             {automationRulesStatus === 'loading' && automationRules === null && (
               <p className="settings-note" role="status">{t("正在读取规则")}</p>
             )}
@@ -3809,15 +4050,11 @@ export function App() {
   const [navState, setNavState] = useState<{ view: AppView; dir: NavDirection }>({ view: ROOT_VIEW, dir: 'none' })
   const activeView = navState.view
   const navDir = navState.dir
-  const headerRef = useRef<HTMLElement | null>(null)
   /**
    * 当前视图的同步真值：导航与历史回退都先改它再改状态。
    * 同一视图重复导航（例如启动成功后再次切到设置）由此判重，不会往历史里堆冗余记录。
    */
   const activeViewRef = useRef<AppView>(activeView)
-  useEffect(() => {
-    headerRef.current?.classList.remove('is-scrolled')
-  }, [activeView])
   /**
    * 当前这条历史记录被压入时所在的视图，也就是真实的上一级。
    * 未知时为 null：历史回退/前进之后无法再知道相邻记录是谁。
@@ -4069,6 +4306,7 @@ export function App() {
   const wasRunning = useRef(false)
   const stopRequested = useRef(false)
   const [lastStop, setLastStop] = useState<LastStopReason>('none')
+  const [noviceHelpTab, setNoviceHelpTab] = useState<NoviceHelpTab | null>(null)
   /**
    * 「打开应用时预启动服务」的执行记录。
    *
@@ -4088,6 +4326,15 @@ export function App() {
       triggerHaptic('success')
     } else if (tone === 'error') {
       triggerHaptic('error')
+      reportClientIncident({
+        event: 'UI_ERROR',
+        level: 'ERROR',
+        source: 'shell',
+        code: 'UI_ERROR_NOTICE',
+        component: 'toast',
+        action: activeViewRef.current,
+        detail: message,
+      })
     } else {
       triggerHaptic('light')
     }
@@ -4184,19 +4431,7 @@ export function App() {
       const next = await runtimeBridge.getAccessibilityAutomationState()
       if (!isActive() || revision !== accessibilityReadRevision.current) return
       // 服务状态和自动项也可能独立变化；内容全相同时才复用旧引用，避免轮询触发整页重绘。
-      setAccessibility(previous => (
-        previous.enabled === next.enabled &&
-        previous.serviceStatus === next.serviceStatus &&
-        previous.automationRuntime === next.automationRuntime &&
-        previous.whitelistEnabled === next.whitelistEnabled &&
-        previous.passwordConfigured === next.passwordConfigured &&
-        previous.allowedPackages.length === next.allowedPackages.length &&
-        previous.allowedPackages.every((value, index) => value === next.allowedPackages[index]) &&
-        previous.alwaysAllowedPackages.length === next.alwaysAllowedPackages.length &&
-        previous.alwaysAllowedPackages.every((value, index) => value === next.alwaysAllowedPackages[index])
-          ? previous
-          : next
-      ))
+      setAccessibility(previous => (sameAccessibilityState(previous, next) ? previous : next))
     } catch {
       // 可选能力读取失败时保留上次状态，不阻塞启动或反复弹出提示。
     }
@@ -4355,6 +4590,7 @@ export function App() {
   const setActiveView = useCallback((next: AppView) => {
     const current = activeViewRef.current
     if (current === next) return
+    recordNavigation(current, next)
     activeViewRef.current = next
     previousViewRef.current = current
     setNavState({ view: next, dir: navDirectionOf(current, next) })
@@ -4409,7 +4645,7 @@ export function App() {
    * 且向右滑动超过 75px 且纵向偏差较小时，触发返回上一级并伴随轻微触感振动。
    */
   useEffect(() => {
-    if (activeView === ROOT_VIEW || resetOpen || repairOpen || pendingInstall !== null || appDisclaimerOpen || disclaimerViewerOpen || onboardingOpen || firstRunPermissionsOpen) return
+    if (activeView === ROOT_VIEW || resetOpen || repairOpen || pendingInstall !== null || appDisclaimerOpen || disclaimerViewerOpen || onboardingOpen || firstRunPermissionsOpen || noviceHelpTab !== null) return
 
     let startX = 0
     let startY = 0
@@ -4462,7 +4698,7 @@ export function App() {
       window.removeEventListener('touchend', handleTouchEnd)
       window.removeEventListener('touchcancel', handleTouchCancel)
     }
-  }, [activeView, backToView, resetOpen, repairOpen, pendingInstall, appDisclaimerOpen, disclaimerViewerOpen, onboardingOpen, firstRunPermissionsOpen])
+  }, [activeView, backToView, resetOpen, repairOpen, pendingInstall, appDisclaimerOpen, disclaimerViewerOpen, onboardingOpen, firstRunPermissionsOpen, noviceHelpTab])
 
   /**
    * 「离开这一页就保存」。
@@ -4977,7 +5213,10 @@ export function App() {
     guide?: PermissionGuide,
     watchdogMs: number | null = ACTION_WATCHDOG_MS,
   ): Promise<boolean> => {
-    if (busyRef.current !== null) return false
+    if (busyRef.current !== null) {
+      if (id !== AUTOSAVE_BUSY_ID) recordBusyBlocked(id, busyRef.current)
+      return false
+    }
     const token = ++busyToken.current
     const isCurrent = (): boolean => busyToken.current === token
     busyRef.current = id
@@ -4996,6 +5235,16 @@ export function App() {
         // 「已提示超时、按钮却仍然是禁用的」这种自相矛盾的瞬间。
         release()
         busyToken.current += 1
+        reportClientIncident({
+          event: 'UI_ERROR',
+          level: 'ERROR',
+          source: 'bridge',
+          code: 'BRIDGE_TIMEOUT',
+          component: 'action_watchdog',
+          action: id,
+          elapsedMs: watchdogMs,
+          detail: `action=${id} timed out after ${watchdogMs}ms`,
+        })
         notify(runtimeErrorMessage('BRIDGE_TIMEOUT'), 'error')
         resolve()
       }, watchdogMs)
@@ -5269,7 +5518,10 @@ export function App() {
    * 用户跳过填写模型 API 与 API Key 时不再拦截，允许直接进入 Harness 后再登录账号或配置模型供应商。
    */
   const openHarness = useCallback((sessionId?: string) => {
-    if (busyRef.current !== null || settingsRestartTimer.current !== null) return
+    if (busyRef.current !== null || settingsRestartTimer.current !== null) {
+      recordBusyBlocked('open_harness', busyRef.current ?? 'settings_restarting')
+      return
+    }
     /*
      * Harness 版本安装/切换期间不要放启动请求过桥：
      * 原生虽然已经会快速失败，但界面这一层先挡住能避免一次「操作正在进行」的报错，
@@ -5328,6 +5580,7 @@ export function App() {
         // 就能回到正确的管理界面，而不是覆盖 HarnessActivity。
         setActiveView('settings')
         await withBridgeTimeout(runtimeBridge.openHarness(targetSessionId), ACTION_WATCHDOG_MS)
+        markFirstUseCompleted()
         // 先打开页面，再刷新可选状态，避免它抢占原生运行时锁。
         const openedKeepAliveRevision = ++keepAliveReadRevision.current
         void runtimeBridge.getKeepAliveState()
@@ -5403,6 +5656,14 @@ export function App() {
 
   const openSettings = useCallback((page: SettingsPage) => {
     if (isSupportPage(page) || page === 'versions' || SETTINGS_PAGE_META[page].parent === 'versions') {
+      setActiveView(SETTINGS_PAGE_META[page].view)
+      return
+    }
+    if (page === 'runtime-assistant') {
+      void readOverlayBall()
+        .catch(() => {
+          // 悬浮球查询失败不阻塞系统智能助理页。
+        })
       setActiveView(SETTINGS_PAGE_META[page].view)
       return
     }
@@ -5504,6 +5765,30 @@ export function App() {
     (maxBytes?: number) => runtimeBridge.readDiagnosticLog({ maxBytes }),
     [],
   )
+
+  const loadIncidentLog = useCallback(
+    (maxBytes?: number) => runtimeBridge.readIncidentLog({ maxBytes }),
+    [],
+  )
+
+  const loadAppVersionForFeedback = useCallback(
+    () => runtimeBridge.getAppUpdateLocalState()
+      .then(state => `${state.installedVersion} (${state.installedVersionCode})`)
+      .catch(() => undefined),
+    [],
+  )
+
+  const openDiagnosticsLog = useCallback(() => {
+    openSettings('diagnostics-log')
+  }, [openSettings])
+
+  const openModelsSettings = useCallback(() => {
+    openSettings('models')
+  }, [openSettings])
+
+  const openNoviceHelp = useCallback((tab: NoviceHelpTab = 'steps') => {
+    setNoviceHelpTab(tab)
+  }, [])
 
   /**
    * 运行运行时自检。
@@ -5790,6 +6075,27 @@ export function App() {
       }
     })()
   }, [notify, readOverlayBall])
+
+  const setOverlayBallAppearance = useCallback((update: OverlayBallAppearanceUpdate): void => {
+    if (overlayBallWriteInFlight.current) return
+    overlayBallWriteInFlight.current = true
+    overlayBallReadRevision.current += 1
+    setOverlayBallUpdating(true)
+    triggerHaptic('light')
+    void (async () => {
+      try {
+        const next = await withBridgeTimeout(runtimeBridge.setOverlayBallAppearance(update), ACTION_WATCHDOG_MS)
+        overlayBallReadRevision.current += 1
+        setOverlayBall(next)
+        setOverlayBallReadFailed(false)
+      } catch (error) {
+        notify(errorMessage(error), 'error')
+      } finally {
+        overlayBallWriteInFlight.current = false
+        setOverlayBallUpdating(false)
+      }
+    })()
+  }, [notify])
 
   /**
    * 把当前草稿写盘（手动保存与「离开这一页」共用）。
@@ -6165,7 +6471,10 @@ export function App() {
    * 原生侧的持久化槽位，界面不再按数组位置生成挂载点。
    */
   const runStorageDirAction = useCallback(async (id: string, operation: () => Promise<StorageDirsState>): Promise<void> => {
-    if (busyRef.current !== null) return
+    if (busyRef.current !== null) {
+      recordBusyBlocked(id, busyRef.current)
+      return
+    }
     if (filesRootRef.current.kind === 'storage') {
       storageDirectoryReadRevision.current += 1
       setStorageDirectory(null)
@@ -6210,11 +6519,13 @@ export function App() {
   const screen = (() => {
     switch (activeView) {
       case 'conversation':
-        return <ConversationScreen busy={busy} harnessVersionBusy={versionOperationBusy} keepAlive={keepAlive} runtime={runtime} settingsRestarting={settingsRestarting} onInstall={installRuntime} onLaunch={() => launchHarness()} onOpenSession={launchHarness} onStop={stopRuntime} onOpenTerminal={() => setActiveView('terminal')} onlineUpdateAvailable={onlineRuntimeUpdate !== null} onUpdate={requestLauncherRuntimeUpdate} />
+        return <ConversationScreen busy={busy} harnessVersionBusy={versionOperationBusy} keepAlive={keepAlive} runtime={runtime} settings={settings} settingsRestarting={settingsRestarting} onInstall={installRuntime} onLaunch={() => launchHarness()} onOpenSession={launchHarness} onStop={stopRuntime} onOpenTerminal={() => setActiveView('terminal')} onOpenModels={openModelsSettings} onOpenDiagnostics={openDiagnosticsLog} onOpenSettings={() => setActiveView('settings')} onOpenNoviceHelp={openNoviceHelp} onlineUpdateAvailable={onlineRuntimeUpdate !== null} onUpdate={requestLauncherRuntimeUpdate} />
       case 'sessions':
         return <SessionManager disabled={settingsRestarting} onBack={() => backToView('conversation')} onOpenHarness={launchHarness} />
       case 'companion':
-        return <CompanionPanel onBack={() => backToView('settings')} />
+        return nativeCompanion?.gatewayStatus
+          ? <CompanionGatewayPanel onBack={() => backToView('settings')} />
+          : <CompanionPanel onBack={() => backToView('settings')} />
       case 'terminal':
         return <TerminalScreen initialKind={previousViewRef.current === 'settings-device-shizuku' ? 'device' : 'ubuntu'} bridge={runtimeBridge} fontSize={settings?.terminalFontSize ?? 14} operationBusy={versionOperationBusy} onAuthorize={requestShizukuPermission} onBack={() => backToView(previousViewRef.current ?? 'settings-device-shizuku')} onConnect={connectShizuku} onError={terminalError} onOpenEnvironment={() => setActiveView('environment')} onOpenShizuku={openShizuku} runtime={runtime} shizuku={shizuku} />
       case 'plugins':
@@ -6229,11 +6540,19 @@ export function App() {
           onGoHome={() => setActiveView('conversation')}
         />
       case 'environment':
-        return <EnvironmentScreen busy={busy} bundledSource={settings === null || settings.manifestUrl.trim() === ''} harnessVersionBusy={versionOperationBusy} runtime={runtime} suggestedRelease={suggestedRuntimeUpdate?.installedVersion === runtime.installedVersion ? suggestedRuntimeUpdate?.release : undefined} settingsRestarting={settingsRestarting} onBack={() => backToView('settings')} onInstall={installRuntime} onInstallOnline={installOnlineRuntime} onReset={() => setResetOpen(true)} onRepair={() => setRepairOpen(true)} onStart={() => launchHarness()} onStop={stopRuntime} onUpdate={requestRuntimeUpdate} pageNetworkAccess={settings?.pageNetworkAccess} />
+        return <EnvironmentScreen busy={busy} bundledSource={settings === null || settings.manifestUrl.trim() === ''} harnessVersionBusy={versionOperationBusy} runtime={runtime} suggestedRelease={suggestedRuntimeUpdate?.installedVersion === runtime.installedVersion ? suggestedRuntimeUpdate?.release : undefined} settingsRestarting={settingsRestarting} onBack={() => backToView('versions')} onInstall={installRuntime} onInstallOnline={installOnlineRuntime} onReset={() => setResetOpen(true)} onRepair={() => setRepairOpen(true)} onStart={() => launchHarness()} onStop={stopRuntime} onUpdate={requestRuntimeUpdate} pageNetworkAccess={settings?.pageNetworkAccess} />
       case 'versions':
         return (
           <VersionsPage title={SETTINGS_PAGE_META.versions.title} overview onBack={() => backToView('settings')}>
             <div className="version-entry-list">
+              <button className="management-row" type="button" onClick={() => setActiveView('environment')}>
+                <span className="management-icon"><HardDrive size={20} aria-hidden="true" /></span>
+                <span className="management-copy">
+                  <strong>{t("Ubuntu 运行时")}</strong>
+                  <small>{runtime.updateAvailable ? t("发现内置运行环境更新") : t("安装、更新、修复与重置运行环境")}</small>
+                </span>
+                <ChevronRight size={17} aria-hidden="true" />
+              </button>
               {VERSION_DETAIL_PAGES.map(page => {
                 const Icon = VERSION_PAGE_ICONS[page]
                 return <SettingsPageRow key={page} icon={<Icon size={20} aria-hidden="true" />} page={page} onOpen={() => setActiveView(page)} />
@@ -6285,14 +6604,14 @@ export function App() {
       case 'files':
         return <FilesScreen archiveTransfer={archiveTransfer} busy={busy} failedDirectoryPath={failedFilesDirectoryPath} filesRoot={filesRoot} lastMailboxExport={lastMailboxExport} lastMailboxImport={lastMailboxImport} mailbox={mailbox} mailboxDirectory={mailboxDirectory} mailboxDirectoryReadFailed={mailboxDirectoryReadFailed} mailboxReadFailed={mailboxReadFailed} storageAccess={storageAccess} storageDirectory={storageDirectory} storageDirectoryReadFailed={storageDirectoryReadFailed} storageDirs={storageDirs} storageDirsReadFailed={storageDirsReadFailed} onAddStorageDirectory={addStorageDirectory} onBack={() => backToView('settings')} onExternalFileAction={externalFileAction} onExportMailbox={exportMailbox} onImportMailbox={importMailbox} onOpenAllFilesAccess={openAllFilesAccessSettings} onOpenFilesDirectory={openFilesDirectory} onRefreshMailbox={refreshMailbox} onRemoveStorageDirectory={removeStorageDirectory} onSelectFilesRoot={selectFilesRoot} />
       case 'settings':
-        return <SettingsHomeScreen busy={busy} launchBlocked={versionOperationBusy || settingsRestarting} diagnostic={diagnostic} keepAlive={keepAlive} runtime={runtime} shizuku={shizuku} onLaunch={() => launchHarness()} onOpenPage={openSettings} onOpenView={setActiveView} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenDisclaimer={openDisclaimerViewer} />
+        return <SettingsHomeScreen busy={busy} launchBlocked={versionOperationBusy || settingsRestarting} diagnostic={diagnostic} keepAlive={keepAlive} runtime={runtime} shizuku={shizuku} onLaunch={() => launchHarness()} onOpenPage={openSettings} onOpenView={setActiveView} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenDisclaimer={openDisclaimerViewer} onOpenNoviceHelp={openNoviceHelp} />
       default: {
         const page = settingsPageOf(activeView)
         if (page === null) return null
         /** 三级页的返回键回它的二级页；二级页照旧回设置首页。 */
         const parentPage = SETTINGS_PAGE_META[page].parent
         const backTarget: AppView = parentPage === undefined ? 'settings' : SETTINGS_PAGE_META[parentPage].view
-        return <SettingsScreen key={isSupportPage(page) ? page : `${page}-${settingsReadStatus}`} accessibility={accessibility} busy={busy} harnessVersionBusy={versionOperationBusy} settingsRestarting={settingsRestarting} diagnostic={diagnostic} onReloadDiagnostic={readDiagnostic} draft={settingsDraft} keepAlive={keepAlive} lastStop={lastStop} loadDiagnosticLog={loadDiagnosticLog} loadHarnessLog={loadHarnessLog} overlayBall={overlayBall} overlayBallUpdating={overlayBallUpdating} overlayBallReadFailed={overlayBallReadFailed} onDraftChange={updateSettingsDraft} onSetOverlayBallEnabled={setOverlayBallEnabled} page={page} runSelfCheck={runSelfCheck} runtime={runtime} settingsReadStatus={settingsReadStatus} shizuku={shizuku} onAuthorize={requestShizukuPermission} onBack={() => backToView(backTarget)} onClearDiagnostic={clearDiagnostic} onConnect={connectShizuku} onDiagnosticSettings={saveDiagnosticSettings} onLaunch={() => launchHarness()} onLaunchConfirmed={() => launchHarnessConfirmed()} onOpenAccessibilitySettings={openAccessibilitySettings} onOpenDisclaimer={openDisclaimerViewer} onOpenExternalHarness={openExternalHarness} externalBrowsers={externalBrowsers} onSelectExternalBrowser={selectExternalBrowser} onOpenOverlaySettings={openOverlaySettings} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenPromotedNotificationSettings={openPromotedNotificationSettings} onOpenRootEngine={() => openSettings('device-root')} onOpenShizuku={openShizuku} onOpenDeviceShell={() => openSettings('device-shizuku')} onOpenSubpage={target => setActiveView(SETTINGS_PAGE_META[target].view)} onOpenShellView={() => setActiveView('terminal')} onReloadSettings={() => openSettings(page)} onRequestNotificationPermission={requestNotificationPermission} onSaveCredentials={() => saveSettingsDraft()} settledCredentials={settledCredentials.current} onSaveAccessibilityPackages={saveAccessibilityPackages} onSaveAccessibilityPassword={saveAccessibilityPassword} onSetAccessibilityRuntime={setAccessibilityRuntime} onSetAutomationRuleEnabled={setAccessibilityRuleEnabled} onClearAccessibilityPassword={clearAccessibilityPassword} onResetAccessibilityPassword={resetAccessibilityPassword} onShareDiagnostic={shareDiagnostic} />
+        return <SettingsScreen key={isSupportPage(page) || page === 'runtime-assistant' ? page : `${page}-${settingsReadStatus}`} accessibility={accessibility} appLanguage={language ?? 'zh-CN'} busy={busy} currentSettings={settings} harnessVersionBusy={versionOperationBusy} settingsRestarting={settingsRestarting} diagnostic={diagnostic} onReloadDiagnostic={readDiagnostic} draft={settingsDraft} keepAlive={keepAlive} lastStop={lastStop} loadAppVersion={loadAppVersionForFeedback} loadDiagnosticLog={loadDiagnosticLog} loadHarnessLog={loadHarnessLog} loadIncidentLog={loadIncidentLog} overlayBall={overlayBall} overlayBallUpdating={overlayBallUpdating} overlayBallReadFailed={overlayBallReadFailed} onDraftChange={updateSettingsDraft} onSetOverlayBallEnabled={setOverlayBallEnabled} onSetOverlayBallAppearance={setOverlayBallAppearance} page={page} runSelfCheck={runSelfCheck} runtime={runtime} settingsReadStatus={settingsReadStatus} shizuku={shizuku} onAuthorize={requestShizukuPermission} onBack={() => backToView(backTarget)} onClearDiagnostic={clearDiagnostic} onConnect={connectShizuku} onDiagnosticSettings={saveDiagnosticSettings} onLaunch={() => launchHarness()} onLaunchConfirmed={() => launchHarnessConfirmed()} onOpenAccessibilitySettings={openAccessibilitySettings} onOpenDiagnosticsLog={openDiagnosticsLog} onOpenDisclaimer={openDisclaimerViewer} onOpenExternalHarness={openExternalHarness} onOpenNoviceHelp={openNoviceHelp} externalBrowsers={externalBrowsers} onSelectExternalBrowser={selectExternalBrowser} onOpenOverlayKeepAlive={() => openSettings('runtime-keepalive')} onOpenOverlaySettings={openOverlaySettings} onOpenPermissions={() => setFirstRunPermissionsOpen(true)} onOpenPromotedNotificationSettings={openPromotedNotificationSettings} onOpenRootEngine={() => openSettings('device-root')} onOpenShizuku={openShizuku} onOpenDeviceShell={() => openSettings('device-shizuku')} onOpenSubpage={target => setActiveView(SETTINGS_PAGE_META[target].view)} onOpenShellView={() => setActiveView('terminal')} onReloadSettings={() => openSettings(page)} onRequestNotificationPermission={requestNotificationPermission} onSaveCredentials={() => saveSettingsDraft()} settledCredentials={settledCredentials.current} onSaveAccessibilityPackages={saveAccessibilityPackages} onSaveAccessibilityPassword={saveAccessibilityPassword} onSetAccessibilityRuntime={setAccessibilityRuntime} onSetAutomationRuleEnabled={setAccessibilityRuleEnabled} onClearAccessibilityPassword={clearAccessibilityPassword} onResetAccessibilityPassword={resetAccessibilityPassword} onShareDiagnostic={shareDiagnostic} />
       }
     }
   })()
@@ -6344,26 +6663,11 @@ export function App() {
       <AppBackground />
       <AppSidebar activeView={activeView} onNavigate={setActiveView} />
       <div className="app-frame">
-        <header className="mobile-header" ref={headerRef}>
-          <div className="header-brand-group"><Brand /></div>
-          <div className="header-actions">
-            <PhaseBadge phase={runtime.phase} />
-            {activeView === 'conversation' && (
-              <button className="icon-button header-settings" type="button" aria-label={t("打开应用设置")} title={t("应用设置")} onClick={() => setActiveView('settings')}>
-                <Settings2 size={19} />
-              </button>
-            )}
-          </div>
-        </header>
-
         {/* 插件列表与导入页共享目录和筛选状态，由插件页自行管理视图切换。 */}
         <main
           className="app-main"
           key={isPluginView(activeView) ? 'plugins' : activeView}
           data-nav-dir={navDir}
-          onScroll={event => {
-            headerRef.current?.classList.toggle('is-scrolled', event.currentTarget.scrollTop > 4)
-          }}
         >
           {screen}
         </main>
@@ -6431,10 +6735,28 @@ export function App() {
         />
       )}
 
+      {noviceHelpTab !== null && (
+        <NoviceHelpDialog
+          initialTab={noviceHelpTab}
+          onClose={() => setNoviceHelpTab(null)}
+          onOpenDiagnostics={openDiagnosticsLog}
+          onOpenModels={openModelsSettings}
+        />
+      )}
+
       {notice !== null && (
-        <div className={`toast toast-${notice.tone}`} role={notice.tone === 'error' ? 'alert' : 'status'}>
+        <div className={`toast toast-${notice.tone}${notice.tone === 'error' && activeView !== 'settings-diagnostics-log' ? ' has-action' : ''}`} role={notice.tone === 'error' ? 'alert' : 'status'}>
           {notice.tone === 'success' ? <CheckCircle2 size={18} /> : notice.tone === 'error' ? <AlertTriangle size={18} /> : <Wifi size={18} />}
           <span>{notice.message}</span>
+          {notice.tone === 'error' && activeView !== 'settings-diagnostics-log' && (
+            <button
+              type="button"
+              className="toast-action"
+              onClick={() => { setNotice(null); openDiagnosticsLog() }}
+            >
+              {t("排障日志")}
+            </button>
+          )}
           <button type="button" aria-label={t("关闭提示")} onClick={() => setNotice(null)}><X size={16} /></button>
           <span key={notice.id} className="toast-countdown" aria-hidden="true" />
         </div>

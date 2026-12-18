@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronDown, ChevronRight, Ellipsis, Eye, EyeOff, ListFilter
 import { t, useLanguage } from '../i18n'
 import { validatePluginRequest } from '../platform/plugins'
 import type { PluginCatalog, PluginRecoveryState, PluginRequest, RuntimeBridge, RuntimeState } from '../platform/types'
+import { WhaleStickerCard } from './WhaleMascot'
 import './PluginSettings.css'
 
 /** 未识别的桥接错误只显示通用文案。 */
@@ -482,8 +483,18 @@ export function PluginSettings({ bridge, runtime, operationBusy = false, importi
     )}
     {catalog && <RecoveryNotice recovery={catalog.recovery} unresolved={unresolved} locked={locked}
       onRepair={() => { void run({ operation: 'repair' }) }} onPrune={() => { void run({ operation: 'prune' }) }} />}
-    {catalog?.plugins.length === 0 && <p className="plugin-empty">{t('暂无插件。安装运行环境后点击「刷新」。')}</p>}
-    {catalog && catalog.plugins.length > 0 && visibleGroups.length === 0 && <p className="plugin-empty" role="status">{t('没有符合条件的插件')}</p>}
+    {catalog?.plugins.length === 0 && (
+      <div className="plugin-empty-card">
+        <WhaleStickerCard sticker="rice" size={84} emote="rice" />
+        <p className="plugin-empty">{t('暂无插件。安装运行环境后点击「刷新」。')}</p>
+      </div>
+    )}
+    {catalog && catalog.plugins.length > 0 && visibleGroups.length === 0 && (
+      <div className="plugin-empty-card">
+        <WhaleStickerCard sticker="sleep" size={78} emote="sleep" />
+        <p className="plugin-empty" role="status">{t('没有符合条件的插件')}</p>
+      </div>
+    )}
     {[true, false].map(official => {
       const groups = visibleGroups.filter(group => group.official === official)
       if (groups.length === 0) return null

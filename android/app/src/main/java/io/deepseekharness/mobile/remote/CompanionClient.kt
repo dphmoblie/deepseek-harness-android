@@ -30,10 +30,12 @@ internal class CompanionClient(context: Context) {
         val leaseMs: Long? = null,
         val errorCode: String? = null,
         val harnessWorkspaceEnabled: Boolean = false,
+        val harnessWorkspaceWriteEnabled: Boolean = false,
     ) {
         fun toJson(): JSONObject = JSONObject()
             .put("connected", connected)
             .put("harnessWorkspaceEnabled", harnessWorkspaceEnabled)
+            .put("harnessWorkspaceWriteEnabled", harnessWorkspaceWriteEnabled)
             .also { json ->
                 baseUrl?.let { json.put("baseUrl", it) }
                 deviceId?.let { json.put("deviceId", it) }
@@ -46,6 +48,7 @@ internal class CompanionClient(context: Context) {
     class Failure(val code: String, message: String, cause: Throwable? = null) : IOException(message, cause)
 
     private val appContext = context.applicationContext
+    internal val gateway = CompanionGateway(appContext, CompanionDeviceIdentity())
     private val prefs = appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
     private val cipher = RuntimeCredentialCipher()
     private val client = OkHttpClient.Builder()
@@ -69,8 +72,19 @@ internal class CompanionClient(context: Context) {
     fun setHarnessWorkspaceEnabled(enabled: Boolean) {
         synchronized(stateLock) {
             requireOpen()
-            prefs.edit().putBoolean(KEY_HARNESS_WORKSPACE, enabled).apply()
-            status = status.copy(harnessWorkspaceEnabled = enabled)
+            prefs.edit().putBoolean(KEY_HARNESS_WORKSPACE, enabled).also { if (!enabled) it.remove(KEY_HARNESS_WORKSPACE_WRITE) }.apply()
+            status = status.copy(harnessWorkspaceEnabled = enabled, harnessWorkspaceWriteEnabled = enabled && status.harnessWorkspaceWriteEnabled)
+        }
+    }
+
+    fun setHarnessWorkspaceWriteEnabled(enabled: Boolean) {
+        synchronized(stateLock) {
+            requireOpen()
+            if (enabled && (!status.harnessWorkspaceEnabled || identity == null)) {
+                throw Failure("WORKSPACE_MISMATCH", "请先开启手机工作区共享")
+            }
+            prefs.edit().putBoolean(KEY_HARNESS_WORKSPACE_WRITE, enabled).apply()
+            status = status.copy(harnessWorkspaceWriteEnabled = enabled)
         }
     }
 
@@ -168,6 +182,7 @@ internal class CompanionClient(context: Context) {
                 .putString(KEY_DEVICE_TOKEN, stored)
                 .putLong(KEY_LEASE_MS, leaseMs ?: 0L)
                 .remove(KEY_HARNESS_WORKSPACE)
+                .remove(KEY_HARNESS_WORKSPACE_WRITE)
                 .apply()
             identity = Identity(url, deviceId, deviceToken)
             status = Status(connected = true, baseUrl = endpoint, deviceId = deviceId, deviceName = deviceName, leaseMs = leaseMs)
@@ -211,6 +226,7 @@ internal class CompanionClient(context: Context) {
 
     fun close() {
         synchronized(stateLock) { closed = true }
+        gateway.close()
         client.dispatcher.cancelAll()
         client.connectionPool.evictAll()
     }
@@ -322,6 +338,7 @@ internal class CompanionClient(context: Context) {
             deviceName = prefs.getString(KEY_DEVICE_NAME, null),
             leaseMs = prefs.getLong(KEY_LEASE_MS, 0L).takeIf { it > 0L },
             harnessWorkspaceEnabled = prefs.getBoolean(KEY_HARNESS_WORKSPACE, false),
+            harnessWorkspaceWriteEnabled = prefs.getBoolean(KEY_HARNESS_WORKSPACE, false) && prefs.getBoolean(KEY_HARNESS_WORKSPACE_WRITE, false),
         )
     }
 
@@ -347,10 +364,10 @@ internal class CompanionClient(context: Context) {
         }
         if (method == "GET" && SESSION_TASK_PAGE_PATH.matches(value)) return value
         val allowed = value == "/v1/devices" || value == "/v1/sessions" || value == "/v1/tasks" ||
-            value.matches(Regex("^/v1/devices/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/(heartbeat|tasks/next)$")) ||
+            value.matches(Regex("^/v1/devices/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/(heartbeat|tasks/(next|handoff))$")) ||
             value.matches(Regex("^/v1/(devices|sessions)/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")) ||
             value.matches(Regex("^/v1/tasks/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")) ||
-            value.matches(Regex("^/v1/sessions/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/members$")) ||
+            value.matches(Regex("^/v1/sessions/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/(members|revoke)$")) ||
             value.matches(Regex("^/v1/tasks/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}/(claim|progress|complete|cancel)$"))
         require(allowed) { "互联资源不在 Android 白名单中" }
         return value
@@ -364,6 +381,7 @@ internal class CompanionClient(context: Context) {
         const val KEY_DEVICE_TOKEN = "deviceToken"
         const val KEY_LEASE_MS = "leaseMs"
         const val KEY_HARNESS_WORKSPACE = "harnessWorkspaceEnabled"
+        const val KEY_HARNESS_WORKSPACE_WRITE = "harnessWorkspaceWriteEnabled"
         const val MAX_NAME_LENGTH = 80
         const val MAX_CAPABILITIES = 64
         const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024

@@ -169,23 +169,84 @@ def generateTurnSignalAsset = tasks.register('generateTurnSignalAsset', Sync) {
 }
 
 def devicePluginIndexSource = new File(appSourceRoot, 'scripts/runtime-profile/plugins/dsh-mobile-shizuku/lib/index.js')
+def devicePluginPackageSource = new File(appSourceRoot, 'scripts/runtime-profile/plugins/dsh-mobile-shizuku/package.json')
 def ptyGuardSource = new File(appSourceRoot, 'scripts/runtime-profile/plugins/dsh-mobile-shizuku/lib/pty-guard.js')
+def sessionErrorReporterSource = new File(appSourceRoot, 'scripts/runtime-profile/plugins/dsh-mobile-shizuku/lib/session-error-reporter.js')
+def companionHandoffSource = new File(appSourceRoot, 'scripts/companion/dsh-plugin/handoff.mjs')
+def companionClientSource = new File(appSourceRoot, 'scripts/companion/dsh-plugin/client-ui.mjs')
+def companionClientBuilder = new File(appSourceRoot, 'scripts/companion/build-android-client.mjs')
+def companionGatewaySource = new File(appSourceRoot, 'scripts/runtime-profile/plugins/dsh-mobile-shizuku/lib/companion-gateway.mjs')
+def companionHostSources = [
+    new File(appSourceRoot, 'scripts/companion/dsh-plugin/host.mjs'),
+    new File(appSourceRoot, 'scripts/companion/dsh-plugin/rpc.mjs'),
+    new File(appSourceRoot, 'scripts/companion/dsh-plugin/sessions.mjs'),
+    new File(appSourceRoot, 'scripts/companion/dsh-plugin/shell.mjs'),
+    new File(appSourceRoot, 'scripts/companion/dsh-plugin/workspaces.mjs'),
+]
 if (!devicePluginIndexSource.isFile() || devicePluginIndexSource.length() == 0L) {
     throw new GradleException("Required mobile device plugin index is missing: ${devicePluginIndexSource}")
 }
 if (!ptyGuardSource.isFile() || ptyGuardSource.length() == 0L) {
     throw new GradleException("Required mobile PTY guard is missing: ${ptyGuardSource}")
 }
+if (!sessionErrorReporterSource.isFile() || sessionErrorReporterSource.length() == 0L) {
+    throw new GradleException("Required mobile session error reporter is missing: ${sessionErrorReporterSource}")
+}
+if (!companionHandoffSource.isFile() || companionHandoffSource.length() == 0L) {
+    throw new GradleException('缺少 DSH 会话接力模块')
+}
+if (!companionGatewaySource.isFile() || companionGatewaySource.length() == 0L || companionHostSources.any { !it.isFile() || it.length() == 0L }) {
+    throw new GradleException('缺少 DSH 协同网关模块')
+}
+if (!devicePluginPackageSource.isFile() || devicePluginPackageSource.length() == 0L ||
+    !companionClientSource.isFile() || companionClientSource.length() == 0L) {
+    throw new GradleException('缺少 DSH 设备工具插件清单或协同面板')
+}
 def generatedDevicePluginAssetsDirectory = layout.buildDirectory.dir('generated/assets/devicePlugin')
+def generatedCompanionClient = layout.buildDirectory.file('generated/companionClient/mobile-companion-client.js')
+def generateCompanionClientAsset = tasks.register('generateCompanionClientAsset', Exec) {
+    workingDir(appSourceRoot)
+    inputs.files(companionClientSource, companionClientBuilder,
+        new File(appSourceRoot, 'scripts/legacy-webview-entry.mjs'),
+        new File(appSourceRoot, 'scripts/webview-compat-contract.mjs'),
+        new File(appSourceRoot, 'pnpm-lock.yaml'))
+    outputs.file(generatedCompanionClient)
+    commandLine('node', companionClientBuilder, generatedCompanionClient.get().asFile)
+}
 def generateDevicePluginAssets = tasks.register('generateDevicePluginAssets', Sync) {
     into(generatedDevicePluginAssetsDirectory)
     from(devicePluginIndexSource) {
         into('support')
         rename { 'mobile-shizuku-index.js' }
     }
+    from(devicePluginPackageSource) {
+        into('support')
+        rename { 'mobile-shizuku-package.json' }
+    }
+    from(generateCompanionClientAsset) {
+        into('support')
+    }
     from(ptyGuardSource) {
         into('support')
         rename { 'mobile-pty-guard.js' }
+    }
+    from(sessionErrorReporterSource) {
+        into('support')
+        rename { 'mobile-session-error-reporter.js' }
+    }
+    from(companionHandoffSource) {
+        into('support')
+        rename { 'mobile-companion-handoff.mjs' }
+    }
+    from(companionGatewaySource) {
+        into('support')
+        rename { 'mobile-companion-gateway.mjs' }
+    }
+    companionHostSources.each { source ->
+        from(source) {
+            into('support')
+            rename { source.name }
+        }
     }
 }
 
@@ -371,6 +432,8 @@ tasks.configureEach { task ->
 }
 
 dependencies {
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     implementation project(':capacitor-android')
     implementation 'androidx.activity:activity-ktx:1.10.1'
     implementation 'androidx.appcompat:appcompat:1.7.0'

@@ -49,6 +49,7 @@
 .session-count { flex: none; color: var(--card-muted, var(--muted)); font-size: .75rem; white-space: nowrap; }
 .session-list { display: grid; gap: 10px; }
 .session-card {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
@@ -60,9 +61,33 @@
   background: var(--card-color, var(--surface));
   backdrop-filter: blur(var(--card-blur, 0px));
   color: var(--card-ink, var(--ink));
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-card), var(--card-specular);
   content-visibility: auto;
   contain-intrinsic-size: 0 68px;
+  transition: border-color var(--dur-fast, 140ms) ease, box-shadow var(--dur-base, 220ms) ease;
+}
+.session-card::after {
+  content: '';
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: 0;
+  width: 3px;
+  border-radius: 0 4px 4px 0;
+  background: var(--blue);
+  opacity: 0;
+  transform: scaleY(0.5);
+  transition: opacity var(--dur-fast, 140ms) ease, transform var(--dur-base, 220ms) var(--ease-out-expo, ease);
+  pointer-events: none;
+}
+.session-card:hover,
+.session-card:focus-within {
+  border-color: var(--blue-line);
+}
+.session-card:hover::after,
+.session-card:focus-within::after {
+  opacity: 1;
+  transform: scaleY(1);
 }
 @supports (color: color-mix(in srgb, red, blue)) {
   .session-card {
@@ -112,18 +137,29 @@
   align-items: center;
   justify-content: center;
   width: 48%;
-  max-width: 168px;
+  max-width: 148px;
+}
+.session-empty-frame {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  padding: 6px;
+  border-radius: 22px;
+  animation: whaleFloat 4.2s ease-in-out infinite;
+}
+.session-empty-frame.is-full-bleed {
+  padding: 3px;
 }
 .session-empty-mark {
+  display: block;
   width: 100%;
-  height: auto;
+  height: 100%;
   aspect-ratio: 1 / 1;
   object-fit: contain;
-  padding: 8px;
-  border-radius: var(--radius-card);
-  background: var(--blue-soft);
-  box-shadow: var(--shadow-card);
-  animation: whaleFloat 4.2s ease-in-out infinite;
+  border-radius: 17px;
+}
+.session-empty-mark.is-full-bleed {
+  object-fit: cover;
+  border-radius: 18px;
 }
 .session-empty-star {
   position: absolute;
@@ -142,13 +178,13 @@
   animation: starTwinkle 3.2s ease-in-out 1s infinite;
 }
 .session-loading-state .session-empty-stage {
-  max-width: 72px;
+  max-width: 76px;
 }
 .session-skeletons {
   margin-top: 8px;
   max-width: 520px;
 }
-html[data-effects='minimal'] .session-empty-mark {
+html[data-effects='minimal'] .session-empty-frame {
   animation: none;
 }
 html[data-effects='minimal'] .session-empty-star {
@@ -221,14 +257,32 @@ html[data-effects='minimal'] .session-group { animation: none; }
   gap: 7px;
   margin-left: 16px;
   padding-left: 18px;
-  border-left: 2px solid var(--blue-line);
   animation: slideFadeDown 200ms var(--ease-out-expo, ease-out);
+}
+.session-subagents::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 24px;
+  left: 0;
+  width: 2px;
+  border-radius: 999px;
+  background: linear-gradient(to bottom, var(--blue-line), transparent);
+  pointer-events: none;
 }
 .session-subagents .session-card {
   position: relative;
   overflow: visible;
   min-height: 60px;
   background: var(--card-color, var(--surface));
+  animation: staggerFadeUp 220ms var(--ease-out-expo, ease-out) both;
+}
+.session-subagents .session-card:nth-child(2) { animation-delay: 35ms; }
+.session-subagents .session-card:nth-child(3) { animation-delay: 70ms; }
+.session-subagents .session-card:nth-child(4) { animation-delay: 105ms; }
+html[data-effects='minimal'] .session-subagents,
+html[data-effects='minimal'] .session-subagents .session-card {
+  animation: none;
 }
 @supports (color: color-mix(in srgb, red, blue)) {
   .session-subagents .session-card {
@@ -239,9 +293,14 @@ html[data-effects='minimal'] .session-group { animation: none; }
   position: absolute;
   top: 50%;
   left: -18px;
-  width: 14px;
-  height: 2px;
-  background: var(--blue-line); pointer-events: none;
+  width: 16px;
+  height: 14px;
+  margin-top: -12px;
+  background: transparent;
+  border-left: 2px solid var(--blue-line);
+  border-bottom: 2px solid var(--blue-line);
+  border-bottom-left-radius: 10px;
+  pointer-events: none;
   content: '';
 }
 .session-card-subagent { min-height: 52px; }
@@ -274,19 +333,24 @@ html[data-effects='minimal'] .session-group { animation: none; }
 }
 /* 已归档的卡片压一档存在感：它仍然可点开，但不再是「当前工作」的一部分。 */
 .session-card--archived {
+  border-style: dashed;
+  border-color: var(--line-strong);
   background: var(--card-color, var(--surface-sunken));
   box-shadow: none;
 }
+.session-card--archived::after { display: none; }
 .session-card--archived .session-icon { color: var(--card-muted, var(--muted)); background: transparent; }
 .session-card--archived .session-copy strong { color: var(--card-muted, var(--ink)); font-weight: 600; }
 /* 删除确认：贴在卡片下方的一条，不弹全屏对话框——删除的是一条会话，不是一次页面级操作。 */
 .session-delete-confirm {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   margin: 0 2px 2px;
-  padding: 8px 10px;
+  padding: 8px 10px 8px 14px;
+  overflow: hidden;
   border: 1px solid var(--danger-line);
   border-radius: var(--radius-inner);
   color: var(--card-ink, var(--ink));
@@ -294,6 +358,16 @@ html[data-effects='minimal'] .session-group { animation: none; }
   font-size: .75rem;
   line-height: 1.5;
   animation: slideFadeDown 190ms var(--ease-out-expo, ease-out);
+}
+.session-delete-confirm::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--red);
+  pointer-events: none;
 }
 .session-delete-actions { display: inline-flex; flex: none; gap: 6px; }
 .session-delete-failure { margin-bottom: 10px; }

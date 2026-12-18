@@ -28,7 +28,7 @@ internal object TurnCompletionPolicy {
     const val MIN_INTERVAL_MS = 1_000L
 
     /** 允许的 `reason`。固定集合，访客侧不得自造。 */
-    val REASON_CODES = setOf("turn-end", "turn-error", "turn-aborted", "turn-blocked")
+    val REASON_CODES = setOf("turn-end", "turn-error", "turn-aborted", "turn-blocked", "turn-other")
 
     /** `sessions` 的上限：一轮里最多允许声称完成这么多件事。 */
     const val MAX_SESSIONS = 20
@@ -44,7 +44,11 @@ internal object TurnCompletionPolicy {
             val turn: Long? = null,
             val reason: String? = null,
             val run: String? = null,
-        ) : Parsed
+        ) : Parsed {
+            /** 仅在代次校验、轮次去重与限流通过后使用。旧版无轮次的收口不弹成功气泡。 */
+            val showCompletionBubble: Boolean
+                get() = reason == "turn-end" && turn != null && run != null
+        }
 
         /** 非法参数：不予受理，也不落任何原文。 */
         data object Invalid : Parsed

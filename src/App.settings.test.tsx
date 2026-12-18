@@ -1010,15 +1010,16 @@ describe('外观设置接线', () => {
     }
   })
 
-  it('「外观与显示」摆三行入口，对话页外观同步独立成页', async () => {
+  it('「外观与显示」将语言并入主题与显示卡，并按三级页拆分为显示配色、背景卡片与对话页同步', async () => {
     render(<App />)
-  await arriveAtSettingsHome()
+    await arriveAtSettingsHome()
 
     await openSettingsPage('外观与显示')
-    expect(await screen.findByRole('button', { name: /显示与配色/ })).toBeVisible()
+    expect(await screen.findByLabelText('语言')).toBeVisible()
+    expect(screen.getByRole('button', { name: /显示与配色/ })).toBeVisible()
     expect(screen.getByRole('button', { name: /背景与卡片/ })).toBeVisible()
     expect(screen.getByRole('button', { name: /对话页外观同步/ })).toBeVisible()
-    // 二级页不再直接摆控件：字号滑杆和背景卡片都不该在这里。
+    // 二级页不再直接摆三级控件：字号滑杆和背景卡片都不该在这里。
     expect(screen.queryByRole('slider', { name: /字号/ })).toBeNull()
     expect(screen.queryByText('应用背景与卡片')).toBeNull()
 
@@ -1026,12 +1027,11 @@ describe('外观设置接线', () => {
     expect(await screen.findByRole('region', { name: /界面主题/ })).toBeVisible()
     expect(screen.getByRole('slider', { name: /字号/ })).toBeVisible()
     expect(screen.queryByText('应用背景与卡片')).toBeNull()
+    expect(screen.queryByText('同步到 Harness 对话页')).toBeNull()
 
     await openSettingsPage('外观与显示', '背景与卡片')
     expect(await screen.findByText('应用背景与卡片')).toBeVisible()
     expect(screen.queryByRole('slider', { name: /字号/ })).toBeNull()
-    expect(screen.queryByRole('region', { name: /界面主题/ })).toBeNull()
-    // 对话页同步已经独立成页，不再和本机背景挤在一起。
     expect(screen.queryByText('同步到 Harness 对话页')).toBeNull()
 
     await openSettingsPage('外观与显示', '对话页外观同步')
@@ -1053,7 +1053,7 @@ describe('外观设置接线', () => {
 describe('运行与网络及设备控制入口', () => {
   beforeEach(beforeEachAppTest)
 
-  it('运行与网络二级页给出后台保活与网络方式两个入口', async () => {
+  it('运行与网络二级页提供助理入口，只在进入助理页时查询角色', async () => {
     render(<App />)
   await arriveAtSettingsHome()
 
@@ -1061,6 +1061,30 @@ describe('运行与网络及设备控制入口', () => {
     expect(await screen.findByRole('heading', { name: '运行与网络', level: 1 })).toBeVisible()
     expect(screen.getByRole('button', { name: /后台保活与悬浮球/ })).toBeEnabled()
     expect(screen.getByRole('button', { name: /网络与浏览方式/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /系统智能助理/ })).toBeEnabled()
+    expect(bridge.getSystemAssistantState).not.toHaveBeenCalled()
+  })
+
+  it('跳转不代表授权，系统设置返回后读取实际状态，支持进入悬浮球设置', async () => {
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('运行与网络', '系统智能助理')
+    expect(await screen.findByText('未设为默认')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: '前往系统设置选择助理' }))
+    await waitFor(() => expect(bridge.openSystemAssistantSettings).toHaveBeenCalledOnce())
+    expect(screen.getByText('未设为默认')).toBeVisible()
+    bridge.getSystemAssistantState.mockResolvedValue('default')
+    fireEvent(window, new Event('focus'))
+    expect(await screen.findByText('已设为默认')).toBeVisible()
+    expect(screen.getByRole('button', { name: '更改默认助理' })).toBeEnabled()
+    bridge.getSystemAssistantState.mockResolvedValue('other')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(await screen.findByText('未设为默认')).toBeVisible()
+    expect(bridge.setOverlayBallEnabled).not.toHaveBeenCalled()
+    expect(bridge.startHarness).not.toHaveBeenCalled()
+    expect(bridge.openHarness).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /后台保活与悬浮球/ }))
+    expect(await screen.findByRole('heading', { name: '后台保活与悬浮球', level: 1 })).toBeVisible()
   })
 
   it('设备控制两个入口分别进入 Shizuku 与 Root 通道三级页', async () => {

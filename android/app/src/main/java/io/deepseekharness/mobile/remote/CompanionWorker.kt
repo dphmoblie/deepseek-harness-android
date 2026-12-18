@@ -14,12 +14,13 @@ import org.json.JSONObject
 /**
  * 处理发给 Android 的最小协同任务。
  *
- * 上报应用私有收件区及本机选中的只读 Harness 工作区。领取任务后再次校验工作区，
+ * 上报应用私有收件区及本机选中的 Harness 工作区。领取任务后再次校验工作区和写入许可，
  * 确保服务端的旧能力快照不能覆盖本机设置。
  */
 internal class CompanionWorker(
     context: Context,
     private val client: CompanionClient,
+    private val harnessWorkspaceWriteAllowed: () -> Boolean = { false },
     private val harnessWorkspaceProvider: () -> RuntimeWorkspaceFiles?,
 ) {
     private val appContext = context.applicationContext
@@ -125,6 +126,7 @@ internal class CompanionWorker(
     }
 
     private fun handleTask(current: Int, deviceId: String, task: JSONObject): PendingCompletion? {
+        if (CompanionHandoffBridge.isHandoffOperation(task.optString("operation"))) return null
         val taskId = task.optString("id").takeIf(TASK_ID::matches) ?: return null
         if (task.optString("targetDeviceId") != deviceId) return null
         val claim = try {
@@ -159,6 +161,7 @@ internal class CompanionWorker(
             "files.list" -> listFiles(task)
             "files.read" -> readFile(task)
             "files.write" -> writeFile(task)
+            "files.replace" -> replaceFile(task)
             else -> throw RuntimeFailure("UNSUPPORTED_OPERATION", "手机端不支持此协同操作")
         }
     }
@@ -218,6 +221,29 @@ internal class CompanionWorker(
             .put("bytes", receipt.bytes).put("sha256", receipt.sha256)
     }
 
+    private fun replaceFile(task: JSONObject): JSONObject {
+        val payload = task.optJSONObject("payload") ?: throw RuntimeFailure("INVALID_INPUT", "缺少协同修改参数")
+        val workspaceId = payload.opt("workspaceId") as? String
+        if (workspaceId != HARNESS_WORKSPACE_ID) {
+            throw RuntimeFailure("WORKSPACE_MISMATCH", "协同修改仅支持手机共享工作区")
+        }
+        if (!harnessWorkspaceWriteAllowed()) {
+            throw RuntimeFailure("WORKSPACE_WRITE_DISABLED", "手机未启用工作区修改权限")
+        }
+        val relative = payload.opt("relativePath") as? String ?: throw RuntimeFailure("PATH_INVALID", "缺少工作区文件路径")
+        if (!isSharedPath(workspaceId, relative, directory = false)) {
+            throw RuntimeFailure("REMOTE_FILE_TYPE_UNSUPPORTED", "该文件不属于协同文本范围")
+        }
+        val content = payload.opt("content") as? String ?: throw RuntimeFailure("INVALID_INPUT", "缺少协同修改正文")
+        val expectedSha256 = payload.opt("expectedSha256") as? String ?: throw RuntimeFailure("INVALID_INPUT", "缺少原文件摘要")
+        val sha256 = payload.opt("sha256") as? String ?: throw RuntimeFailure("INVALID_INPUT", "缺少修改正文摘要")
+        val receipt = workspace(workspaceId).replaceText(relative, content, expectedSha256, sha256) {
+            harnessWorkspaceWriteAllowed() && harnessWorkspaceProvider() != null
+        }
+        return JSONObject().put("workspaceId", workspaceId).put("relativePath", relative)
+            .put("bytes", receipt.bytes).put("sha256", receipt.sha256)
+    }
+
     private fun workspace(workspaceId: String): RuntimeWorkspaceFiles = when (workspaceId) {
         ANDROID_PRIVATE_WORKSPACE_ID -> inboxFiles.takeIf { inbox.available() }
         HARNESS_WORKSPACE_ID -> harnessWorkspaceProvider()
@@ -231,12 +257,16 @@ internal class CompanionWorker(
 
     fun capabilities(): JSONArray = JSONArray().apply {
         put("device.info")
+        put(CompanionHandoffBridge.SNAPSHOT)
+        put(CompanionHandoffBridge.PROMPT)
         val canReceive = inboxAvailable()
-        if (canReceive || harnessWorkspaceProvider() != null) {
+        val sharedWorkspace = harnessWorkspaceProvider() != null
+        if (canReceive || sharedWorkspace) {
             put("files.list")
             put("files.read")
         }
         if (canReceive) put("files.write")
+        if (sharedWorkspace && harnessWorkspaceWriteAllowed()) put("files.replace")
     }
 
     fun copyInboxFileForSharing(relativePath: String): File {

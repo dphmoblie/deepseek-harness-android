@@ -894,6 +894,8 @@ describe('插件页与外壳导航', () => {
       await bridge.stopRuntime.mock.results[0].value
     })
     await waitFor(() => expect(screen.queryByText('正在停止')).toBeNull())
+    expect(await screen.findByText('运行环境已停止')).toBeVisible()
+    fireEvent.click(await screen.findByRole('button', { name: '首页' }))
     expect((await screen.findAllByText('已就绪')).length).toBeGreaterThan(0)
     fireEvent.click(await screen.findByRole('button', { name: '插件' }))
     await waitFor(() => expect(screen.getByRole('button', { name: '导入插件' })).toBeEnabled())

@@ -14,6 +14,7 @@
 
 /* 纹理给透明度和背景模糊提供对照，不复制用户的图片或视频。 */
 .appearance-preview {
+  position: relative;
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -28,6 +29,39 @@
 }
 
 .appearance-preview-framed { position: relative; }
+
+.appearance-preview-breathe {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  bottom: 4px;
+  left: 4px;
+  border-radius: calc(var(--radius-control) + 4px);
+  border: var(--card-border-width, 1.5px) solid;
+  border-color: var(--card-border-color, var(--blue));
+  box-shadow: 0 0 0 1px var(--blue-soft);
+  opacity: calc(var(--card-border-intensity, 0.75) * 0.45);
+  pointer-events: none;
+}
+
+@supports (color: color-mix(in srgb, red, blue)) {
+  .appearance-preview-breathe {
+    border-color: var(--card-border-color, color-mix(in srgb, var(--blue) 82%, var(--accent-glow)));
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--card-border-color, var(--blue)) 14%, transparent),
+      0 0 18px -4px color-mix(in srgb, var(--card-border-color, var(--blue)) 44%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-effects='rich'] .appearance-preview-breathe {
+    animation: cardBorderBreathe var(--card-breathe-dur, 2.8s) ease-in-out infinite;
+  }
+}
+
+html[data-effects='minimal'] .appearance-preview-breathe {
+  display: none;
+}
 
 /* 只降低纹理层的对比度，不改变主题卡片、文字和外圈流光的不透明度。 */
 .appearance-preview-stripes {
@@ -72,12 +106,21 @@
   width: calc(100% - 8px);
   height: calc(100% - 8px);
   overflow: visible;
-  color: var(--blue);
+  color: var(--card-border-color, var(--blue));
+  opacity: var(--card-border-intensity, 0.75);
 }
 
-.appearance-preview-glow > g {
+.appearance-preview-glow rect {
+  stroke-width: var(--card-border-width, 1.5px);
+}
+
+.appearance-preview-glow > .appearance-preview-runner {
   stroke-dashoffset: -148;
   filter: drop-shadow(0 0 2px currentColor);
+}
+
+.appearance-preview-glow > .appearance-preview-echo {
+  stroke-dashoffset: -648;
 }
 
 @keyframes appearance-preview-travel {
@@ -85,10 +128,31 @@
   to { stroke-dashoffset: -1148; }
 }
 
+@keyframes appearance-preview-echo-travel {
+  from { stroke-dashoffset: -648; }
+  to { stroke-dashoffset: -1648; }
+}
+
+@keyframes appearance-preview-breathe {
+  0%, 100% { opacity: 0.52; }
+  50% { opacity: 1; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  html[data-effects='rich'] .appearance-preview-glow > g {
-    animation: appearance-preview-travel 5s linear infinite;
+  html[data-effects='rich'] .appearance-preview-glow > .appearance-preview-runner {
+    animation:
+      appearance-preview-travel var(--card-silk-dur, 5.4s) cubic-bezier(0.42, 0.04, 0.58, 0.96) infinite,
+      appearance-preview-breathe calc(var(--card-silk-dur, 5.4s) * 0.5) ease-in-out infinite;
   }
+
+  html[data-effects='rich'] .appearance-preview-glow > .appearance-preview-echo {
+    animation: appearance-preview-echo-travel var(--card-silk-dur, 5.4s) cubic-bezier(0.42, 0.04, 0.58, 0.96) infinite;
+  }
+}
+
+html[data-effects='minimal'] .appearance-preview-glow > .appearance-preview-runner,
+html[data-effects='minimal'] .appearance-preview-glow > .appearance-preview-echo {
+  animation: none;
 }
 
 .appearance-options + .appearance-preview { margin-top: 14px; }
@@ -152,4 +216,15 @@
 .appearance-preview-dsh .appearance-preview-send {
   padding: 3px;
   border-radius: var(--radius-chip);
+}
+
+/* 预览容器带 overflow:hidden，四芒星收进内角避免被裁切。 */
+.appearance-preview .card-corner-star-a {
+  top: 4px;
+  right: 8px;
+}
+
+.appearance-preview .card-corner-star-b {
+  bottom: 4px;
+  left: 8px;
 }

@@ -32,6 +32,8 @@ data class DiagnosticState(
     val includeHarnessLog: Boolean = true,
     /** 当前是否有非空的 Harness 运行日志尾部可附加导出。 */
     val harnessLogAvailable: Boolean = false,
+    /** 当前是否有非空的前端与会话异常记录。 */
+    val incidentLogAvailable: Boolean = false,
     /** 当前日志文件数。 */
     val fileCount: Int,
     /** 当前日志总字节数。 */
@@ -218,14 +220,18 @@ class DiagnosticLog internal constructor(
      * [DiagnosticPolicy.scrubExport] 作为兜底。返回 null 表示没有可导出的内容。
      */
     @Synchronized
-    fun export(instant: Instant = Instant.now(), harnessLog: String? = null): DiagnosticExport? {
+    fun export(
+        instant: Instant = Instant.now(),
+        harnessLog: String? = null,
+        incidentLog: String? = null,
+    ): DiagnosticExport? {
         val entries = listEntries().sortedBy { it.first }
         val includeHarness = DiagnosticPolicy.shouldExport(
             hasDiagnosticEntries = false,
             includeHarnessLog = includeHarnessLog(),
             harnessLog = harnessLog,
         )
-        if (!DiagnosticPolicy.shouldExport(entries.isNotEmpty(), includeHarnessLog(), harnessLog)) return null
+        if (!DiagnosticPolicy.shouldExport(entries.isNotEmpty(), includeHarnessLog(), harnessLog, incidentLog)) return null
         val text = buildString {
             append("# DeepSeek Harness Android 诊断日志\n")
             append("# 生成时间: ").append(instant.toString()).append('\n')
@@ -245,9 +251,14 @@ class DiagnosticLog internal constructor(
                 // 这里是产物离开私有目录前的兜底。文件头不复核——它是常量文本，不含任何取值。
                 append(DiagnosticPolicy.scrubExport(readBounded(directory.resolve(name))))
             }
+            if (!incidentLog.isNullOrBlank()) {
+                append(DiagnosticPolicy.INCIDENT_SECTION_HEADER)
+                append(DiagnosticPolicy.scrubExport(incidentLog.takeLast(192 * 1024)))
+                append("\n")
+            }
             if (includeHarness) {
                 append(DiagnosticPolicy.HARNESS_SECTION_HEADER)
-                append(DiagnosticPolicy.scrubExport(harnessLog!!.takeLast(64 * 1024)))
+                append(DiagnosticPolicy.scrubExport(harnessLog!!.takeLast(128 * 1024)))
                 append("\n")
             }
         }

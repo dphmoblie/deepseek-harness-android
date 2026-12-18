@@ -1,11 +1,14 @@
 import { nativeCompanion } from '../platform/native'
-import type { CompanionConnection, CompanionDevice, CompanionSession, CompanionSessionSnapshot, CompanionTask, CompanionTaskStatus } from './types'
+import type { CompanionConnection, CompanionDevice, CompanionHandoffSnapshot, CompanionSession, CompanionSessionSnapshot, CompanionTask, CompanionTaskInput, CompanionTaskStatus } from './types'
 
 const DEFAULT_ENDPOINT = 'http://127.0.0.1:8787'
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/
 const WORKSPACE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const DEVICE_TOKEN = /^[A-Za-z0-9_-]{43}$/
 const STATUS = new Set<CompanionTaskStatus>(['waiting', 'queued', 'running', 'succeeded', 'failed', 'canceled'])
+const SHA256 = /^[a-f0-9]{64}$/i
+const utf8 = new TextEncoder()
+export const COMPANION_PROMPT_BYTES = 16_384
 type Method = 'GET' | 'POST'
 
 let browserConnection: (CompanionConnection & { token: string }) | null = null
@@ -81,6 +84,7 @@ function nativeConnection(value: unknown): CompanionConnection | null {
     endpoint: endpointOf(text(state.endpoint ?? state.baseUrl, 240)),
     deviceId: id(state.deviceId),
     harnessWorkspaceEnabled: state.harnessWorkspaceEnabled === true,
+    harnessWorkspaceWriteEnabled: state.harnessWorkspaceWriteEnabled === true,
   }
 }
 
@@ -93,6 +97,7 @@ function parseSession(value: unknown): CompanionSession {
     memberDeviceIds: list(session.memberDeviceIds ?? [], id),
     ...(typeof session.updatedAt === 'string' ? { updatedAt: text(session.updatedAt, 64) } : {}),
     ...(Number.isInteger(session.eventSeq) && (session.eventSeq as number) >= 0 ? { eventSeq: session.eventSeq as number } : {}),
+    ...(session.handoff === true ? { handoff: true } : {}),
   }
 }
 
@@ -137,6 +142,10 @@ export const companion = {
   async setHarnessWorkspace(enabled: boolean): Promise<boolean> {
     if (!nativeCompanion) throw new Error('COMPANION_NOT_CONNECTED')
     return record(await nativeCompanion.setHarnessWorkspace(enabled)).harnessWorkspaceEnabled === true
+  },
+  async setHarnessWorkspaceWrite(enabled: boolean): Promise<boolean> {
+    if (!nativeCompanion) throw new Error('COMPANION_NOT_CONNECTED')
+    return record(await nativeCompanion.setHarnessWorkspaceWrite(enabled)).harnessWorkspaceWriteEnabled === true
   },
   async shareInboxFile(relativePath: string): Promise<void> {
     if (!nativeCompanion) throw new Error('COMPANION_NOT_CONNECTED')
@@ -220,14 +229,7 @@ export const companion = {
   async task(idValue: string): Promise<CompanionTask> {
     return parseTask((await request('GET', `/v1/tasks/${id(idValue)}`)).task)
   },
-  async createTask(input: {
-    requestId: string
-    sourceDeviceId: string
-    sessionId: string
-    operation: 'device.info' | 'files.list' | 'files.read' | 'files.write'
-    targetDeviceId: string
-    payload?: { workspaceId: string; relativePath: string; content?: string; sha256?: string }
-  }): Promise<CompanionTask> {
+  async createTask(input: CompanionTaskInput): Promise<CompanionTask> {
     return parseTask((await request('POST', '/v1/tasks', input)).task)
   },
 }
@@ -235,4 +237,36 @@ export const companion = {
 export function newCompanionRequestId(): string {
   // 旧 WebView 已提供 getRandomValues，无需依赖 randomUUID。
   return 'ui-' + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export function companionTextSize(content: string): number {
+  return utf8.encode(content).byteLength
+}
+
+export async function companionFileDigest(content: string, expectedSha256: string): Promise<string> {
+  // 保持原文件身份，并防止 UTF-8 编码器替换无效的单个 UTF-16 代理码元。
+  if (!SHA256.test(expectedSha256)) throw new Error('FILE_DIGEST_MISMATCH')
+  if (content.includes('\0') || /[\uD800-\uDFFF]/u.test(content)) throw new Error('FILE_TYPE_UNSUPPORTED')
+  const bytes = utf8.encode(content)
+  if (bytes.byteLength > 64 * 1024) throw new Error('FILE_TOO_LARGE')
+  if (!crypto.subtle) throw new Error('COMPANION_DIGEST_UNAVAILABLE')
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export function parseCompanionHandoffSnapshot(value: unknown): CompanionHandoffSnapshot {
+  const snapshot = record(value)
+  if (snapshot.turnState !== 'idle' && snapshot.turnState !== 'running') throw new Error('COMPANION_INVALID_RESPONSE')
+  if (!Array.isArray(snapshot.messages) || snapshot.messages.length > 20) throw new Error('COMPANION_INVALID_RESPONSE')
+  let totalBytes = 0
+  const messages = list<CompanionHandoffSnapshot['messages'][number]>(snapshot.messages, entry => {
+    const message = record(entry)
+    if (message.role !== 'user' && message.role !== 'assistant') throw new Error('COMPANION_INVALID_RESPONSE')
+    const content = text(message.text, 4096)
+    const bytes = companionTextSize(content)
+    totalBytes += bytes
+    if (!content.trim() || bytes > 4096 || totalBytes > 64 * 1024) throw new Error('COMPANION_INVALID_RESPONSE')
+    return { role: message.role, text: content }
+  })
+  return { turnState: snapshot.turnState, messages }
 }

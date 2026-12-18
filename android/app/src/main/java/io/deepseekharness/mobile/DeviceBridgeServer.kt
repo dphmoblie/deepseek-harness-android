@@ -5,6 +5,7 @@ import io.deepseekharness.mobile.runtime.RuntimeScopedResource
 import io.deepseekharness.mobile.shizuku.DeviceCommand
 import io.deepseekharness.mobile.shizuku.DeviceFilePolicy
 import io.deepseekharness.mobile.shizuku.DeviceCommandRunner
+import io.deepseekharness.mobile.shizuku.DeviceCommandResult
 import io.deepseekharness.mobile.shizuku.HighRiskCategory
 import io.deepseekharness.mobile.shizuku.HighRiskPermissionStore
 import io.deepseekharness.mobile.shizuku.HighRiskPermissions
@@ -22,6 +23,10 @@ import io.deepseekharness.mobile.accessibility.DeepSeekAccessibilityService
 import io.deepseekharness.mobile.accessibility.AccessibilityAutomationStore
 import io.deepseekharness.mobile.capability.DeviceCapabilityFacts
 import io.deepseekharness.mobile.capability.DeviceCapabilityPolicy
+import io.deepseekharness.mobile.remote.CompanionHandoffBridge
+import io.deepseekharness.mobile.remote.CompanionGatewayProtocol
+import io.deepseekharness.mobile.remote.CompanionShellRequest
+import io.deepseekharness.mobile.remote.CompanionShellRuns
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenService
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenShellPolicy
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenAgentStarter
@@ -39,12 +44,14 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.security.MessageDigest
 
@@ -95,12 +102,23 @@ class DeviceBridgeServer(
     private val shellEnabled: () -> Boolean = { false },
     private val rootStatusProvider: (() -> RootEngineAccess.Status?)? = null,
     private val highRiskPermissionsProvider: (() -> HighRiskPermissions)? = null,
+    private val companionHandoff: ((String) -> JSONObject)? = null,
+    private val companionGateway: ((String) -> JSONObject)? = null,
+    private val watchCompanionPairing: ((String, String, () -> Unit) -> (() -> Unit))? = null,
 ) : RuntimeScopedResource {
     private val server = ServerSocket(port, 12, InetAddress.getByName("127.0.0.1"))
-    // 扩大有界线程池并用 shizukuSlots 单独限流阻塞型 Shizuku 调用：即使 2 条 Shizuku 调用同时卡在
-    // Binder/Shell 超时，仍有独立工作线程立即响应 deviceCapabilities、无障碍、投递区直连与任务通知。
-    private val executor = ThreadPoolExecutor(4, 6, 30, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(12))
+    // 队列未满时线程池只会使用核心线程。为两条线路各自的收、发、确认以及本机审批和撤销留出容量。
+    private val executor = ThreadPoolExecutor(12, 12, 30, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(12)).apply {
+        allowCoreThreadTimeOut(true)
+    }
     private val shizukuSlots = Semaphore(MAX_CONCURRENT_SHIZUKU_CALLS)
+    private val companionHandoffSlot = Semaphore(1)
+    // 收件确认不能占用新请求的发送名额，文件分块也不能挤占会话信令。
+    private val companionReceiveSlots = Semaphore(2)
+    private val companionAckSlots = Semaphore(2)
+    private val companionControlSlots = Semaphore(2)
+    private val companionDataSlots = Semaphore(2)
+    private val companionShellRuns = CompanionShellRuns()
     private val running = AtomicBoolean(true)
     private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
     val localPort: Int get() = server.localPort
@@ -275,6 +293,47 @@ class DeviceBridgeServer(
                     if (commandName.length > 32 || param.length > maxParamChars) {
                         throw RuntimeFailure("DEVICE_COMMAND_INVALID", "设备参数过长")
                     }
+                    if (commandName == CompanionGatewayProtocol.COMMAND) {
+                        val handler = companionGateway ?: throw RuntimeFailure("COMPANION_NOT_CONNECTED", "本机协同网关不可用")
+                        val request = JSONObject(param)
+                        val slots = when (request.optString("method")) {
+                            "gateway.receive" -> companionReceiveSlots
+                            "gateway.ack" -> companionAckSlots
+                            "gateway.send" -> if (request.optJSONObject("params")?.optString("lane") == "data") {
+                                companionDataSlots
+                            } else companionControlSlots
+                            else -> null
+                        }
+                        if (slots?.tryAcquire() == false) throw RuntimeFailure("COMPANION_BUSY", "协同网关正在处理请求")
+                        val reply = try {
+                            handler(param)
+                        } finally {
+                            slots?.release()
+                        }
+                        respondResult(output, io.deepseekharness.mobile.shizuku.DeviceCommandResult(
+                            true, 0, reply.toString(), false, null,
+                        ))
+                        return
+                    }
+                    if (commandName == CompanionHandoffBridge.COMMAND) {
+                        val handler = companionHandoff
+                            ?: throw RuntimeFailure("HANDOFF_UNAVAILABLE", "本机运行时的会话接力不可用")
+                        if (!companionHandoffSlot.tryAcquire()) {
+                            throw RuntimeFailure("HANDOFF_BRIDGE_BUSY", "会话接力正在处理另一项请求")
+                        }
+                        try {
+                            respondResult(output, io.deepseekharness.mobile.shizuku.DeviceCommandResult(
+                                true, 0, handler(param).toString(), false, null,
+                            ))
+                        } finally {
+                            companionHandoffSlot.release()
+                        }
+                        return
+                    }
+                    if (commandName == CompanionShellRequest.COMMAND) {
+                        respondResult(output, handleCompanionShell(CompanionShellRequest.parse(param)))
+                        return
+                    }
                     // 自动化授权与设备能力都不经过 Shell；能力判定复用原生统一策略，不在 AI 插件里另算一套。
                     if (commandName == "automationPolicy") {
                         if (param.isNotEmpty()) throw RuntimeFailure("DEVICE_COMMAND_INVALID", "能力查询不接受参数")
@@ -405,6 +464,58 @@ class DeviceBridgeServer(
                     // 这条命令**只**能触发一条固定文案的通知，不读会话内容、不返回任何用户数据：
                     // 访客进程因此无法用它在通知栏或锁屏上写任意文本。
                     // 限流命中一律静默忽略（ok=true, accepted=false），不报错刷屏。
+                    if (commandName == "report-session-error") {
+                        val parsed = io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog.parseSessionErrorPayload(param)
+                        val context = applicationContextOrNull()
+                        val accepted = if (parsed != null && context != null) {
+                            val appContext = context.applicationContext
+                            java.util.concurrent.CompletableFuture.runAsync {
+                                runCatching {
+                                    val diag = io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLog(appContext)
+                                    val level = if (parsed.category == "turn_aborted" || parsed.category == "turn_blocked") {
+                                        io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel.WARN
+                                    } else {
+                                        io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel.ERROR
+                                    }
+                                    diag.record(
+                                        level,
+                                        io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent.SESSION_ERROR,
+                                        buildMap {
+                                            put("component", parsed.component)
+                                            put("reason", parsed.category)
+                                            put("code", parsed.code)
+                                            parsed.status?.let { put("status", it.toString()) }
+                                        },
+                                    )
+                                    if (diag.enabled()) {
+                                        io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog(appContext).record(
+                                            level = level,
+                                            source = "session",
+                                            code = parsed.code,
+                                            component = parsed.component,
+                                            action = parsed.category,
+                                            status = parsed.status,
+                                            detail = parsed.summary,
+                                        )
+                                    }
+                                }
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                        respondResult(
+                            output,
+                            io.deepseekharness.mobile.shizuku.DeviceCommandResult(
+                                ok = parsed != null,
+                                exitCode = if (parsed != null) 0 else 1,
+                                text = JSONObject().put("accepted", accepted).toString(),
+                                truncated = false,
+                                errorCode = if (parsed != null) null else "SESSION_ERROR_REPORT_INVALID",
+                            ),
+                        )
+                        return
+                    }
                     if (commandName == "notify-turn-complete" || commandName == "notify-turn-start") {
                         if (param.length > TurnCompletionPolicy.MAX_PARAM_CHARS) {
                             throw RuntimeFailure("DEVICE_COMMAND_INVALID", "任务状态事件参数过长")
@@ -527,6 +638,90 @@ class DeviceBridgeServer(
         }
     }
 
+    private fun handleCompanionShell(request: CompanionShellRequest): DeviceCommandResult {
+        val watch = watchCompanionPairing
+            ?: throw RuntimeFailure("COMPANION_SHELL_UNAVAILABLE", "本机协同命令入口不可用")
+        if (request is CompanionShellRequest.Cancel) {
+            companionShellRuns.cancel(request.id)
+            return DeviceCommandResult(true, 0, "", false, null)
+        }
+        request as CompanionShellRequest.Run
+        validateShellScript(request.script)
+        val run = companionShellRuns.begin(request.id)
+        var cleanupConfirmed = true
+        try {
+            val unwatch = watch(request.peer, request.generation, run::cancel)
+            try {
+                run.check()
+                recordCompanionShellAudit(AuditResult.STARTED)
+                val result = runCompanionShell(request, run)
+                run.check()
+                recordCompanionShellAudit(if (result.ok) AuditResult.SUCCEEDED else AuditResult.FAILED, result.errorCode)
+                return result
+            } finally {
+                unwatch()
+            }
+        } catch (error: RuntimeFailure) {
+            cleanupConfirmed = error.code != "SHELL_CLEANUP_UNCONFIRMED"
+            val result = when (error.code) {
+                "COMPANION_SHELL_CANCELLED", "ROOT_APPROVAL_CANCELLED", "DEVICE_COMMAND_INTERRUPTED", "SHIZUKU_BINDER_INTERRUPTED" -> AuditResult.CANCELLED
+                "ROOT_APPROVAL_REJECTED", "ROOT_SECURITY_VIOLATION", "COMPANION_PEER_UNKNOWN", "DEVICE_SHELL_DISABLED" -> AuditResult.DENIED
+                else -> AuditResult.FAILED
+            }
+            recordCompanionShellAudit(result, error.code)
+            throw error
+        } finally {
+            companionShellRuns.finish(run, cleanupConfirmed)
+        }
+    }
+
+    private fun runCompanionShell(
+        request: CompanionShellRequest.Run,
+        run: CompanionShellRuns.Run,
+    ): DeviceCommandResult {
+        val rootStatus = currentRootStatus()
+        val rootEngine = DeviceCommand.requireShellRoute(DeviceCommand.SHELL, rootStatus?.usable == true, shellEnabled())
+        val script = request.script
+        if (!rootEngine) {
+            RootCommandGuard.verifyShizukuPermitted(script, currentHighRiskPermissions())
+            return runOneShot(DeviceCommand.SHELL, script, checkAuthorization = run::check, waitForShellExit = true)
+        }
+        val guardProfile = checkNotNull(rootStatus).guardProfile
+        val assessment = RootCommandGuard.classify(script, guardProfile)
+        val grant = if (assessment.route == RootCommandGuard.ApprovalRoute.ALLOW) {
+            RootApprovalRegistry.grantDirect(script, assessment)
+        } else {
+            run.check()
+            // 独立协同命令没有 DSH 对话轮次。由执行设备的确认页处理实际需要审批的风险等级。
+            RootApprovalCoordinator.requestApproval(
+                context = applicationContextOrNull(),
+                // 宿主确认页独立编号。设备桥任务号只用于本次运行的取消和去重。
+                requestId = UUID.randomUUID().toString(),
+                script = script,
+                assessment = assessment,
+                justification = request.justification,
+                degraded = rootStatus.degraded,
+                degradations = rootStatus.degradations,
+                companionPeer = request.peer,
+            ).also { recordRootApprovalAudit(AuditResult.SUCCEEDED, it.source.auditDetail) }
+        }
+        val current = currentRootStatus()
+        if (current?.usable != true || current.guardProfile != guardProfile) {
+            throw RuntimeFailure("DEVICE_SHELL_DISABLED", "安卓根通道或审批档位已变更，请重新发起命令")
+        }
+        val result = runOneShot(DeviceCommand.SHELL, script, true, guardProfile, grant, checkAuthorization = run::check)
+        // su 的客户端进程可以被中断。若已进入根脚本，现有桥无法确认所有提权子进程都退出。
+        if (result.errorCode == "ROOT_COMMAND_TIMEOUT") {
+            throw RuntimeFailure("SHELL_CLEANUP_UNCONFIRMED", "安卓设备未确认根脚本已退出")
+        }
+        return result
+    }
+
+    private fun recordCompanionShellAudit(result: AuditResult, detail: String? = null) {
+        val context = applicationContextOrNull() ?: return
+        runCatching { PrivateAuditLog(context).record(AuditEvent.COMPANION_SHELL, result, detail) }
+    }
+
     /**
      * 执行经过审批/确认流程的根脚本（`shellApproved`）。
      *
@@ -620,6 +815,7 @@ class DeviceBridgeServer(
             .put("channel", "root")
             .put("tier", assessment.tier.wireValue)
             .put("route", assessment.route.wireValue)
+            .put("impact", assessment.impact.wireValue)
             .put("requiresHostConfirm", assessment.requiresHostConfirm)
             .put("actions", actionsJson)
             .put("snippet", assessment.snippet)
@@ -644,7 +840,10 @@ class DeviceBridgeServer(
         rootExecutionGrant: RootExecutionGrant? = null,
         shizukuScript: String = param,
         virtualScreenDisplayId: Int? = null,
+        checkAuthorization: () -> Unit = {},
+        waitForShellExit: Boolean = false,
     ): io.deepseekharness.mobile.shizuku.DeviceCommandResult {
+        checkAuthorization()
         // 根通道不建 Shizuku 会话：会话 ID 对这个分支没有意义（`execute` 会先于任何会话操作返回）。
         if (rootEngine) {
             return runner.execute(
@@ -657,6 +856,7 @@ class DeviceBridgeServer(
                 rootExecutionGrant = rootExecutionGrant,
             )
         }
+        val exit = if (waitForShellExit) CountDownLatch(1) else null
         return runShizukuOneShot(
             command = command,
             param = param,
@@ -670,11 +870,19 @@ class DeviceBridgeServer(
                     DEFAULT_ROWS,
                     suppressPublicOutput = true,
                     permitted = running::get,
-                    onSessionExit = { id -> runner.onSessionExit(id) },
+                    onSessionExit = { id ->
+                        runner.onSessionExit(id)
+                        exit?.countDown()
+                    },
                     binderTimeoutSeconds = BRIDGE_BINDER_TIMEOUT_SECONDS,
                 )
             },
-            closeSession = { shizuku?.close(it) },
+            closeSession = { id ->
+                if (exit == null) shizuku?.close(id)
+                else closeCompanionShizukuSession(id, exit)
+            },
+            checkAuthorization = checkAuthorization,
+            requireClosedSession = waitForShellExit,
         )
     }
 
@@ -685,6 +893,8 @@ class DeviceBridgeServer(
         virtualScreenDisplayId: Int? = null,
         createSession: () -> String,
         closeSession: (String) -> Unit,
+        checkAuthorization: () -> Unit = {},
+        requireClosedSession: Boolean = false,
     ): io.deepseekharness.mobile.shizuku.DeviceCommandResult {
         val acquired = try {
             shizukuSlots.tryAcquire(SHIZUKU_SLOT_WAIT_MS, TimeUnit.MILLISECONDS)
@@ -696,9 +906,11 @@ class DeviceBridgeServer(
             throw RuntimeFailure("DEVICE_COMMAND_BUSY", "Shizuku 设备通道正忙，请稍后重试或改用根通道")
         }
         try {
+            checkAuthorization()
             val sessionId = createSession()
             try {
                 val authorizeShizukuWrite = {
+                    checkAuthorization()
                     verifyShizukuExecution(command, script, shellEnabled(), currentHighRiskPermissions(), virtualScreenDisplayId)
                 }
                 // 保留建会话后的快速拒绝；运行器在最终准备载荷时还会重新读取授权。
@@ -713,12 +925,34 @@ class DeviceBridgeServer(
             } finally {
                 try {
                     closeSession(sessionId)
-                } catch (_: Throwable) {
+                } catch (error: Throwable) {
+                    if (requireClosedSession) throw error
                 }
             }
         } finally {
             shizukuSlots.release()
         }
+    }
+
+    private fun closeCompanionShizukuSession(id: String, exit: CountDownLatch) {
+        var interrupted = Thread.interrupted()
+        try {
+            if (exit.count != 0L) shizuku?.close(id)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (true) {
+                try {
+                    if (exit.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) return
+                    break
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                }
+            }
+        } catch (_: Exception) {
+            if (exit.count == 0L) return
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt()
+        }
+        throw RuntimeFailure("SHELL_CLEANUP_UNCONFIRMED", "安卓设备未确认 Shizuku 会话已退出")
     }
 
     /** API 30+ 需「所有文件访问」权限，API 26–29 交由本地尝试并在 AccessDenied 时回退 Shizuku。 */

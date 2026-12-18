@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ArrowLeft, Cable, CheckCircle2, CircleAlert, FileText, Loader2, RefreshCw, Send, Smartphone, Laptop, XCircle } from 'lucide-react'
-import { companion, newCompanionRequestId } from '../companion/client'
+import { companion, companionFileDigest, companionTextSize, newCompanionRequestId } from '../companion/client'
 import type { CompanionConnection, CompanionDevice, CompanionSession, CompanionTask, CompanionTaskStatus } from '../companion/types'
 import { t } from '../i18n'
+import { CompanionHandoff } from './CompanionPanel.handoff'
+import './CompanionPanel.css'
 
 interface CompanionPanelProps {
   onBack: () => void
@@ -18,6 +20,16 @@ interface PendingTransfer {
 
 type PanelDevice = CompanionDevice & { shortId: string }
 
+interface FileDraft {
+  deviceId: string
+  workspaceId: string
+  relativePath: string
+  expectedSha256: string
+  original: string
+  content: string
+  requestId?: string
+  conflicted?: boolean
+}
 const TASK_STATUS: Record<CompanionTaskStatus, string> = {
   waiting: '等待执行',
   queued: '已排队',
@@ -81,6 +93,7 @@ function taskLabel(operation: string): string {
     case 'files.list': return t('列出工作区文件')
     case 'files.read': return t('读取工作区文件')
     case 'files.write': return t('保存到设备收件区')
+    case 'files.replace': return t('更新工作区文件')
     case 'device.info': return t('读取设备状态')
     default: return t('协同任务')
   }
@@ -109,10 +122,12 @@ function describeError(cause: unknown, fallback: string): string {
     case 'FILE_TYPE_UNSUPPORTED':
     case 'REMOTE_FILE_TYPE_UNSUPPORTED': return t('协同不支持此文件类型，请选择受支持的文本文件。')
     case 'FILE_DIGEST_MISMATCH': return t('文件完整性校验失败，请重新读取源文件后再发送。')
+    case 'FILE_CHANGED': return t('原文件已变更。草稿仍在，请重新读取后合并修改。')
+    case 'COMPANION_DIGEST_UNAVAILABLE': return t('当前环境无法计算文件摘要。')
     case 'WORKSPACE_MISMATCH': return t('工作区与目标设备不匹配，请重新选择。')
     case 'WORKSPACE_DIRECTORY_UNAVAILABLE': return t('工作区暂不可用，请确认目标设备已开放共享。')
     case 'COMPANION_STORAGE_FAILED': return t('无法安全保存设备凭据，请稍后重新连接。')
-    case 'TASK_RESULT_UNKNOWN': return t('执行端未回传结果，请先查看收件区。')
+    case 'TASK_RESULT_UNKNOWN': return t('执行端未回传结果，请先检查目标文件。')
     default: return t(fallback)
   }
 }
@@ -145,7 +160,7 @@ function TaskResult({ task }: { task: CompanionTask }) {
       </>
     )
   }
-  if (task.operation === 'files.write' && typeof relativePath === 'string') {
+  if ((task.operation === 'files.write' || task.operation === 'files.replace') && typeof relativePath === 'string') {
     return <p>{[workspaceId, relativePath, typeof bytes === 'number' ? `${bytes} B` : null].filter(value => typeof value === 'string').join(' · ')}</p>
   }
   if (task.operation === 'device.info') {
@@ -174,9 +189,11 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
   const [relativePath, setRelativePath] = useState('')
   const [revision, setRevision] = useState(0)
   const [transfer, setTransfer] = useState<PendingTransfer | null>(null)
+  const [fileDraft, setFileDraft] = useState<FileDraft | null>(null)
 
   const sourceDeviceId = connection?.deviceId
-  const session = sessions.find(item => item.id === selectedSession)
+  const taskSessions = sessions.filter(item => !item.handoff)
+  const session = taskSessions.find(item => item.id === selectedSession)
   const activeSessionId = session?.id
   const pendingTransfer = transfer?.sessionId === selectedSession ? transfer : null
   const task = pendingTransfer?.task ?? latestSessionTask
@@ -214,16 +231,32 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
     setTransfer({ sessionId: session.id, task, name })
   }
 
+  const editableDevice = readResult && devices.find(device => device.id === task?.targetDeviceId &&
+    device.capabilities.includes('files.replace') && typeof readResult.workspaceId === 'string' && device.workspaceIds.includes(readResult.workspaceId))
+  const draftDevice = fileDraft && devices.find(device => device.id === fileDraft.deviceId &&
+    device.capabilities.includes('files.replace') && device.workspaceIds.includes(fileDraft.workspaceId))
+  const draftPending = fileDraft?.requestId && latestSessionTask?.requestId === fileDraft.requestId &&
+    latestSessionTask.operation === 'files.replace' && ['waiting', 'queued', 'running'].includes(latestSessionTask.status)
+  const pendingFileTaskId = draftPending ? latestSessionTask.id : undefined
+  const draftConflict = fileDraft?.conflicted === true
+  const draftBytes = fileDraft ? companionTextSize(fileDraft.content) : 0
+  const draftBase = fileDraft && task?.targetDeviceId === fileDraft.deviceId &&
+    readResult?.workspaceId === fileDraft.workspaceId && readResult.relativePath === fileDraft.relativePath &&
+    typeof readResult.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(readResult.sha256) &&
+    readResult.sha256 !== fileDraft.expectedSha256 && typeof readResult.content === 'string'
+      ? { sha256: readResult.sha256, content: readResult.content } : null
+
   const refresh = useCallback(async (state: CompanionConnection, active: () => boolean = () => true): Promise<void> => {
     await companion.keepAlive()
     const [nextDevices, listedSessions] = await Promise.all([companion.devices(), companion.sessions()])
     if (!active()) return
-    const nextSessions = listedSessions.length > 0 ? listedSessions : [await companion.createSession('本地协同任务', state.deviceId)]
+    const taskSessions = listedSessions.filter(item => !item.handoff)
+    if (taskSessions.length === 0) taskSessions.push(await companion.createSession('本地协同任务', state.deviceId))
     if (!active()) return
     setDevices(panelDevices(nextDevices))
-    setSessions(nextSessions)
+    setSessions([...taskSessions, ...listedSessions.filter(item => item.handoff)])
     // 仅首次进入时默认选择。刷新丢失原会话时，旧文件不能沿用另一会话的收件设备。
-    setSelectedSession(previous => previous || nextSessions[0].id)
+    setSelectedSession(previous => previous || taskSessions[0].id)
     setConnected(true)
     setConnectionError('')
   }, [])
@@ -273,10 +306,18 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
       let delay = 3_000
       try {
         const snapshot = await companion.sessionSnapshot(activeSessionId, { limit: 1 })
-        const latest = latestTask(snapshot.tasks)
-        const detail = latest ? await companion.task(latest.id) : null
+        const taskId = pendingFileTaskId ?? latestTask(snapshot.tasks)?.id
+        const detail = taskId ? await companion.task(taskId) : null
         if (!active) return
         setTask(detail)
+        if (detail?.operation === 'files.replace') {
+          setFileDraft(current => {
+            if (!current?.requestId || current.requestId !== detail.requestId) return current
+            if (detail.status === 'succeeded') return null
+            if (detail.error?.code === 'FILE_CHANGED' && !current.conflicted) return { ...current, conflicted: true }
+            return current
+          })
+        }
         if (detail && (detail.status === 'waiting' || detail.status === 'queued' || detail.status === 'running')) delay = 1_000
         setConnectionError('')
       } catch (cause) {
@@ -290,7 +331,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
       active = false
       window.clearTimeout(timer)
     }
-  }, [busy, connected, connection, activeSessionId, revision])
+  }, [busy, connected, connection, activeSessionId, pendingFileTaskId, revision])
 
   const connect = async (): Promise<void> => {
     setBusy(true)
@@ -311,6 +352,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
         setSelectedWorkspace('')
         setTask(null)
         setTransfer(null)
+        setFileDraft(null)
       }
       setConnection(state)
       await refresh(state)
@@ -353,6 +395,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
       setSelectedSession('')
       setTask(null)
       setTransfer(null)
+      setFileDraft(null)
     } catch (cause) {
       setConnectionError(describeError(cause, '断开连接失败'))
     } finally {
@@ -366,7 +409,23 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
     setConnectionError('')
     try {
       const enabled = await companion.setHarnessWorkspace(!connection.harnessWorkspaceEnabled)
-      const state = { ...connection, harnessWorkspaceEnabled: enabled }
+      const state = { ...connection, harnessWorkspaceEnabled: enabled, harnessWorkspaceWriteEnabled: enabled && connection.harnessWorkspaceWriteEnabled }
+      setConnection(state)
+      await refresh(state)
+    } catch (cause) {
+      setConnectionError(describeError(cause, '无法更改工作区共享设置'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggleWorkspaceWrite = async (): Promise<void> => {
+    if (!connection?.harnessWorkspaceEnabled) return
+    setBusy(true)
+    setConnectionError('')
+    try {
+      const enabled = await companion.setHarnessWorkspaceWrite(!connection.harnessWorkspaceWriteEnabled)
+      const state = { ...connection, harnessWorkspaceWriteEnabled: enabled }
       setConnection(state)
       await refresh(state)
     } catch (cause) {
@@ -404,18 +463,46 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
     setError('')
     try {
       await includeDevice(selectedDevice, session)
-      const result = await companion.createTask({
+      const input = {
         requestId: newCompanionRequestId(),
         sourceDeviceId,
         sessionId: session.id,
-        operation,
         targetDeviceId: selectedDevice.id,
-        ...(operation === 'device.info' ? {} : { payload: { workspaceId, relativePath } }),
-      })
+      }
+      const result = await companion.createTask(operation === 'device.info' ? { ...input, operation }
+        : { ...input, operation, payload: { workspaceId, relativePath } })
       setTransfer(null)
       setTask(result)
     } catch (cause) {
       setError(describeError(cause, '创建任务失败'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const editFile = (): void => {
+    if (!editableDevice || typeof readResult?.content !== 'string' || typeof readResult.workspaceId !== 'string' ||
+      typeof readResult.relativePath !== 'string' || typeof readResult.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(readResult.sha256)) return
+    setFileDraft({ deviceId: editableDevice.id, workspaceId: readResult.workspaceId, relativePath: readResult.relativePath,
+      expectedSha256: readResult.sha256, original: readResult.content, content: readResult.content })
+  }
+
+  const saveFile = async (): Promise<void> => {
+    if (!connected || !session || !sourceDeviceId || !fileDraft || !draftDevice?.online || draftPending || draftConflict) return
+    setBusy(true)
+    setError('')
+    try {
+      const { workspaceId, relativePath, content, expectedSha256, deviceId } = fileDraft
+      const sha256 = await companionFileDigest(content, expectedSha256)
+      const requestId = fileDraft.requestId ?? newCompanionRequestId()
+      setFileDraft({ ...fileDraft, requestId })
+      const reply = await companion.createTask({ requestId, sourceDeviceId, sessionId: session.id, targetDeviceId: deviceId,
+        operation: 'files.replace', payload: { workspaceId, relativePath, content, sha256, expectedSha256 } })
+      setTask(reply)
+      if (reply.status === 'succeeded') setFileDraft(null)
+      if (reply.error?.code === 'FILE_CHANGED') setFileDraft({ ...fileDraft, requestId, conflicted: true })
+    } catch (cause) {
+      setError(describeError(cause, '更新工作区文件失败'))
     } finally {
       setBusy(false)
     }
@@ -483,6 +570,9 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
         {companion.isAndroid && connection && <div>
           <label className="companion-label"><input type="checkbox" checked={connection.harnessWorkspaceEnabled ?? false} onChange={() => void toggleWorkspace()} disabled={busy} /> {t('共享手机的 DSH 工作区')}</label>
           <p>{t('会话内设备可读取手机工作区中的文本文件。')}</p>
+          {connection.harnessWorkspaceEnabled && <label className="companion-label">
+            <input type="checkbox" checked={connection.harnessWorkspaceWriteEnabled ?? false} onChange={() => void toggleWorkspaceWrite()} disabled={busy} /> {t('允许修改手机工作区中的现有文本文件')}
+          </label>}
         </div>}
         <div className="companion-device-list">
           {devices.length === 0 ? <p className="companion-empty">{t('连接后显示手机和电脑。')}</p> : devices.map(device => (
@@ -494,16 +584,19 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
           ))}
         </div>
       </section>
+      {sourceDeviceId && <CompanionHandoff key={sourceDeviceId} deviceId={sourceDeviceId} connected={connected}
+        devices={devices.map(device => ({ ...device, name: deviceName(device) }))} sessions={sessions} />}
       <section className="settings-section companion-card">
         <div className="companion-heading"><div><h2>{t('协同任务')}</h2></div></div>
         <label className="companion-label" htmlFor="companion-session">{t('会话')}</label>
         <select id="companion-session" className="companion-input" disabled={busy} value={activeSessionId ?? ''} onChange={event => {
           setTask(null)
           setTransfer(null)
+          setFileDraft(null)
           setSelectedSession(event.target.value)
         }}>
           <option value="">{t('选择会话')}</option>
-          {sessions.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+          {taskSessions.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
         </select>
         {selectedSession && !session && <p className="inline-error" role="alert">{t('原会话已不可用，请重新选择。')}</p>}
         {session && <p>{t('会话设备')} · {devices.filter(device => memberIds.has(device.id) || device.id === sourceDeviceId).map(deviceName).join('、')}</p>}
@@ -553,6 +646,7 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
           </div>
           {task.status === 'failed' && <p className="inline-error">{describeError(task.error, '任务执行失败')}</p>}
           <TaskResult task={task} />
+          {editableDevice && !fileDraft && typeof readResult?.sha256 === 'string' && <button className="button button-secondary" type="button" disabled={busy || !connected} onClick={editFile}>{t('编辑原文件')}</button>}
           {readResult && (copyDevices.length > 0 || recipient.missing) && <div className="companion-transfer">
             <label className="companion-label" htmlFor="companion-copy-device">{t('发送到收件区')}</label>
             <select id="companion-copy-device" className="companion-input" disabled={busy || !copyDevices.length} value={copyDevice?.shortId ?? ''} onFocus={() => editTransfer()} onChange={event => {
@@ -571,6 +665,23 @@ export function CompanionPanel({ onBack }: CompanionPanelProps) {
           {pendingTransfer && <button className="button button-secondary" type="button" disabled={busy} onClick={() => { setTransfer(null); recipient.reset() }}>{t('取消')}</button>}
           {companion.isAndroid && inboxFile && <button className="button button-secondary" type="button" disabled={busy} onClick={() => void shareInboxFile()}>{t('分享收件文件')}</button>}
         </>}
+        {fileDraft && <div className="companion-transfer companion-file-editor">
+          <label className="companion-label" htmlFor="companion-edit-content">{t('编辑原文件')} · {fileDraft.relativePath}</label>
+          <textarea className="companion-input" id="companion-edit-content" rows={7} maxLength={64 * 1024}
+            disabled={busy || Boolean(draftPending)} value={fileDraft.content}
+            onChange={event => setFileDraft({ ...fileDraft, content: event.target.value, requestId: draftConflict ? fileDraft.requestId : undefined })} />
+          <p>{draftDevice ? deviceName(draftDevice) : t('原执行设备已不可用，请重新选择。')} · {fileDraft.workspaceId}</p>
+          <div className="button-row">
+            <button className="button button-primary" type="button" disabled={busy || !connected || !session || !draftDevice?.online || Boolean(draftPending || draftConflict) || draftBytes > 64 * 1024 || fileDraft.content === fileDraft.original}
+              onClick={() => void saveFile()}>{t('保存修改')}</button>
+            <button className="button button-secondary" type="button" disabled={busy || Boolean(draftPending)} onClick={() => setFileDraft(null)}>{t('关闭编辑')}</button>
+          </div>
+          {draftConflict && task?.error?.code !== 'FILE_CHANGED' && <p className="inline-error">{t('原文件已变更。草稿仍在，请重新读取后合并修改。')}</p>}
+          {draftConflict && draftBase && <button className="button button-secondary" type="button" disabled={busy} onClick={() => setFileDraft({
+            ...fileDraft, original: draftBase.content, expectedSha256: draftBase.sha256, conflicted: false, requestId: undefined,
+          })}>{t('以最新版为基准并保留草稿')}</button>}
+          {draftBytes > 64 * 1024 && <p className="inline-error">{t('文件超过 64 KiB，请缩短后保存。')}</p>}
+        </div>}
       </section>
       <section className="companion-note"><FileText size={17} /><span>{t('文件来源由设备、工作区、相对路径和摘要标识。')}</span></section>
     </div>

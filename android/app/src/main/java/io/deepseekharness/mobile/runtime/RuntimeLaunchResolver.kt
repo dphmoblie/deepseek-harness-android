@@ -146,6 +146,7 @@ class RuntimeLaunchResolver(
 
     /** 一次启动内「准备运行时」的去重状态；事务边界由 `RuntimeSupervisor.startHarness` 给出。 */
     private val preparationReuse = RuntimePreparationReuse()
+    private var moduleCache: RuntimeModuleCache? = null
 
     /**
      * ≤8 目录白名单门面。
@@ -270,6 +271,7 @@ class RuntimeLaunchResolver(
     /** 启动事务结束：清掉本次复用状态，下一次启动重新准备（尤其是 DNS/hosts）。 */
     fun endStart() = synchronized(lock) {
         preparationReuse.end()
+        moduleCache = null
     }
 
     /**
@@ -284,6 +286,13 @@ class RuntimeLaunchResolver(
     fun markGuestVerified() = synchronized(lock) {
         val resolved = cachedProfile ?: return@synchronized
         guestVerification.markVerified(resolved.key)
+    }
+
+    fun confirmModuleCache(password: String) = synchronized(lock) {
+        val cache = moduleCache ?: return@synchronized
+        val result = runCatching { cache.confirm(password) }.getOrDefault("miss")
+        store.diagnostics.record(DiagnosticLevel.INFO, DiagnosticEvent.RUNTIME_PHASE,
+            mapOf("phase" to "module_cache", "reason" to result))
     }
 
     /** 任何一次启动失败后调用：下一次启动必须重新走 PRoot 自检。 */
@@ -308,24 +317,12 @@ class RuntimeLaunchResolver(
         MobileAuthPreload.install(store.currentRoot) {
             appContext.assets.open(MobileAuthPreload.ASSET_PATH)
         }
-        // 插件缺失或不可写只影响提醒与诊断增强，不能因此阻止 Harness 启动。
-        // 顺序约束：先落盘 turn-signal.js 与 pty-guard.js，再更新引用它们的 index.js，
-        // 避免任一依赖写入失败时留下缺模块的入口文件。
-        try {
-            MobileAuthPreload.installTurnSignal(store.currentRoot) {
-                appContext.assets.open(MobileAuthPreload.TURN_SIGNAL_ASSET_PATH)
-            }
-            MobileAuthPreload.installPtyGuard(store.currentRoot) {
-                appContext.assets.open(MobileAuthPreload.PTY_GUARD_ASSET_PATH)
-            }
-            MobileAuthPreload.installDevicePluginIndex(store.currentRoot) {
-                appContext.assets.open(MobileAuthPreload.DEVICE_PLUGIN_INDEX_ASSET_PATH)
-            }
-        } catch (_: RuntimeFailure) {
+        // 保留上次可用的设备插件。只记录固定模块标识，不把资源路径或异常内容写进诊断。
+        MobileAuthPreload.refreshDevicePlugin(store.currentRoot, appContext.assets::open) { reason ->
             store.diagnostics.record(
                 DiagnosticLevel.WARN,
                 DiagnosticEvent.RUNTIME_PHASE,
-                mapOf("phase" to "preflight", "result" to "skipped", "reason" to "turn-signal-unavailable"),
+                mapOf("phase" to "device-plugin", "result" to "failed", "reason" to reason),
             )
         }
         HarnessVersions.prepareDirectories(store)
@@ -538,13 +535,24 @@ class RuntimeLaunchResolver(
         } else {
             RuntimeSecretDelivery.NONE
         }
+        val mounts = HarnessVersions.mounts(store, selectHarness, harnessVersion)
+        val harnessSession = includeCredentials && harnessAuthToken != null
+        val moduleResolution = if (harnessSession) runCatching {
+            val key = cachedProfile?.key ?: return@runCatching null
+            RuntimeModuleCache.begin(appContext, store, key, mounts.none { it.target == "/opt/dsh" },
+                guestVerification.allowsSkip(key))?.let { (cache, mode) ->
+                moduleCache = cache
+                mode
+            }
+        }.getOrNull() else null
         return RuntimeLaunchSpec(
             argv = RuntimeCommand.prootArgv(
                 store = store,
                 entrypoint = entrypoint,
-                bindMounts = profile.bindMounts + HarnessVersions.mounts(store, selectHarness, harnessVersion),
+                bindMounts = profile.bindMounts + mounts,
                 secrets = secrets,
-                harnessSession = includeCredentials && harnessAuthToken != null,
+                harnessSession = harnessSession,
+                moduleResolution = moduleResolution,
                 deviceBridgePort = deviceBridgeAccess?.takeIf { includeCredentials }?.port,
             ),
             environment = RuntimeCommand.hostEnvironment(appContext, store, profile.disableSeccomp),

@@ -118,6 +118,36 @@ test('会话快照只返回近期任务，游标翻页不受新任务影响', as
   assert.equal((await request(path + '?limit=101', {}, token)).response.status, 400)
 })
 
+test('接力任务限原会话和获准设备，接力队列独立，撤销后回执不可再访问', async t => {
+  const { app, request, stateDir } = await fixture()
+  t.after(async () => { await app.close(); await rm(stateDir, { recursive: true, force: true }) })
+  const register = async (name, platform, capabilities) => (await request('/v1/devices/register', post({ name, platform, capabilities }))).body
+  const owner = await register('原会话', 'windows', ['dsh.snapshot', 'dsh.prompt'])
+  const phone = await register('获准设备', 'android', [])
+  const outsider = await register('其他设备', 'browser', [])
+  const share = await request('/v1/sessions', post({ handoff: true, memberDeviceIds: [phone.device.id] }), owner.deviceToken)
+  assert.equal(share.response.status, 201)
+  assert.equal(share.body.session.handoff, true)
+  const sessionId = share.body.session.id
+  const submit = (overrides, token = phone.deviceToken) => request('/v1/tasks', post({
+    requestId: 'continue', sessionId, operation: 'dsh.prompt', targetDeviceId: owner.device.id,
+    payload: { text: '接着完成这段对话' }, ...overrides,
+  }), token)
+  assert.equal((await submit({}, outsider.deviceToken)).response.status, 403)
+  assert.equal((await submit({ targetDeviceId: phone.device.id })).response.status, 403)
+  assert.equal((await submit({ payload: { text: '/companion-share stop' } })).response.status, 400)
+  const { body: { task } } = await submit({})
+  const next = `/v1/devices/${owner.device.id}/tasks`
+  assert.equal((await request(next + '/next', {}, owner.deviceToken)).body.tasks.length, 0)
+  assert.equal((await request(next + '/handoff', {}, owner.deviceToken)).body.tasks[0].id, task.id)
+  const revoke = `/v1/sessions/${sessionId}/revoke`
+  assert.equal((await request(revoke, post({}), phone.deviceToken)).response.status, 403)
+  assert.deepEqual((await request(revoke, post({}), owner.deviceToken)).body, { revoked: true })
+  assert.equal((await request('/v1/sessions', {}, phone.deviceToken)).body.sessions.length, 0)
+  assert.equal((await request(`/v1/tasks/${task.id}`, {}, phone.deviceToken)).body.error.code, 'HANDOFF_REVOKED')
+  assert.equal((await request(next + '/handoff', {}, owner.deviceToken)).body.tasks.length, 0)
+})
+
 test('文件上传会校验大小和摘要', async t => {
   const { app, request, stateDir } = await fixture()
   t.after(async () => { await app.close(); await rm(stateDir, { recursive: true, force: true }) })

@@ -1,6 +1,54 @@
 import type { Language } from '../i18n'
 import type { SelfCheckOperation, SelfCheckReport } from '../runtimeSelfCheck'
 import type { HarnessProgress, HarnessReleaseList, HarnessVersionOperation, HarnessVersionsState } from './harnessVersions'
+import type {
+  AccessibilityAutomationPackages,
+  AutomationWorkflow,
+  AutomationWorkflowDeleteResult,
+  AutomationWorkflowDetail,
+  AutomationWorkflowList,
+  AutomationWorkflowRunState,
+  AutomationWorkflowSaveResult,
+  AutomationWorkflowWriteMode,
+  RunAutomationWorkflowOptions,
+  StartVirtualScreenRecordingOptions,
+  StopVirtualScreenRecordingOptions,
+  VirtualScreenRecordingState,
+  VirtualScreenRecordingStopResult,
+} from './workflows'
+
+export type {
+  AccessibilityAutomationPackages,
+  AutomationWorkflow,
+  AutomationWorkflowDeleteResult,
+  AutomationWorkflowDetail,
+  AutomationWorkflowList,
+  AutomationWorkflowRunState,
+  AutomationWorkflowSaveResult,
+  AutomationWorkflowStepRunOutcome,
+  AutomationWorkflowSummary,
+  AutomationWorkflowWriteMode,
+  RunAutomationWorkflowOptions,
+  StartVirtualScreenRecordingOptions,
+  StopVirtualScreenRecordingOptions,
+  VirtualScreenRecordingState,
+  VirtualScreenRecordingStopResult,
+  WorkflowCoordinates,
+  WorkflowLastRunStatus,
+  WorkflowLiveRunStatus,
+  WorkflowLocateMode,
+  WorkflowNodeSelector,
+  WorkflowOcrMatchMode,
+  WorkflowOcrTarget,
+  WorkflowRecognizedSource,
+  WorkflowStep,
+  WorkflowStepAction,
+  WorkflowStepFailurePolicy,
+  WorkflowStepRecordedMeta,
+  WorkflowStepRunStatus,
+  WorkflowSurface,
+  WorkflowSwipeDirection,
+} from './workflows'
 
 export type RuntimePhase =
   | 'not-installed'
@@ -855,10 +903,28 @@ export interface KeepAliveState {
   turnCompletionSequence?: number
 }
 
+/** 系统角色查询仅返回本应用的状态。无法读取与明确未设置分开处理。 */
+export type SystemAssistantStatus = 'default' | 'other' | 'unknown' | 'unavailable' | 'browser'
+
+/** 悬浮球贴边收起时的侧边表现形式（与原生 `OverlayBallPolicy.OverlayEdgeStyle` 一致）。 */
+export type OverlayEdgeStyle = 'whale-peek' | 'edge-line' | 'mini-tab' | 'full-orb'
+
+/** 悬浮球贴边图标三档精巧尺寸（默认标准 38dp，与原生 `OverlayBallPolicy.OverlayBallSize` 一致）。 */
+export type OverlayBallSize = 'compact' | 'standard' | 'large'
+
+/** 任务完成时球旁浮层提示模式（与原生 `OverlayBallPolicy.OverlayCompletionMode` 一致）。 */
+export type OverlayCompletionMode = 'whale-line' | 'ai-reply' | 'simple' | 'off'
+
+export interface OverlayBallAppearanceUpdate {
+  edgeStyle?: OverlayEdgeStyle
+  ballSize?: OverlayBallSize
+  completionMode?: OverlayCompletionMode
+}
+
 /**
  * 悬浮球状态。
  *
- * 不含任何用户数据：只有开关值、系统权限状态与服务存活状态三个布尔量。
+ * 不含任何用户数据：只有开关值、系统权限状态、服务存活状态与受控外观枚举。
  */
 export interface OverlayBallState {
   /** 设置中的「悬浮球」开关当前值。 */
@@ -872,6 +938,12 @@ export interface OverlayBallState {
    * inflate_failed / attach_failed / start_disallowed）。服务运行中或从未失败时为 null/缺省。
    */
   startError?: string | null
+  /** 侧边收起样式；旧版原生缺省时界面按 `whale-peek` 展示。 */
+  edgeStyle?: OverlayEdgeStyle
+  /** 图标尺寸档位；旧版原生缺省时界面按 `standard` 展示。 */
+  ballSize?: OverlayBallSize
+  /** 任务完成提示模式；旧版原生缺省时界面按 `whale-line` 展示。 */
+  completionMode?: OverlayCompletionMode
 }
 
 /** 通知权限申请结果；supported 为 false 表示系统版本低于 Android 13。 */
@@ -1738,10 +1810,26 @@ export interface DiagnosticLogState {
   includeHarnessLog: boolean
   /** 当前是否有非空的 Harness 运行日志尾部可参与导出。 */
   harnessLogAvailable?: boolean
+  /** 当前是否有非空的前端/WebView/会话异常记录可查看或导出。 */
+  incidentLogAvailable?: boolean
   fileCount: number
   totalBytes: number
   /** 最近一条记录的时间；从未记录时为 0。 */
   lastEntryAtMillis: number
+}
+
+/** 前端壳层向原生上报的结构化脱敏异常载荷。 */
+export interface ClientDiagnosticInput {
+  event: 'UI_ERROR' | 'WEBVIEW_ERROR' | 'SESSION_ERROR'
+  level: 'INFO' | 'WARN' | 'ERROR'
+  source: 'shell' | 'bridge' | 'webview' | 'session' | 'native'
+  code: string
+  component?: string
+  action?: string
+  reason?: string
+  status?: number
+  elapsedMs?: number
+  detail?: string
 }
 
 /** 导出结果：在状态之外附带导出文件名与字节数。 */
@@ -2123,6 +2211,35 @@ export interface RuntimeBridge {
    * 这是**人**的刹车（设置页按钮），AI 侧没有这条路；没有任务时按受控码拒收，不做空操作。
    */
   cancelAutomationTask: () => Promise<AutomationTaskState>
+  /** 读取无障碍自动化可用的候选应用包名（合并白名单、已保存规则、已保存工作流与当前副屏应用）。 */
+  listAccessibilityAutomationPackages: () => Promise<AccessibilityAutomationPackages>
+  /** 列出已保存的自动化工作流摘要；省略 packageName 时返回全部。 */
+  listAutomationWorkflows: (options?: { packageName?: string }) => Promise<AutomationWorkflowList>
+  /** 读取单个自动化工作流全文。 */
+  getAutomationWorkflow: (options: { workflowId: string }) => Promise<AutomationWorkflowDetail>
+  /** 新建或更新自动化工作流。 */
+  saveAutomationWorkflow: (options: {
+    mode: AutomationWorkflowWriteMode
+    workflow: AutomationWorkflow
+  }) => Promise<AutomationWorkflowSaveResult>
+  /** 删除单个自动化工作流。 */
+  deleteAutomationWorkflow: (options: { workflowId: string }) => Promise<AutomationWorkflowDeleteResult>
+  /** 启动副屏操作录制（可选自动启动副屏、展示悬浮窗或打开原生预览页）。 */
+  startVirtualScreenRecording: (options?: StartVirtualScreenRecordingOptions) => Promise<VirtualScreenRecordingState>
+  /** 停止副屏录制，可选自动保存为工作流或放弃。 */
+  stopVirtualScreenRecording: (options?: StopVirtualScreenRecordingOptions) => Promise<VirtualScreenRecordingStopResult>
+  /** 读取当前副屏录制状态与已采集步骤。 */
+  getVirtualScreenRecordingState: () => Promise<VirtualScreenRecordingState>
+  /** 按步骤自动加载并执行指定工作流（支持 OCR、无障碍与坐标回退）。 */
+  runAutomationWorkflow: (options: RunAutomationWorkflowOptions) => Promise<AutomationWorkflowRunState>
+  /** 暂停当前工作流执行。 */
+  pauseAutomationWorkflow: () => Promise<AutomationWorkflowRunState>
+  /** 继续当前已暂停的工作流执行。 */
+  resumeAutomationWorkflow: () => Promise<AutomationWorkflowRunState>
+  /** 停止当前工作流执行。 */
+  stopAutomationWorkflow: () => Promise<AutomationWorkflowRunState>
+  /** 读取当前或最近一次工作流执行进度与每步识别详情。 */
+  getAutomationWorkflowRunState: () => Promise<AutomationWorkflowRunState>
   /**
    * 读某个包已保存的自动化规则（**只读**）。
    *
@@ -2221,10 +2338,16 @@ export interface RuntimeBridge {
   openPromotedNotificationSettings: () => Promise<void>
   /** 跳转到本应用的系统详情页；厂商 ROM 的省电策略 / 自启动指引从这里进入。 */
   openApplicationSettings: () => Promise<void>
+  /** 只读当前应用的助理状态，无输入，不枚举其他应用。 */
+  getSystemAssistantState: () => Promise<SystemAssistantStatus>
+  /** 打开固定的系统选择页，无输入。成功仅表示页面已打开。 */
+  openSystemAssistantSettings: () => Promise<void>
   /** 悬浮球状态；不含任何用户数据。 */
   getOverlayBallState: () => Promise<OverlayBallState>
   /** 立即持久化悬浮球开关并同步服务，不依赖整页设置保存。 */
   setOverlayBallEnabled: (enabled: boolean) => Promise<OverlayBallState>
+  /** 立即落盘悬浮球侧边样式、精巧尺寸或完成气泡模式，并热刷新运行中的悬浮球。 */
+  setOverlayBallAppearance: (update: OverlayBallAppearanceUpdate) => Promise<OverlayBallState>
   /** 跳转到系统「显示在其他应用上层」设置页。该权限只能由用户手动开启。 */
   openOverlaySettings: () => Promise<void>
   /**
@@ -2336,6 +2459,10 @@ export interface RuntimeBridge {
    * [maxBytes] 缺省时由原生侧取 64 KB，并夹到 1 KB..256 KB。
    */
   readDiagnosticLog: (options?: { maxBytes?: number }) => Promise<DiagnosticLogText>
+  /** 读取前端、WebView 与会话脱敏异常记录（`incidents.log`）的尾部窗口。 */
+  readIncidentLog: (options?: { maxBytes?: number }) => Promise<DiagnosticLogText>
+  /** 由前端壳层上报已经脱敏的界面/桥接异常（写 `incidents.log` + 受控诊断时间线）。 */
+  recordClientDiagnostic: (input: ClientDiagnosticInput) => Promise<void>
   /**
    * 读取访客进程输出的尾部（只读、不落盘）。
    *

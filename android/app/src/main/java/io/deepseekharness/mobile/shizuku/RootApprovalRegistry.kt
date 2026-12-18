@@ -11,6 +11,7 @@ enum class RootApprovalSource(val auditDetail: String) {
     AUTO_ALLOWED("TIER_LOW_AUTO_ALLOWED"),
     DSH_APPROVED("TIER_ELEVATED_DSH_APPROVED"),
     DSH_FULL_ACCESS("TIER_ELEVATED_DSH_FULL_ACCESS"),
+    COMPANION_HOST_CONFIRMED("TIER_ELEVATED_COMPANION_HOST_CONFIRMED"),
     HOST_CONFIRMED("TIER_HIGH_HOST_CONFIRMED"),
     APP_WARNING_CONFIRMED("TIER_CRITICAL_APP_WARNING_CONFIRMED"),
 }
@@ -146,7 +147,8 @@ object RootApprovalRegistry {
                 return id
             }
         }
-        return id ?: UUID.randomUUID().toString()
+        // 未命中有效挑战时使用全新确认页编号，旧页面的回调不能结算本次审批。
+        return UUID.randomUUID().toString()
     }
 
     fun clear() {

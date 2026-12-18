@@ -389,17 +389,85 @@ test('installed runtimes receive the APK turn signal before every launch', async
   assert.match(build, /rename \{ 'mobile-turn-signal\.js' \}/)
   assert.match(build, /assets\.srcDir\(generatedTurnSignalAssetsDirectory\)/)
   assert.match(build, /dependsOn\(generateLegalAssets, generateAuthPreloadAsset, generateTurnSignalAsset\)/)
-  assert.match(resolver, /MobileAuthPreload\.installTurnSignal\(store\.currentRoot\)/)
-  assert.match(resolver, /assets\.open\(MobileAuthPreload\.TURN_SIGNAL_ASSET_PATH\)/)
+  assert.match(resolver, /MobileAuthPreload\.refreshDevicePlugin\(store\.currentRoot, appContext\.assets::open\)/)
+  assert.match(installer, /openAsset\(item\.asset\)/)
   assert.match(installer, /support\/mobile-turn-signal\.js/)
   // workspace 包在 rootfs 中的真实目录固定；不沿 profiles/node_modules 的链接改写其它位置。
   assert.match(lock, /version: link:plugins\/dsh-mobile-shizuku/)
   assert.match(builder, /args\.dsh_root,\s+"opt\/dsh"/)
   assert.match(installer, /opt\/dsh\/plugins\/dsh-mobile-shizuku\/lib\/turn-signal\.js/)
-  assert.match(installer, /install\(root, TURN_SIGNAL_GUEST_PATH,/)
+  assert.match(installer, /PluginAsset\(TURN_SIGNAL_ASSET_PATH, TURN_SIGNAL_GUEST_PATH, "turn-signal"\)/)
+  assert.match(installer, /checkedTarget\(root, item\.guest,/)
   assert.match(installer, /ATOMIC_MOVE/)
   assert.match(plugin, /import \{ installTurnSignal \} from '\.\/turn-signal\.js'/)
   assert.match(plugin, /installTurnSignal\(ctx, \{ bridgeConfig \}\)/)
+})
+
+test('安卓启动时刷新两端共享的协同会话模块和面板', async () => {
+  const build = await readFile(resolve(appRoot, 'android/app/build.gradle'), 'utf8')
+  const packages = await readFile(resolve(appRoot, 'android/app/src/main/assets/support/harness-packages.cjs'), 'utf8')
+  const resolver = await readFile(resolve(appRoot, 'android/app/src/main/java/io/deepseekharness/mobile/runtime/RuntimeLaunchResolver.kt'), 'utf8')
+  const installer = await readFile(resolve(appRoot, 'android/app/src/main/java/io/deepseekharness/mobile/runtime/MobileAuthPreload.kt'), 'utf8')
+  const plugin = await readFile(resolve(appRoot, 'scripts/runtime-profile/plugins/dsh-mobile-shizuku/lib/index.js'), 'utf8')
+  const adapter = await readFile(resolve(appRoot, 'scripts/runtime-profile/plugins/dsh-mobile-shizuku/lib/companion-gateway.mjs'), 'utf8')
+  const client = await readFile(resolve(appRoot, 'scripts/companion/dsh-plugin/client-ui.mjs'), 'utf8')
+  const clientBuilder = await readFile(resolve(appRoot, 'scripts/companion/build-android-client.mjs'), 'utf8')
+  const mobilePackage = JSON.parse(await readFile(resolve(appRoot, 'scripts/runtime-profile/plugins/dsh-mobile-shizuku/package.json'), 'utf8'))
+
+  // 回环网关适配器与依赖按固定路径刷新，保留旧接力模块的加载路径。
+  assert.match(build, /scripts\/companion\/dsh-plugin\/handoff\.mjs/)
+  assert.match(build, /generateDevicePluginAssets/)
+  assert.match(build, /rename \{ 'mobile-companion-handoff\.mjs' \}/)
+  assert.match(build, /assets\.srcDir\(generatedDevicePluginAssetsDirectory\)/)
+  assert.match(build, /dependsOn\(generateDevicePluginAssets, generateDshAppBootPatchAsset\)/)
+  assert.match(resolver, /MobileAuthPreload\.refreshDevicePlugin\(store\.currentRoot, appContext\.assets::open\) \{ reason ->/)
+  assert.match(resolver, /"phase" to "device-plugin", "result" to "failed", "reason" to reason/)
+  assert.match(installer, /replaceAtomically\(checkedTarget\(root, change\.item\.guest,/)
+  assert.match(plugin, /await import\('\.\/companion-handoff\.mjs'\)/)
+  assert.match(plugin, /installCompanionHandoff\?\.\(ctx/)
+  assert.match(plugin, /await import\('\.\/companion-gateway\.mjs'\)/)
+  assert.match(plugin, /installCompanionGateway\?\.\(ctx/)
+  assert.match(adapter, /import \{ installCompanionHost \} from '\.\/host\.mjs'/)
+  assert.match(adapter, /callBridge\('companionGateway',/)
+  assert.match(build, /rename \{ 'mobile-companion-gateway\.mjs' \}/)
+  assert.match(build, /scripts\/companion\/dsh-plugin\/client-ui\.mjs/)
+  assert.match(build, /from\(generateCompanionClientAsset\)/)
+  assert.match(clientBuilder, /target: 'chrome58'/)
+  assert.match(clientBuilder, /dsh-mobile-shizuku/)
+  assert.match(client, /__ModuleLoader__\.load\(\{\s+id: '@deepseek-harness\/dsh-companion',/)
+  assert.equal(mobilePackage.exports['./client'], './lib/companion-client.js')
+  assert.equal(mobilePackage.dsh.client.platform, 'web')
+
+  const modules = [
+    ['TurnSignal', 'TURN_SIGNAL', 'mobile-turn-signal.js', 'lib/turn-signal.js'],
+    ['PtyGuard', 'PTY_GUARD', 'mobile-pty-guard.js', 'lib/pty-guard.js'],
+    ['SessionErrorReporter', 'SESSION_ERROR_REPORTER', 'mobile-session-error-reporter.js', 'lib/session-error-reporter.js'],
+    ['CompanionHandoff', 'COMPANION_HANDOFF', 'mobile-companion-handoff.mjs', 'lib/companion-handoff.mjs'],
+    ['CompanionRpc', 'COMPANION_RPC', 'rpc.mjs', 'lib/rpc.mjs'],
+    ['CompanionSessions', 'COMPANION_SESSIONS', 'sessions.mjs', 'lib/sessions.mjs'],
+    ['CompanionWorkspaces', 'COMPANION_WORKSPACES', 'workspaces.mjs', 'lib/workspaces.mjs'],
+    ['CompanionShell', 'COMPANION_SHELL', 'shell.mjs', 'lib/shell.mjs'],
+    ['CompanionHost', 'COMPANION_HOST', 'host.mjs', 'lib/host.mjs'],
+    ['CompanionGateway', 'COMPANION_GATEWAY', 'mobile-companion-gateway.mjs', 'lib/companion-gateway.mjs'],
+    ['CompanionClient', 'COMPANION_CLIENT', 'mobile-companion-client.js', 'lib/companion-client.js'],
+    ['DevicePluginIndex', 'DEVICE_PLUGIN_INDEX', 'mobile-shizuku-index.js', 'lib/index.js'],
+    ['DevicePluginPackage', 'DEVICE_PLUGIN_PACKAGE', 'mobile-shizuku-package.json', 'package.json'],
+  ]
+  let previous = -1
+  let independent = packages.indexOf('const BRIDGE_FILES = [')
+  assert.ok(independent >= 0)
+  for (const [method, key, asset, target] of modules) {
+    const start = installer.indexOf(`PluginAsset(${key}_ASSET_PATH, ${key}_GUEST_PATH,`)
+    assert.ok(start > previous, `启动前必须按依赖顺序刷新 ${target}`)
+    assert.ok(installer.includes(`const val ${key}_ASSET_PATH = "support/${asset}"`))
+    assert.ok(installer.includes(`const val ${key}_GUEST_PATH = "/opt/dsh/plugins/dsh-mobile-shizuku/${target}"`))
+    independent = packages.indexOf(`'${target}'`, independent + 1)
+    assert.ok(independent > 0 && independent < packages.indexOf('const BRIDGE_FILE_LIMIT'), `独立版本也应按顺序刷新 ${target}`)
+    if (['CompanionRpc', 'CompanionSessions', 'CompanionWorkspaces', 'CompanionShell', 'CompanionHost'].includes(method)) {
+      assert.ok(build.includes(`'scripts/companion/dsh-plugin/${asset}'`))
+    }
+    previous = start
+  }
 })
 
 test('embedded runtime exposes its pinned package manager without host Node.js', async () => {
@@ -526,7 +594,7 @@ test('the mobile profile ships model-facing Shizuku tools without exposing bridg
   assert.equal(packageJson.name, '@deepseek-harness/dsh-mobile-shizuku')
   assert.equal(packageJson.dsh?.bundle?.patch, './cordis.patch.yml')
   assert.match(patch, /name: '@deepseek-harness\/dsh-mobile-shizuku'/)
-  assert.match(plugin, /export const inject = \['tools', 'systemPrompt', 'attachments', 'llm'\]/)
+  assert.match(plugin, /export const inject = \['tools', 'systemPrompt', 'attachments', 'llm', 'connection', 'sessionController'\]/)
   for (const tool of [
     'mobile_device_background_tasks',
     'mobile_device_screenshot',

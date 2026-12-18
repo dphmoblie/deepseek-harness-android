@@ -108,7 +108,7 @@ class RuntimeSupervisor(
      */
     @Volatile private var harnessOutput: ProcessOutputTail? = null
     @Volatile private var lastHarnessOutput: String? = null
-    private var harnessAccess: HarnessAccess? = null
+    @Volatile private var harnessAccess: HarnessAccess? = null
     private var deviceBridgeAccess: DeviceBridgeAccess? = null
     private var staleHarnessReapedWhileIdle = false
 
@@ -277,6 +277,7 @@ class RuntimeSupervisor(
         // 自检缓存只认这个信号（探测通过不算，见 RuntimeLaunchResolver.verifyGuest），
         // 下一次启动才允许跳过那次 1~3 秒的 `dsh --version`。
         launchResolver.markGuestVerified()
+        launchResolver.confirmModuleCache(password)
         // 显式取一次快照作为本次启动的返回值：上面的登记语句让代码块不再以 update() 结尾，
         // 而「启动成功返回运行中快照」这件事必须由这里写明，不能依赖隐式返回值。
         status.snapshot()
@@ -353,6 +354,9 @@ class RuntimeSupervisor(
     fun isStarting(): Boolean = startCancellation.isStarting()
 
     fun stop(): RuntimeStateSnapshot = synchronized(lock) {
+        // 终止进程可能需要等待，此时不再允许尚未挂载的助理小窗继续使用旧凭据。
+        AppAuthenticationState.revokeHarness()
+        harnessAccess = null
         TaskNotification.setHarnessRun(appContext, null)
         status.update(RuntimePhase.STOPPING, nextHarnessUrl = null)
         try {
@@ -369,7 +373,6 @@ class RuntimeSupervisor(
             staleHarnessReapedWhileIdle = true
             return@synchronized status.refreshIdle()
         } catch (failure: RuntimeFailure) {
-            harnessAccess = null
             status.update(RuntimePhase.ERROR, nextHarnessUrl = null, nextErrorCode = failure.code)
             throw failure
         }
@@ -442,6 +445,9 @@ class RuntimeSupervisor(
         harnessAccess ?: throw RuntimeFailure("HARNESS_AUTH_UNAVAILABLE", "Harness 临时凭据不可用")
     }
 
+    /** 主线程只复核已在后台取得的凭据是否还属于同一次运行，不在这里取锁或签发授权。 */
+    internal fun stillOwnsAccess(access: HarnessAccess): Boolean = harnessAccess === access
+
     /**
      * 读取并发布当前运行周期的访问凭据，发布也必须在同一把锁内完成。
      *
@@ -464,10 +470,11 @@ class RuntimeSupervisor(
 
     private fun clearHarnessState() {
         staleHarnessReapedWhileIdle = false
-        TaskNotification.setHarnessRun(appContext, null)
         // Harness 临时 Basic Auth 与进程周期绑定。停止、自动重启、异常退出和释放运行时
         // 都经过这里；先撤销 App 侧入口授权，避免通知或悬浮球继续重放上一周期的 access。
         AppAuthenticationState.revokeHarness()
+        harnessAccess = null
+        TaskNotification.setHarnessRun(appContext, null)
         harnessProcess = null
         // 关闭前留存最后一次输出：进程自行退出或启动失败时，错误码之外的唯一线索就在这里，
         // 而 close() 会清空缓冲区，错过这一次就再也读不到了。
@@ -475,7 +482,6 @@ class RuntimeSupervisor(
         harnessOutput?.snapshot()?.takeIf { it.isNotEmpty() }?.let { lastHarnessOutput = it }
         harnessOutput?.close()
         harnessOutput = null
-        harnessAccess = null
         deleteHarnessPid()
         // 临时令牌只在一次运行内有意义：停止运行环境即从访客文件系统里抹掉，
         // 不等待下一次启动覆盖（下一次启动无论如何都会整份重写）。

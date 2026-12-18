@@ -11,6 +11,7 @@ import {
   TURN_SIGNAL_ERROR_REASON,
   TURN_SIGNAL_ABORTED_REASON,
   TURN_SIGNAL_BLOCKED_REASON,
+  TURN_SIGNAL_OTHER_REASON,
   TURN_SIGNAL_TIMEOUT_MS,
   createTurnSignalTable,
   installTurnSignal,
@@ -156,10 +157,11 @@ test('resume 补写与 fork seed 不发通知，真实结束原因只发白名�
   ctx.emit('session/event', session, turnEvent('turn/end', 6, 'max-tokens'))
   ctx.emit('session/event', session, turnEvent('turn/end', 7, 'plugin-custom-private-text'))
   ctx.emit('session/event', session, turnEvent('turn/end', 8, 'toString'))
+  ctx.emit('session/event', session, { type: 'turn/end', data: { turn: 9 } })
 
   assert.deepEqual(calls.map(call => JSON.parse(JSON.parse(call.init.body).param).reason), [
     TURN_SIGNAL_ERROR_REASON, TURN_SIGNAL_ABORTED_REASON, TURN_SIGNAL_BLOCKED_REASON,
-    TURN_SIGNAL_BLOCKED_REASON, TURN_SIGNAL_REASON, TURN_SIGNAL_REASON,
+    TURN_SIGNAL_BLOCKED_REASON, TURN_SIGNAL_OTHER_REASON, TURN_SIGNAL_OTHER_REASON, TURN_SIGNAL_OTHER_REASON,
   ])
   assert.equal(calls.some(call => call.init.body.includes('private-text')), false)
 })
@@ -291,7 +293,7 @@ test('非法 session 或 turn 不发，避免无标识的信号改变其它任�
   assert.equal(turnSignalParam('not-a-digest', 1), '')
   assert.equal(turnSignalParam(DIGEST, 1, 'private-text'), '')
   for (const reason of [TURN_SIGNAL_START_REASON, TURN_SIGNAL_REASON, TURN_SIGNAL_ERROR_REASON,
-    TURN_SIGNAL_ABORTED_REASON, TURN_SIGNAL_BLOCKED_REASON]) {
+    TURN_SIGNAL_ABORTED_REASON, TURN_SIGNAL_BLOCKED_REASON, TURN_SIGNAL_OTHER_REASON]) {
     const param = turnSignalParam(DIGEST, Number.MAX_SAFE_INTEGER, reason)
     assert.ok(param.length > 0 && param.length <= TURN_SIGNAL_MAX_PARAM_CHARS)
   }

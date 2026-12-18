@@ -59,6 +59,12 @@ internal object HarnessThemeBridge {
      * 40% 是补上底色、又仍能透出背景的默认值。
      */
     private const val KEY_RIGHT_PANEL_OPACITY = "rightPanelOpacity"
+    /** DSH 对话页同步的边框动效模式（frost / breathe / silk）；老版本缺省按 frost 迁移。 */
+    private const val KEY_BORDER_EFFECT = "borderEffect"
+    /** DSH 对话页同步的边框光效强度（20..100%）；老版本缺省按 75 迁移。 */
+    private const val KEY_BORDER_INTENSITY = "borderGlowIntensity"
+    /** DSH 对话页同步的呼吸/流光节奏（calm / normal / lively）；老版本缺省按 normal 迁移。 */
+    private const val KEY_BORDER_SPEED = "borderSpeed"
     private const val KEY_SYNCED_AT = "syncedAt"
     private const val KEY_BACKGROUND_URI = "backgroundUri"
     private const val KEY_BACKGROUND_MIME = "backgroundMime"
@@ -68,6 +74,8 @@ internal object HarnessThemeBridge {
 
     private val COLOR = Regex("^#[0-9a-fA-F]{6}$")
     private val MODES = setOf("light", "dark", "system")
+    private val BORDER_EFFECTS = setOf("frost", "breathe", "silk")
+    private val BORDER_SPEEDS = setOf("calm", "normal", "lively")
     /** 只接受 SAF 的内容地址：不留 `file://`、不留 `http(s)://`，也就不需要额外一道网络策略。 */
     private val CONTENT_URI = Regex("^content://[A-Za-z0-9._~:/?#@!$&'()*+,;=%\\-]{1,2048}$")
     private const val KIND_VIDEO = "video"
@@ -158,10 +166,15 @@ internal object HarnessThemeBridge {
         controlOpacity: Int = 100,
         sidebarOpacity: Int = 100,
         rightPanelOpacity: Int = 40,
+        borderEffect: String = "frost",
+        borderGlowIntensity: Int = 75,
+        borderSpeed: String = "normal",
     ): Boolean =
         mode in MODES && COLOR.matches(accent) && COLOR.matches(background) && COLOR.matches(surface) &&
             opacity in 0..100 && controlOpacity in 40..100 &&
-            sidebarOpacity in 0..100 && rightPanelOpacity in 0..100
+            sidebarOpacity in 0..100 && rightPanelOpacity in 0..100 &&
+            borderEffect in BORDER_EFFECTS && borderGlowIntensity in 20..100 &&
+            borderSpeed in BORDER_SPEEDS
 
     /** 背景地址白名单：只认 `content://`，长度受限，不含引号与反斜杠。 */
     internal fun acceptsBackgroundUri(uri: String): Boolean = CONTENT_URI.matches(uri)
@@ -203,7 +216,14 @@ internal object HarnessThemeBridge {
         val controlOpacity = payload.optInt(KEY_CONTROL_OPACITY, 100)
         val sidebarOpacity = payload.optInt(KEY_SIDEBAR_OPACITY, 100)
         val rightPanelOpacity = payload.optInt(KEY_RIGHT_PANEL_OPACITY, 40)
-        if (!accepts(mode, accent, background, surface, opacity, controlOpacity, sidebarOpacity, rightPanelOpacity)) return false
+        val borderEffect = if (payload.has(KEY_BORDER_EFFECT)) payload.optString(KEY_BORDER_EFFECT, "") else "frost"
+        val borderGlowIntensity = if (payload.has(KEY_BORDER_INTENSITY)) payload.optInt(KEY_BORDER_INTENSITY, -1) else 75
+        val borderSpeed = if (payload.has(KEY_BORDER_SPEED)) payload.optString(KEY_BORDER_SPEED, "") else "normal"
+        if (!accepts(
+                mode, accent, background, surface, opacity, controlOpacity, sidebarOpacity, rightPanelOpacity,
+                borderEffect, borderGlowIntensity, borderSpeed,
+            )
+        ) return false
         val hasFlag = payload.has(KEY_SYNC_BACKGROUND)
         val flag = payload.opt(KEY_SYNC_BACKGROUND)
         if (hasFlag && !acceptsSyncBackground(flag)) return false
@@ -217,6 +237,9 @@ internal object HarnessThemeBridge {
                 .putInt(KEY_CONTROL_OPACITY, controlOpacity)
                 .putInt(KEY_SIDEBAR_OPACITY, sidebarOpacity)
                 .putInt(KEY_RIGHT_PANEL_OPACITY, rightPanelOpacity)
+                .putString(KEY_BORDER_EFFECT, borderEffect)
+                .putInt(KEY_BORDER_INTENSITY, borderGlowIntensity)
+                .putString(KEY_BORDER_SPEED, borderSpeed)
                 .putLong(KEY_SYNCED_AT, System.currentTimeMillis())
             // 没带这个字段就保留原值：老版本外壳只同步颜色，不该顺手把背景开关关掉。
             if (hasFlag) editor.putBoolean(KEY_SYNC_BACKGROUND, flag as Boolean)
@@ -262,6 +285,9 @@ internal object HarnessThemeBridge {
         result.put(KEY_CONTROL_OPACITY, controlOpacity(context))
         result.put(KEY_SIDEBAR_OPACITY, sidebarOpacity(context))
         result.put(KEY_RIGHT_PANEL_OPACITY, rightPanelOpacity(context))
+        result.put(KEY_BORDER_EFFECT, borderEffect(context))
+        result.put(KEY_BORDER_INTENSITY, borderGlowIntensity(context))
+        result.put(KEY_BORDER_SPEED, borderSpeed(context))
         val uri = backgroundUri(context)
         val mime = backgroundMime(context)
         val kind = backgroundKind(context)
@@ -336,6 +362,29 @@ internal object HarnessThemeBridge {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_RIGHT_PANEL_OPACITY, 40).coerceIn(0, 100)
     } catch (_: Exception) {
         40
+    }
+
+    /** DSH 同步边框动效模式；老版本缺省按 frost（静态微霜）迁移。 */
+    fun borderEffect(context: Context): String = try {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_BORDER_EFFECT, "frost")
+            ?.takeIf { it in BORDER_EFFECTS } ?: "frost"
+    } catch (_: Exception) {
+        "frost"
+    }
+
+    /** DSH 同步边框光效强度（20..100%）；老版本缺省按 75 迁移。 */
+    fun borderGlowIntensity(context: Context): Int = try {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_BORDER_INTENSITY, 75).coerceIn(20, 100)
+    } catch (_: Exception) {
+        75
+    }
+
+    /** DSH 同步边框动效节奏（calm / normal / lively）；老版本缺省按 normal 迁移。 */
+    fun borderSpeed(context: Context): String = try {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_BORDER_SPEED, "normal")
+            ?.takeIf { it in BORDER_SPEEDS } ?: "normal"
+    } catch (_: Exception) {
+        "normal"
     }
 
     /**
@@ -492,8 +541,20 @@ internal object HarnessThemeBridge {
         val controlOpacity = prefs.getInt(KEY_CONTROL_OPACITY, 100).coerceIn(40, 100)
         val sidebarOpacity = prefs.getInt(KEY_SIDEBAR_OPACITY, 100).coerceIn(0, 100)
         val rightPanelOpacity = prefs.getInt(KEY_RIGHT_PANEL_OPACITY, 40).coerceIn(0, 100)
-        if (!accepts(mode, accent, background, surface, opacity, controlOpacity, sidebarOpacity, rightPanelOpacity)) return null
+        val borderEffect = prefs.getString(KEY_BORDER_EFFECT, "frost")?.takeIf { it in BORDER_EFFECTS } ?: "frost"
+        val borderGlowIntensity = prefs.getInt(KEY_BORDER_INTENSITY, 75).coerceIn(20, 100)
+        val borderSpeed = prefs.getString(KEY_BORDER_SPEED, "normal")?.takeIf { it in BORDER_SPEEDS } ?: "normal"
+        if (!accepts(
+                mode, accent, background, surface, opacity, controlOpacity, sidebarOpacity, rightPanelOpacity,
+                borderEffect, borderGlowIntensity, borderSpeed,
+            )
+        ) return null
         val page = pagePalette(surface) ?: return null
+        val borderBreatheDur = when (borderSpeed) {
+            "calm" -> "4.2s"
+            "lively" -> "1.9s"
+            else -> "2.8s"
+        }
         // 只有「开关打开 + 地址存在」才渲染背景层；kind 也只在真的显示时才带出去。
         val hasBackground = hasBackgroundForPage(context)
         val kind = if (hasBackground) backgroundKind(context) else null
@@ -513,6 +574,9 @@ internal object HarnessThemeBridge {
               var controlOpacity = '${controlOpacity / 100.0}';
               var sidebarOpacity = '${sidebarOpacity / 100.0}';
               var rightPanelOpacity = '${rightPanelOpacity / 100.0}';
+              var borderEffect = '$borderEffect';
+              var borderIntensity = '${borderGlowIntensity / 100.0}';
+              var borderBreatheDur = '$borderBreatheDur';
               var labels = {
                 primary: '${page.primary}',
                 secondary: '${page.secondary}',
@@ -537,6 +601,7 @@ internal object HarnessThemeBridge {
                 root.dataset.dshTheme = mode;
                 root.dataset.dshThemeSource = 'shell';
                 root.dataset.dshThemeResolved = resolved;
+                root.dataset.dshBorderEffect = borderEffect;
                 root.style.setProperty('--dsh-theme-accent', accent);
                 root.style.setProperty('--dsh-theme-background', background);
                 root.style.setProperty('--dsh-theme-surface', surface);
@@ -544,6 +609,8 @@ internal object HarnessThemeBridge {
                 root.style.setProperty('--dsh-theme-control-opacity', controlOpacity);
                 root.style.setProperty('--dsh-theme-sidebar-opacity', sidebarOpacity);
                 root.style.setProperty('--dsh-theme-right-panel-opacity', rightPanelOpacity);
+                root.style.setProperty('--dsh-border-intensity', borderIntensity);
+                root.style.setProperty('--dsh-border-breathe-dur', borderBreatheDur);
                 // 文字令牌由这里给出，android.css 只负责把它们接到官方 --dsw-alias-label-*。
                 root.style.setProperty('--dsh-theme-label-primary', labels.primary);
                 root.style.setProperty('--dsh-theme-label-secondary', labels.secondary);
@@ -751,10 +818,12 @@ internal object HarnessThemeBridge {
           root.removeAttribute('data-dsh-theme');
           root.removeAttribute('data-dsh-theme-resolved');
           root.removeAttribute('data-dsh-theme-media');
+          root.removeAttribute('data-dsh-border-effect');
           [
             '--dsh-theme-accent', '--dsh-theme-background', '--dsh-theme-surface',
             '--dsh-theme-surface-opacity', '--dsh-theme-control-opacity',
             '--dsh-theme-sidebar-opacity', '--dsh-theme-right-panel-opacity',
+            '--dsh-border-intensity', '--dsh-border-breathe-dur',
             '--dsh-theme-label-primary', '--dsh-theme-label-secondary',
             '--dsh-theme-label-tertiary', '--dsh-theme-background-image'
           ].forEach(function (name) { root.style.removeProperty(name); });

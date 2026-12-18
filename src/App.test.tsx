@@ -448,7 +448,8 @@ describe('App conversation gate', () => {
     render(<App />)
   await arriveAtSettingsHome()
 
-    fireEvent.click(screen.getByRole('button', { name: /Ubuntu 运行时/ }))
+    fireEvent.click(screen.getByRole('button', { name: /版本管理/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Ubuntu 运行时/ }))
     fireEvent.click(await screen.findByRole('button', { name: '重置环境' }))
 
     // 考虑时间内按钮保持禁用：点它不会触发任何重置动作。
@@ -473,7 +474,8 @@ describe('App conversation gate', () => {
     render(<App />)
     await arriveAtSettingsHome()
 
-    fireEvent.click(screen.getByRole('button', { name: /Ubuntu 运行时/ }))
+    fireEvent.click(screen.getByRole('button', { name: /版本管理/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Ubuntu 运行时/ }))
     fireEvent.click(await screen.findByRole('button', { name: '重置环境' }))
     bridge.getKeepAliveState.mockImplementation(() => new Promise(() => {}))
 
@@ -491,7 +493,8 @@ describe('App conversation gate', () => {
     render(<App />)
     await arriveAtSettingsHome()
 
-    fireEvent.click(screen.getByRole('button', { name: /Ubuntu 运行时/ }))
+    fireEvent.click(screen.getByRole('button', { name: /版本管理/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Ubuntu 运行时/ }))
     fireEvent.click(await screen.findByRole('button', { name: '保留数据修复' }))
     expect(await screen.findByRole('dialog', { name: '修复运行环境（保留数据）' })).toBeInTheDocument()
 
@@ -514,7 +517,8 @@ describe('App conversation gate', () => {
     render(<App />)
     await arriveAtSettingsHome()
 
-    fireEvent.click(screen.getByRole('button', { name: /Ubuntu 运行时/ }))
+    fireEvent.click(screen.getByRole('button', { name: /版本管理/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Ubuntu 运行时/ }))
     expect(await screen.findByRole('button', { name: '保留数据修复' })).toBeDisabled()
   })
 

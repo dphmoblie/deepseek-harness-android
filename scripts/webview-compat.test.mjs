@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
+import { JSDOM } from 'jsdom'
 import {
   BASELINES,
   SYNTAX_FEATURES,
@@ -234,6 +235,25 @@ test('Harness 双入口共享重写后的模块图和缓存地址', async () => 
     const route = derived.indexOf('<script defer src="./dsh-webview-entry.js"></script>')
     assert.ok(bootstrap >= 0 && bootstrap < route)
     assert.ok(!derived.includes(entry))
+    // 模块能力和 CSS 能力独立。实际派生入口在两类内核上都要先挂手机布局，再加载对应脚本。
+    for (const hasModules of [false, true]) {
+      const { window } = new JSDOM('<!doctype html><div role="dialog"><nav><div class="v_navList"></div></nav></div>', {
+        runScripts: 'outside-only',
+      })
+      try {
+        window.CSS = { supports: () => false }
+        window.ResizeObserver = class {}
+        window.structuredClone = hasModules ? structuredClone : undefined
+        window.eval(startupCode)
+        assert.ok(window.document.querySelector('[data-dsh-legacy-settings]'))
+        const [style, ...entries] = window.document.head.querySelectorAll('style, script')
+        assert.equal(style.id, 'dsh-legacy-layout')
+        assert.equal(entries.length, 1)
+        assert.equal(entries[0].type, hasModules ? 'module' : '')
+      } finally {
+        window.close()
+      }
+    }
     const [modern] = runStartup(startupCode, true)
     // 有模块能力但也没有原生克隆、性能标记的内核仍须取得经典入口的 core-js。
     assert.equal(runStartup(startupCode, true, false).at(-1).src, './dsh-android8.js')

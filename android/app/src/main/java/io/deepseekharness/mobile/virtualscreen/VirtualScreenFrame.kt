@@ -26,8 +26,9 @@ internal data class VirtualScreenControl(val label: String, val onTap: () -> Uni
  * 再重复一遍反而更难找。两处**共用**的是画面、缩放手柄与这排芯片的样式与位置。
  */
 internal object VirtualScreenChrome {
-    fun overlay(onCollapse: () -> Unit, onStop: () -> Unit, collapseLabel: String = "收起", endLabel: String = "结束"): List<VirtualScreenControl> =
-        listOf(VirtualScreenControl(collapseLabel, onCollapse), VirtualScreenControl(endLabel, onStop))
+    fun overlay(onCollapse: () -> Unit, onStop: () -> Unit, collapseLabel: String = "收起", endLabel: String = "结束",
+                recordingControl: VirtualScreenControl? = null): List<VirtualScreenControl> =
+        listOfNotNull(VirtualScreenControl(collapseLabel, onCollapse), VirtualScreenControl(endLabel, onStop), recordingControl)
 
     fun page(onBack: () -> Unit, backLabel: String = "返回"): List<VirtualScreenControl> = listOf(VirtualScreenControl(backLabel, onBack))
 }

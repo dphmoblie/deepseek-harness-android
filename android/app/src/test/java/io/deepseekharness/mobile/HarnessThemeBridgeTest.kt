@@ -37,6 +37,14 @@ class HarnessThemeBridgeTest {
         assertTrue(HarnessThemeBridge.accepts("dark", accent, background, surface, 86, 100, 100, 100))
         assertFalse(HarnessThemeBridge.accepts("dark", accent, background, surface, 86, 100, 100, -1))
         assertFalse(HarnessThemeBridge.accepts("dark", accent, background, surface, 86, 100, 100, 101))
+        // 边框光效同步字段：受控枚举 + 20..100 强度，非法与注入内容整体拒绝。
+        assertTrue(HarnessThemeBridge.accepts("dark", accent, background, surface, 86, 100, 100, 40, "frost", 20, "calm"))
+        assertTrue(HarnessThemeBridge.accepts("dark", accent, background, surface, 86, 100, 100, 40, "breathe", 75, "normal"))
+        assertTrue(HarnessThemeBridge.accepts("dark", accent, background, surface, 86, 100, 100, 40, "silk", 100, "lively"))
+        assertFalse(HarnessThemeBridge.accepts("dark", accent, background, surface, 86, 100, 100, 40, "';alert(1);//", 75, "normal"))
+        assertFalse(HarnessThemeBridge.accepts("dark", accent, background, surface, 86, 100, 100, 40, "breathe", 19, "normal"))
+        assertFalse(HarnessThemeBridge.accepts("dark", accent, background, surface, 86, 100, 100, 40, "breathe", 101, "normal"))
+        assertFalse(HarnessThemeBridge.accepts("dark", accent, background, surface, 86, 100, 100, 40, "silk", 75, "turbo"))
     }
 
     @Test

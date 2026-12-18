@@ -36,7 +36,7 @@ import io.deepseekharness.mobile.shizuku.RootCommandGuard
  *
  * 不可导出（`android:exported="false"`）：只能由宿主进程内 [RootApprovalCoordinator] 拉起。
  * 职责：
- *  1. 对 Tier 3（不可逆变砖/数据销毁红线）展示醒目红色极危警告，对 Tier 2（整机级高危）展示琥珀色警示；
+ *  1. 按审批等级展示红色极危警告或琥珀色警示，按脚本实际命中说明影响；
  *  2. 完整呈现待执行脚本、命中风险类别、沙箱降级事实与（标注为不可信文本的）AI 理由；
  *  3. 强制勾选风险确认框，再通过系统生物识别/锁屏凭据（无锁屏设备降级为二次弹窗确认）后才放行；
  *  4. 返回键、拒绝按钮或页面异常销毁一律按拒绝/取消结单（fail-closed），不挂死设备桥线程。
@@ -197,15 +197,24 @@ class RootCommandApprovalActivity : AppCompatActivity() {
             setTypeface(typeface, Typeface.BOLD)
         })
         banner.addView(TextView(this).apply {
-            text = getString(
-                if (isCritical) R.string.root_approval_critical_warning
-                else R.string.root_approval_high_warning,
-            )
+            text = getString(RootApprovalCoordinator.warningText(request.assessment))
             setTextColor(bannerText)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(0, dp(6), 0, 0)
         })
         container.addView(banner)
+
+        request.companionPeer?.let { peer ->
+            val peerCard = card(cardBg, if (nightMode) Color.parseColor("#2B3138") else Color.parseColor("#E5E7EB"))
+            peerCard.addView(sectionTitle(getString(R.string.root_approval_companion_device), primaryText))
+            peerCard.addView(TextView(this).apply {
+                text = peer
+                typeface = Typeface.MONOSPACE
+                setTextColor(secondaryText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            })
+            container.addView(peerCard, cardLayoutParams())
+        }
 
         // 2. 命中风险规则卡片
         val rulesCard = card(cardBg, if (nightMode) Color.parseColor("#2B3138") else Color.parseColor("#E5E7EB"))
@@ -218,7 +227,8 @@ class RootCommandApprovalActivity : AppCompatActivity() {
             }
             if (request.assessment.snippet.isNotEmpty()) {
                 append('\n')
-                append(getString(R.string.root_approval_matched_snippet, request.assessment.snippet))
+                val (snippet, _) = RootApprovalCoordinator.sanitizeScriptForDisplay(request.assessment.snippet)
+                append(getString(R.string.root_approval_matched_snippet, snippet))
             }
         }
         rulesCard.addView(TextView(this).apply {
@@ -240,10 +250,12 @@ class RootCommandApprovalActivity : AppCompatActivity() {
         }
         container.addView(rulesCard, cardLayoutParams())
 
-        // 3. AI 理由卡片（明确标注不可信文本）
+        // 3. 由发起方提供的说明
         if (request.justification.isNotEmpty()) {
             val reasonCard = card(cardBg, if (nightMode) Color.parseColor("#2B3138") else Color.parseColor("#E5E7EB"))
-            reasonCard.addView(sectionTitle(getString(R.string.root_approval_ai_reason_heading), primaryText))
+            val reasonHeading = if (request.companionPeer != null) R.string.root_approval_companion_reason
+                else R.string.root_approval_ai_reason_heading
+            reasonCard.addView(sectionTitle(getString(reasonHeading), primaryText))
             reasonCard.addView(TextView(this).apply {
                 text = request.justification
                 setTextColor(secondaryText)

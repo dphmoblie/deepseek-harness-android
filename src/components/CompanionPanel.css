@@ -1,0 +1,62 @@
+.companion-device-id {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.companion-handoff-actions,
+.companion-handoff-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.companion-handoff-actions {
+  justify-content: space-between;
+}
+
+.companion-handoff-log {
+  display: grid;
+  gap: 6px;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.companion-handoff-log:empty,
+.companion-handoff-status:empty {
+  display: none;
+}
+
+.companion-handoff-message {
+  padding: 9px 12px;
+  border-inline-start: 2px solid var(--line);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.companion-handoff-message[data-role='user'] {
+  border-inline-start-color: var(--companion-accent);
+}
+
+.companion-handoff-message p {
+  margin: 3px 0 0;
+  white-space: pre-wrap;
+}
+
+.companion-handoff-status {
+  margin: 0;
+  color: var(--muted);
+}
+
+.companion-handoff-composer {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+.companion-handoff-composer textarea,
+.companion-file-editor textarea {
+  width: 100%;
+  resize: vertical;
+}

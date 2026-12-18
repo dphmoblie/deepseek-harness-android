@@ -32,6 +32,8 @@ PRoot, and Operit runtime materials.
 | Apache Commons Compress / IO | Rootfs archive handling | Apache-2.0 |
 | SnakeYAML Engine | Bounded parsing of Harness credential-presence metadata | Apache-2.0 |
 | OkHttp | Digest-pinned HTTPS downloads | Apache-2.0 |
+| ZXing Android Embedded / ZXing | 设备配对二维码扫描 | Apache-2.0 |
+| `qrcode-generator` 2.0.4 | 电脑协同插件离线生成配对二维码 | MIT |
 | Shizuku API / provider | Optional Android shell bridge | Apache-2.0 |
 | Ubuntu 24.04 ARM64 packages | Embedded or remotely installed userspace runtime | Package-specific licenses |
 | Node.js 24.23.0 and bundled dependencies | JavaScript runtime inside the rootfs | MIT and bundled dependency-specific licenses |
@@ -46,6 +48,8 @@ PRoot, and Operit runtime materials.
 | `libexpat1` (Ubuntu 24.04 ARM64) | XML parsing runtime dependency of `git` | MIT |
 | `ca-certificates` (Ubuntu 24.04 ARM64) | CA trust store for `git`/`curl` TLS verification | MPL-2.0 |
 | `openssh-client` (Ubuntu 24.04 ARM64, optional) | SSH remotes for `git` | BSD-style, per-file |
+
+电脑协同插件保留 [qrcode-generator 2.0.4](https://github.com/kazuhikoarase/qrcode-generator/tree/js2.0.4) 的原始 `dist/qrcode.mjs` 和对应的 MIT 许可，随插件一起打包。
 
 ## Native runtime provenance
 

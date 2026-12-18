@@ -14,6 +14,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -28,6 +29,7 @@ import android.view.GestureDetector
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
@@ -40,6 +42,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -54,6 +57,7 @@ import io.deepseekharness.mobile.overlay.OverlayBallFrameUpdates
 import io.deepseekharness.mobile.overlay.OverlayBallPreferences
 import io.deepseekharness.mobile.overlay.OverlayBallSecondaryPolicy
 import io.deepseekharness.mobile.overlay.OverlayConversationSizePolicy
+import io.deepseekharness.mobile.overlay.TaskCompletionBubble
 import io.deepseekharness.mobile.runtime.BackgroundNotificationGroup
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel
@@ -81,6 +85,7 @@ class OverlayBallService : Service() {
     /** 服务侧自有实例：不依赖插件是否存活，服务启停本身也要进诊断时间线。 */
     private val diagnostics by lazy { DiagnosticLog(this) }
     private val preferences by lazy { OverlayBallPreferences.from(this) }
+    private val runtimeStore by lazy { RuntimeStore(applicationContext) }
 
     private lateinit var windowManager: WindowManager
     private var ballView: View? = null
@@ -136,12 +141,25 @@ class OverlayBallService : Service() {
     /** 当前是否为贴边细线；true 时窗口仍是 44dp 热区，只有内部细线可见。 */
     private var ballCollapsed = true
 
-    /** 收起态内部那条 8×74dp 的细线；展开时隐藏，不销毁视图。 */
+    /** 收起态内部那条 8×74dp 的细线；仅在「极简细条」样式可见，不销毁视图。 */
     private var ballLineView: View? = null
 
-    /** 拖动中的临时 28dp 胶囊；松手后恢复细线。 */
+    /** 收起态半露 / 完整球体的圆形硬件裁切徽标与顶层柔光描边环。 */
+    private var ballWhaleBadge: FrameLayout? = null
+    private var ballWhaleIcon: ImageView? = null
+    private var ballWhaleRim: View? = null
+
+    /** 收起态「迷你耳标」胶囊容器与内嵌迷你头像。 */
+    private var ballMiniTab: FrameLayout? = null
+    private var ballMiniTabIcon: ImageView? = null
+
+    /** 任务完成气泡展示期间的短暂探头报喜态；气泡撤除时同步收回。 */
+    private var completionPeekOut = false
+
+    /** 拖动中的临时居中悬浮预览；松手后恢复贴边样式。 */
     private var dragPreview = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val completionBubble = TaskCompletionBubble(this, mainHandler)
     private val collapseRunnable = Runnable {
         if (ballView != null && !dragInProgress && secondaryViews.isEmpty() && !ballCollapsed) {
             setBallCollapsed(true)
@@ -176,7 +194,7 @@ class OverlayBallService : Service() {
         }
         // START_STICKY 可能收到系统重启产生的空 Intent；每次启动都重新读取持久化开关，
         // 避免用户已关闭悬浮球后服务仍被系统拉起并重新显示。
-        val enabled = runCatching { RuntimeStore(applicationContext).overlayBallEnabled() }
+        val enabled = runCatching { runtimeStore.overlayBallEnabled() }
             .getOrDefault(false)
         if (!enabled) {
             // 用户正常关闭：历史失败令牌不应残留，否则关闭后状态查询仍会带出上一次的错误。
@@ -214,6 +232,7 @@ class OverlayBallService : Service() {
         }
         // 球已挂上窗口：清掉历史失败令牌，界面状态只反映「这一次」启动结果。
         lastStartFailure = null
+        isRunning = true
         diagnostics.record(
             DiagnosticLevel.INFO,
             DiagnosticEvent.KEEP_ALIVE,
@@ -354,9 +373,9 @@ class OverlayBallService : Service() {
         val metrics = resources.displayMetrics
         val size = (BALL_SIZE_DP * metrics.density).toInt()
         val collapsed = preferences.readCollapsed()
-        // 收起态视觉只有 8dp，但窗口必须留 44dp 热区；高度按细线 74dp 留。
-        val windowWidth = if (collapsed) dp(TOUCH_TARGET_DP) else size
-        val windowHeight = if (collapsed) dp(LINE_HEIGHT_DP) else size
+        val (collapsedW, collapsedH) = collapsedWindowDimensions()
+        val windowWidth = if (collapsed) collapsedW else size
+        val windowHeight = if (collapsed) collapsedH else size
 
         // 充气必须显式带 AppCompat 主题：厂商「强制深色 / 强制主题」会把服务当前主题
         // 换成平台主题，此时布局里的 AppCompat 属性解析不到，inflate 抛
@@ -379,15 +398,78 @@ class OverlayBallService : Service() {
                 stopSelf()
                 return false
             }
+        val root = view as android.view.ViewGroup
+        root.clipChildren = true
+        root.clipToPadding = true
         val line = View(this).apply {
             visibility = View.GONE
             background = lineBackground()
         }
-        (view as android.view.ViewGroup).addView(
+        root.addView(
             line,
             FrameLayout.LayoutParams(dp(LINE_WIDTH_DP), dp(LINE_HEIGHT_DP), Gravity.END or Gravity.CENTER_VERTICAL),
         )
         ballLineView = line
+
+        val whaleIcon = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val whaleRim = View(this).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val ovalOutline = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setOval(0, 0, view.width, view.height)
+            }
+        }
+        val whaleBadge = FrameLayout(this).apply {
+            visibility = View.GONE
+            outlineProvider = ovalOutline
+            clipToOutline = true
+            addView(
+                whaleIcon,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            addView(
+                whaleRim,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        root.addView(whaleBadge, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.END or Gravity.CENTER_VERTICAL))
+        ballWhaleBadge = whaleBadge
+        ballWhaleIcon = whaleIcon
+        ballWhaleRim = whaleRim
+
+        val miniIcon = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val miniAvatarFrame = FrameLayout(this).apply {
+            outlineProvider = ovalOutline
+            clipToOutline = true
+            background = null
+            addView(
+                miniIcon,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        val miniTab = FrameLayout(this).apply {
+            visibility = View.GONE
+            addView(miniAvatarFrame, FrameLayout.LayoutParams(dp(MINI_TAB_AVATAR_DP), dp(MINI_TAB_AVATAR_DP), Gravity.CENTER))
+        }
+        root.addView(miniTab, FrameLayout.LayoutParams(dp(MINI_TAB_WIDTH_DP), dp(MINI_TAB_HEIGHT_DP), Gravity.END or Gravity.CENTER_VERTICAL))
+        ballMiniTab = miniTab
+        ballMiniTabIcon = miniIcon
         configureBallView(view, collapsed)
 
         val params = WindowManager.LayoutParams(
@@ -481,7 +563,10 @@ class OverlayBallService : Service() {
             }
 
             override fun onViewDetachedFromWindow(detached: View) {
-                if (detached === ballView) ballAttached = false
+                if (detached === ballView) {
+                    ballAttached = false
+                    completionBubble.dismiss()
+                }
             }
         })
         // 权限缺失时 addView 会直接抛异常（SecurityException / BadTokenException）。
@@ -519,6 +604,7 @@ class OverlayBallService : Service() {
     }
 
     private fun detachBall() {
+        completionBubble.dismiss()
         cancelCollapse()
         cancelBallGesture()
         ballGestures = null
@@ -528,6 +614,12 @@ class OverlayBallService : Service() {
         }
         ballView = null
         ballLineView = null
+        ballWhaleBadge = null
+        ballWhaleIcon = null
+        ballWhaleRim = null
+        ballMiniTab = null
+        ballMiniTabIcon = null
+        completionPeekOut = false
         dragPreview = false
     }
 
@@ -539,6 +631,8 @@ class OverlayBallService : Service() {
     private fun handleTouch(event: MotionEvent, viewWidth: Int, viewHeight: Int): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                completionPeekOut = false
+                completionBubble.dismiss()
                 // 运行期复查权限：球还在屏幕上、用户仍然点得到，说明权限可能是在本服务运行期间
                 // 被撤销的（部分 ROM 不杀进程也不摘窗口）。此时立即收尾并吞掉本次触摸，
                 // 不留「球还在、通知也在」的假象。
@@ -587,31 +681,225 @@ class OverlayBallService : Service() {
     }
 
     /**
-     * 细线与圆球共用同一个根视图：收起时隐藏图标、显示内部 8×74dp 细线；
-     * 展开时恢复圆球背景与图标。窗口热区由 [layoutParams] 决定，不随视觉宽度缩小。
+     * 四种收起侧边样式与展开圆球共用同一个根视图（窗口坐标恒非负，不加 FLAG_LAYOUT_NO_LIMITS）：
+     * - `WHALE_PEEK`（默认）：按 3 档精巧尺寸显示圆形鲸鱼徽标，在 44dp 屏内热区中用 `translationX` 半露贴边，左贴边自动镜像；
+     * - `EDGE_LINE`：保留既有 8×74dp 蓝色细线；
+     * - `MINI_TAB`：贴边半圆弧胶囊耳标 + 迷你鲸鱼小头像；
+     * - `FULL_ORB`：完整圆标停靠边缘，闲置降透明度至 0.72f。
      */
     private fun configureBallView(view: View, collapsed: Boolean) {
         val icon = (view as? android.view.ViewGroup)?.getChildAt(0)
         val line = ballLineView
-        if (icon != null) icon.visibility = if (collapsed) View.GONE else View.VISIBLE
-        if (line != null) {
-            line.visibility = if (collapsed) View.VISIBLE else View.GONE
-            if (collapsed) {
-                val visual = if (dragPreview) dp(DRAG_PREVIEW_DP) else dp(LINE_WIDTH_DP)
-                val visualHeight = if (dragPreview) dp(DRAG_PREVIEW_DP) else dp(LINE_HEIGHT_DP)
-                line.layoutParams = FrameLayout.LayoutParams(visual, visualHeight, edgeGravity())
-                (line.background as? GradientDrawable)?.apply {
-                    cornerRadius = visual / 2f
-                    setColor(overlayColor(R.color.overlay_line))
+        val badge = ballWhaleBadge
+        val whaleIcon = ballWhaleIcon
+        val whaleRim = ballWhaleRim
+        val miniTab = ballMiniTab
+        val miniIcon = ballMiniTabIcon
+
+        val style = preferences.readEdgeStyle()
+        val ballSize = preferences.readBallSize()
+        val dockedRight = isDockedRight()
+
+        if (!collapsed) {
+            // 展开态改为复用硬件圆形裁切 + 微幅满幅裁边缩放，彻底去掉旧圆底露出的深色黑边。
+            icon?.visibility = View.GONE
+            line?.visibility = View.GONE
+            miniTab?.visibility = View.GONE
+            view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            if (badge != null && whaleIcon != null && whaleRim != null) {
+                val expandedPx = dp(BALL_SIZE_DP)
+                badge.animate().cancel()
+                badge.visibility = View.VISIBLE
+                badge.layoutParams = FrameLayout.LayoutParams(expandedPx, expandedPx, Gravity.CENTER)
+                badge.translationX = 0f
+                badge.alpha = 1f
+                styleWhaleBadgeSurface(badge, whaleRim)
+                applyWhaleImage(whaleIcon, R.drawable.overlay_ball_mark, 1f)
+            } else {
+                icon?.visibility = View.VISIBLE
+            }
+            view.contentDescription = overlayString(R.string.overlay_ball_content_description)
+            return
+        }
+
+        icon?.visibility = View.GONE
+        view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+
+        if (dragPreview) {
+            line?.visibility = View.GONE
+            miniTab?.visibility = View.GONE
+            if (badge != null && whaleIcon != null && whaleRim != null) {
+                val dragPx = dp(DRAG_PREVIEW_WHALE_DP)
+                badge.animate().cancel()
+                badge.visibility = View.VISIBLE
+                badge.layoutParams = FrameLayout.LayoutParams(dragPx, dragPx, Gravity.CENTER)
+                badge.translationX = 0f
+                badge.alpha = 0.92f
+                styleWhaleBadgeSurface(badge, whaleRim)
+                applyWhaleImage(whaleIcon, R.drawable.overlay_ball_mark, 1f)
+            }
+            view.contentDescription = overlayString(R.string.overlay_ball_content_description)
+            return
+        }
+
+        when (style) {
+            OverlayBallPolicy.OverlayEdgeStyle.EDGE_LINE -> {
+                badge?.visibility = View.GONE
+                miniTab?.visibility = View.GONE
+                if (line != null) {
+                    line.visibility = View.VISIBLE
+                    val visual = dp(LINE_WIDTH_DP)
+                    val visualHeight = dp(LINE_HEIGHT_DP)
+                    line.layoutParams = FrameLayout.LayoutParams(visual, visualHeight, edgeGravity())
+                    (line.background as? GradientDrawable)?.apply {
+                        cornerRadius = visual / 2f
+                        setColor(
+                            overlayColor(
+                                if (completionPeekOut) R.color.overlay_whale_stroke else R.color.overlay_line,
+                            ),
+                        )
+                    }
+                }
+            }
+            OverlayBallPolicy.OverlayEdgeStyle.MINI_TAB -> {
+                line?.visibility = View.GONE
+                badge?.visibility = View.GONE
+                if (miniTab != null && miniIcon != null) {
+                    miniTab.visibility = View.VISIBLE
+                    val tabWidth = dp(if (completionPeekOut) MINI_TAB_PEEKOUT_WIDTH_DP else MINI_TAB_WIDTH_DP)
+                    val tabHeight = dp(MINI_TAB_HEIGHT_DP)
+                    miniTab.layoutParams = FrameLayout.LayoutParams(tabWidth, tabHeight, edgeGravity())
+                    val radius = (tabWidth).toFloat()
+                    miniTab.background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadii = if (dockedRight) {
+                            floatArrayOf(radius, radius, 0f, 0f, 0f, 0f, radius, radius)
+                        } else {
+                            floatArrayOf(0f, 0f, radius, radius, radius, radius, 0f, 0f)
+                        }
+                        setColor(overlayColor(R.color.overlay_line))
+                        setStroke(dp(1).coerceAtLeast(1), overlayColor(R.color.overlay_whale_stroke))
+                    }
+                    val miniDrawable = if (completionPeekOut) {
+                        resolveOverlayDrawable("overlay_whale_happy", R.drawable.overlay_ball_mark)
+                    } else {
+                        resolveOverlayDrawable("overlay_whale_peek", R.drawable.overlay_ball_mark)
+                    }
+                    applyWhaleImage(miniIcon, miniDrawable, OverlayBallPolicy.collapsedWhaleScaleX(dockedRight))
+                }
+            }
+            OverlayBallPolicy.OverlayEdgeStyle.FULL_ORB -> {
+                line?.visibility = View.GONE
+                miniTab?.visibility = View.GONE
+                if (badge != null && whaleIcon != null && whaleRim != null) {
+                    val badgePx = dp(ballSize.ballDp)
+                    val edgeMargin = dp(FULL_ORB_MARGIN_DP)
+                    badge.animate().cancel()
+                    badge.visibility = View.VISIBLE
+                    badge.layoutParams = FrameLayout.LayoutParams(badgePx, badgePx, edgeGravity()).apply {
+                        if (dockedRight) rightMargin = edgeMargin else leftMargin = edgeMargin
+                    }
+                    badge.translationX = 0f
+                    badge.alpha = if (completionPeekOut) 1f else FULL_ORB_IDLE_ALPHA
+                    styleWhaleBadgeSurface(badge, whaleRim)
+                    val orbDrawable = if (completionPeekOut) {
+                        resolveOverlayDrawable("overlay_whale_happy", R.drawable.overlay_ball_mark)
+                    } else {
+                        R.drawable.overlay_ball_mark
+                    }
+                    applyWhaleImage(whaleIcon, orbDrawable, 1f)
+                }
+            }
+            OverlayBallPolicy.OverlayEdgeStyle.WHALE_PEEK -> {
+                line?.visibility = View.GONE
+                miniTab?.visibility = View.GONE
+                if (badge != null && whaleIcon != null && whaleRim != null) {
+                    val badgePx = dp(ballSize.ballDp)
+                    val visiblePx = dp(if (completionPeekOut) ballSize.peekOutVisibleDp else ballSize.peekVisibleDp)
+                    val targetTx = OverlayBallPolicy.collapsedPeekTranslationPx(badgePx, visiblePx, dockedRight)
+                    val targetAlpha = if (completionPeekOut) 1f else WHALE_PEEK_IDLE_ALPHA
+                    val wasVisible = badge.visibility == View.VISIBLE
+                    badge.visibility = View.VISIBLE
+                    badge.layoutParams = FrameLayout.LayoutParams(badgePx, badgePx, edgeGravity())
+                    styleWhaleBadgeSurface(badge, whaleRim)
+                    val peekDrawable = if (completionPeekOut) {
+                        resolveOverlayDrawable("overlay_whale_happy", R.drawable.overlay_ball_mark)
+                    } else {
+                        resolveOverlayDrawable("overlay_whale_peek", R.drawable.overlay_ball_mark)
+                    }
+                    applyWhaleImage(whaleIcon, peekDrawable, OverlayBallPolicy.collapsedWhaleScaleX(dockedRight))
+                    badge.animate().cancel()
+                    if (wasVisible && animatorScaleEnabled()) {
+                        badge.animate()
+                            .translationX(targetTx)
+                            .alpha(targetAlpha)
+                            .setDuration(220L)
+                            .start()
+                    } else {
+                        badge.translationX = targetTx
+                        badge.alpha = targetAlpha
+                    }
                 }
             }
         }
-        if (collapsed) {
-            view.setBackgroundColor(android.graphics.Color.TRANSPARENT)
-        } else {
-            view.background = overlayPalette().getDrawable(R.drawable.bg_overlay_ball)
-        }
         view.contentDescription = overlayString(R.string.overlay_ball_content_description)
+    }
+
+    /**
+     * `overlay_ball_mark` 四周带有约 4%–5% 的透明外边距，直接居中铺在圆标里会透出底层圆边形成黑圈；
+     * 针对该素材做轻微满幅放大（1.14x），裁掉透明边距使圆标边缘干净饱满。
+     */
+    private fun applyWhaleImage(imageView: ImageView, drawableRes: Int, mirrorSign: Float) {
+        val bleed = if (drawableRes == R.drawable.overlay_ball_mark) BALL_MARK_BLEED_SCALE else 1f
+        imageView.setImageResource(drawableRes)
+        imageView.scaleX = mirrorSign * bleed
+        imageView.scaleY = bleed
+    }
+
+    private fun styleWhaleBadgeSurface(badge: FrameLayout, rim: View) {
+        badge.background = null
+        rim.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(android.graphics.Color.TRANSPARENT)
+            setStroke((1.5f * resources.displayMetrics.density).toInt().coerceAtLeast(1), overlayColor(R.color.overlay_whale_stroke))
+        }
+    }
+
+    @SuppressLint("DiscouragedApi")
+    private fun resolveOverlayDrawable(name: String, fallback: Int): Int =
+        resources.getIdentifier(name, "drawable", packageName).takeIf { it != 0 } ?: fallback
+
+    private fun animatorScaleEnabled(): Boolean = runCatching {
+        Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+    }.getOrDefault(true)
+
+    private fun collapsedWindowDimensions(): Pair<Int, Int> {
+        val style = preferences.readEdgeStyle()
+        val ballSize = preferences.readBallSize()
+        return when (style) {
+            OverlayBallPolicy.OverlayEdgeStyle.EDGE_LINE -> dp(TOUCH_TARGET_DP) to dp(LINE_HEIGHT_DP)
+            OverlayBallPolicy.OverlayEdgeStyle.MINI_TAB -> dp(TOUCH_TARGET_DP) to dp(MINI_TAB_WINDOW_HEIGHT_DP)
+            OverlayBallPolicy.OverlayEdgeStyle.FULL_ORB -> {
+                val diameter = dp(ballSize.ballDp)
+                (diameter + dp(FULL_ORB_MARGIN_DP)).coerceAtLeast(dp(TOUCH_TARGET_DP)) to
+                    diameter.coerceAtLeast(dp(TOUCH_TARGET_DP))
+            }
+            OverlayBallPolicy.OverlayEdgeStyle.WHALE_PEEK -> dp(TOUCH_TARGET_DP) to dp(ballSize.collapsedHeightDp)
+        }
+    }
+
+    private fun isDockedRight(): Boolean = if (this::layoutParams.isInitialized) {
+        layoutParams.x + layoutParams.width / 2 >= resources.displayMetrics.widthPixels / 2
+    } else {
+        true
+    }
+
+    private fun setCompletionPeekOut(active: Boolean) {
+        if (completionPeekOut == active) return
+        completionPeekOut = active
+        if (ballCollapsed && !dragInProgress) {
+            applyBallVisual(true)
+        }
     }
 
     private fun applyBallVisual(collapsed: Boolean) {
@@ -625,14 +913,8 @@ class OverlayBallService : Service() {
         setColor(overlayColor(R.color.overlay_line))
     }
 
-    private fun edgeGravity(): Int {
-        val right = if (this::layoutParams.isInitialized) {
-            layoutParams.x + layoutParams.width / 2 >= resources.displayMetrics.widthPixels / 2
-        } else {
-            true
-        }
-        return (if (right) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
-    }
+    private fun edgeGravity(): Int =
+        (if (isDockedRight()) Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
 
     private fun showDragPreview() {
         if (!ballCollapsed) return
@@ -651,8 +933,9 @@ class OverlayBallService : Service() {
         val centerX = layoutParams.x + layoutParams.width / 2
         val centerY = layoutParams.y + layoutParams.height / 2
         val right = centerX * 2 >= metrics.widthPixels
-        val newWidth = if (collapsed) dp(TOUCH_TARGET_DP) else dp(BALL_SIZE_DP)
-        val newHeight = if (collapsed) dp(LINE_HEIGHT_DP) else dp(BALL_SIZE_DP)
+        val (collapsedW, collapsedH) = collapsedWindowDimensions()
+        val newWidth = if (collapsed) collapsedW else dp(BALL_SIZE_DP)
+        val newHeight = if (collapsed) collapsedH else dp(BALL_SIZE_DP)
         layoutParams.width = newWidth
         layoutParams.height = newHeight
         layoutParams.x = if (right) {
@@ -746,7 +1029,22 @@ class OverlayBallService : Service() {
         }
     }
 
-    /** The small window uses the same authenticated local page as the full Harness screen. */
+    /** 助理重复唤醒只复用当前运行周期的小窗，保留尚未发送的输入。原有长按仍可切换显隐。 */
+    private fun openAssistantConversation(access: HarnessAccess): Boolean {
+        if (!ballAttached || !Settings.canDrawOverlays(this) || !runtimeStore.overlayBallEnabled()) return false
+        if (conversationView?.isAttachedToWindow == true && conversationAccess === access &&
+            conversationWebView != null && conversationError?.visibility != View.VISIBLE) return true
+        if (conversationView != null || conversationOpening) detachConversation()
+        setBallCollapsed(true)
+        return try {
+            showConversation(access)
+            conversationView != null && conversationWebView != null && conversationError?.visibility != View.VISIBLE
+        } catch (_: RuntimeException) {
+            false
+        }.also { shown -> if (!shown) detachConversation() }
+    }
+
+    /** 小窗和全屏使用同一套本机页面鉴权。 */
     @SuppressLint("SetJavaScriptEnabled")
     private fun showConversation(access: HarnessAccess?) {
         // 同一时刻只应有一个「展开物」：小窗打开时收起二级球，否则按钮会浮在小窗之上，
@@ -1218,7 +1516,26 @@ class OverlayBallService : Service() {
 
     /** 在原视图上刷新，不销毁 WebView、认证会话或尚未提交的对话输入。 */
     private fun refreshVisibleAppearance() {
-        applyBallVisual(ballCollapsed)
+        completionPeekOut = false
+        completionBubble.dismiss()
+        val view = ballView
+        if (view != null && ballCollapsed && this::layoutParams.isInitialized) {
+            val metrics = resources.displayMetrics
+            val right = isDockedRight()
+            val centerY = layoutParams.y + layoutParams.height / 2
+            val (newWidth, newHeight) = collapsedWindowDimensions()
+            layoutParams.width = newWidth
+            layoutParams.height = newHeight
+            layoutParams.x = if (right) (metrics.widthPixels - newWidth).coerceAtLeast(0) else 0
+            layoutParams.y = (centerY - newHeight / 2).coerceIn(
+                0,
+                (metrics.heightPixels - newHeight).coerceAtLeast(0),
+            )
+            applyBallVisual(true)
+            runCatching { windowManager.updateViewLayout(view, layoutParams) }
+        } else {
+            applyBallVisual(ballCollapsed)
+        }
         (conversationView?.background as? GradientDrawable)?.setColor(overlayColor(R.color.overlay_panel_background))
         fun refresh(view: View) {
             if (view is TextView) {
@@ -1826,6 +2143,41 @@ class OverlayBallService : Service() {
     companion object {
         @Volatile private var activeService: OverlayBallService? = null
 
+        /** 只在主线程使用已经获准显示的窗口，不启动服务、不代开用户开关。 */
+        internal fun openForAssistant(access: HarnessAccess): Boolean =
+            activeService?.openAssistantConversation(access) == true
+
+        /** 任务信号来自桥接线程。只能借用此刻已挂载的球，不唤醒服务或重放过去的提示。 */
+        internal fun showTaskCompletion(receivedAt: Long) {
+            val service = activeService ?: return
+            service.mainHandler.post {
+                with(service) {
+                    if (activeService !== this || !ballAttached || dragInProgress) return@post
+                    runCatching {
+                        if (runtimeStore.overlayBallEnabled()) {
+                            val mode = preferences.readCompletionMode()
+                            val shown = completionBubble.show(
+                                anchor = layoutParams,
+                                receivedAt = receivedAt,
+                                top = overlayReserveTop(),
+                                bottom = overlayReserveBottom(),
+                                mode = mode,
+                                onDismissed = { setCompletionPeekOut(false) },
+                            )
+                            if (shown && ballCollapsed && !dragInProgress) {
+                                setCompletionPeekOut(true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        internal fun dismissTaskCompletion() {
+            val service = activeService ?: return
+            service.mainHandler.post { service.completionBubble.dismiss() }
+        }
+
         internal fun refreshAppearance() {
             Handler(Looper.getMainLooper()).post { activeService?.refreshVisibleAppearance() }
         }
@@ -1846,7 +2198,16 @@ class OverlayBallService : Service() {
         private const val LINE_WIDTH_DP = 8
         private const val LINE_HEIGHT_DP = 74
         private const val TOUCH_TARGET_DP = 44
-        private const val DRAG_PREVIEW_DP = 28
+        private const val DRAG_PREVIEW_WHALE_DP = 34
+        private const val MINI_TAB_WIDTH_DP = 18
+        private const val MINI_TAB_PEEKOUT_WIDTH_DP = 24
+        private const val MINI_TAB_HEIGHT_DP = 44
+        private const val MINI_TAB_WINDOW_HEIGHT_DP = 52
+        private const val MINI_TAB_AVATAR_DP = 15
+        private const val BALL_MARK_BLEED_SCALE = 1.14f
+        private const val FULL_ORB_MARGIN_DP = 6
+        private const val FULL_ORB_IDLE_ALPHA = 0.72f
+        private const val WHALE_PEEK_IDLE_ALPHA = 0.90f
         private const val AUTO_COLLAPSE_MS = 3_000L
         private const val DEFAULT_MARGIN_DP = 12
         private const val MENU_TEXT_SIZE_SP = 15f

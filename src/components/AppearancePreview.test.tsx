@@ -26,6 +26,10 @@ afterEach(() => {
   root.removeAttribute('style')
   delete root.dataset.theme
   delete root.dataset.accent
+  delete root.dataset.cardBorder
+  delete root.dataset.cardBorderScope
+  delete root.dataset.cardSparkles
+  delete root.dataset.cardTranslucent
 })
 
 describe('外观实时预览', () => {
@@ -167,7 +171,55 @@ describe('外观实时预览', () => {
     expect(bridge.applyHarnessTheme).toHaveBeenCalledWith({
       mode: 'dark', accent: '#eebbaa', ...colors, syncBackground: true,
       sidebarOpacity: 20, surfaceOpacity: 50, rightPanelOpacity: 72, controlOpacity: 60,
+      borderEffect: 'breathe', borderGlowIntensity: 75, borderSpeed: 'normal',
     })
+  })
+
+  it('背景页可手动调节柔光呼吸、渐隐流光、亚克力四芒星与节奏，并实时刷新预览和同步开关', () => {
+    render(<AppearanceSettings scope="background" loadBackground={vi.fn().mockResolvedValue(null)} />)
+    const preview = screen.getByRole('img', { name: /当前显示/ })
+    expect(root.dataset.cardBorder).toBe('breathe')
+    expect(root.dataset.cardSparkles).toBe('true')
+    expect(preview.querySelector('.appearance-preview-breathe')).toBeInTheDocument()
+    expect(preview.querySelector('.card-corner-sparkles')).toBeInTheDocument()
+
+    pick('渐隐流光')
+    expect(root.dataset.cardBorder).toBe('silk')
+    expect(preview.querySelector(glowSelector)).toBeInTheDocument()
+
+    slide(/边框光效强度/, 95)
+    expect(root.style.getPropertyValue('--card-border-intensity')).toBe('0.95')
+
+    pick('轻快灵动')
+    expect(root.style.getPropertyValue('--card-silk-dur')).toBe('3.6s')
+
+    pick('清晰 2px')
+    expect(root.style.getPropertyValue('--card-border-width')).toBe('2px')
+
+    fireEvent.click(screen.getByRole('switch', { name: /亚克力四芒星点缀/ }))
+    expect(root.dataset.cardSparkles).toBe('false')
+    expect(preview.querySelector('.card-corner-sparkles')).toBeNull()
+
+    fireEvent.click(screen.getByRole('switch', { name: /扩展至常规卡片/ }))
+    expect(root.dataset.cardBorderScope).toBe('all')
+
+    pick('静谧微霜')
+    expect(root.dataset.cardBorder).toBe('frost')
+    expect(preview.querySelector(glowSelector)).toBeNull()
+    expect(screen.getByRole('slider', { name: /边框光效强度/ })).toBeDisabled()
+  })
+
+  it('对话页同步可单独关闭「同时同步边框光效」，关闭后以 frost 同步', async () => {
+    bridge.harnessThemeState.mockResolvedValue({ syncBackground: false, syncedAt: 0, background: null })
+    render(<AppearanceSettings scope="dsh" loadBackground={vi.fn().mockResolvedValue(null)} />)
+    fireEvent.click(screen.getByRole('switch', { name: /同时同步边框光效/ }))
+    fireEvent.click(screen.getByRole('button', { name: '同步当前主题到对话页' }))
+    await waitFor(() => expect(bridge.applyHarnessTheme).toHaveBeenCalledOnce())
+    expect(bridge.applyHarnessTheme).toHaveBeenCalledWith(expect.objectContaining({
+      borderEffect: 'frost',
+      borderGlowIntensity: 75,
+      borderSpeed: 'normal',
+    }))
   })
 
   it('明暗与面板不一致时由面板亮度仲裁，无媒体时右栏使用底色', () => {

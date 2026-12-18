@@ -10,6 +10,90 @@ import kotlin.math.hypot
  * 本策略不做也无法做保活承诺，球可能随时随进程一起消失。
  */
 object OverlayBallPolicy {
+    /** 悬浮球收起贴边时的侧边表现形式。 */
+    enum class OverlayEdgeStyle(val code: Int, val wireValue: String) {
+        WHALE_PEEK(0, "whale-peek"),
+        EDGE_LINE(1, "edge-line"),
+        MINI_TAB(2, "mini-tab"),
+        FULL_ORB(3, "full-orb"),
+        ;
+
+        companion object {
+            fun fromCode(code: Int?): OverlayEdgeStyle =
+                entries.firstOrNull { it.code == code } ?: WHALE_PEEK
+
+            fun fromWire(value: String?): OverlayEdgeStyle? =
+                entries.firstOrNull { it.wireValue == value }
+        }
+    }
+
+    /** 悬浮球贴边图标的三档精巧尺寸（默认标准 38dp，克制不挡正文）。 */
+    enum class OverlayBallSize(
+        val code: Int,
+        val wireValue: String,
+        val ballDp: Int,
+        val peekVisibleDp: Int,
+        val peekOutVisibleDp: Int,
+        val collapsedHeightDp: Int,
+    ) {
+        COMPACT(0, "compact", ballDp = 32, peekVisibleDp = 17, peekOutVisibleDp = 25, collapsedHeightDp = 46),
+        STANDARD(1, "standard", ballDp = 38, peekVisibleDp = 21, peekOutVisibleDp = 30, collapsedHeightDp = 48),
+        LARGE(2, "large", ballDp = 46, peekVisibleDp = 26, peekOutVisibleDp = 36, collapsedHeightDp = 54),
+        ;
+
+        companion object {
+            fun fromCode(code: Int?): OverlayBallSize =
+                entries.firstOrNull { it.code == code } ?: STANDARD
+
+            fun fromWire(value: String?): OverlayBallSize? =
+                entries.firstOrNull { it.wireValue == value }
+        }
+    }
+
+    /** 任务完成时球旁浮层提示模式；默认固定鲸鱼一句，直显 AI 回复需用户手动开启。 */
+    enum class OverlayCompletionMode(val code: Int, val wireValue: String) {
+        WHALE_LINE(0, "whale-line"),
+        AI_REPLY(1, "ai-reply"),
+        SIMPLE(2, "simple"),
+        OFF(3, "off"),
+        ;
+
+        companion object {
+            fun fromCode(code: Int?): OverlayCompletionMode =
+                entries.firstOrNull { it.code == code } ?: WHALE_LINE
+
+            fun fromWire(value: String?): OverlayCompletionMode? =
+                entries.firstOrNull { it.wireValue == value }
+        }
+    }
+
+    /**
+     * 计算收起贴边态下鲸鱼圆标的水平偏移（像素）。
+     *
+     * 贴右侧时返回正值（向屏外右移、仅保留左侧 visibleWidthPx 可见）；
+     * 贴左侧时返回负值（向屏外左移、仅保留右侧 visibleWidthPx 可见）。
+     * 若 visibleWidthPx >= ballSizePx 则返回 0f（完整展示）。
+     */
+    fun collapsedPeekTranslationPx(
+        ballSizePx: Int,
+        visibleWidthPx: Int,
+        dockedRight: Boolean,
+    ): Float {
+        val hidden = (ballSizePx - visibleWidthPx).coerceAtLeast(0).toFloat()
+        return if (dockedRight) hidden else -hidden
+    }
+
+    /** 贴左停靠时水平镜像（-1f），贴右保持原方向（+1f），保证鲸鱼脸部始终朝向屏幕内侧。 */
+    fun collapsedWhaleScaleX(dockedRight: Boolean): Float = if (dockedRight) 1f else -1f
+
+    /** 按完成序号确定性轮换报喜文案下标，保证相邻两次不重复且对溢出/负数安全。 */
+    fun completionLineIndex(sequence: Int, count: Int): Int =
+        if (count <= 0) 0 else Math.floorMod(sequence, count)
+
+    /** 按任务受理时刻计时，锁屏、休眠和主线程阻塞都不延长提示的有效期。 */
+    internal fun completionBubbleMillis(age: Long, interactive: Boolean, locked: Boolean): Long =
+        if (interactive && !locked && age in 0L until 3_000L) 3_000L - age else 0L
+
     /** 没有存过位置时，球的初始垂直位置比例（屏幕垂直居中）。 */
     const val DEFAULT_VERTICAL_RATIO = 0.5f
 

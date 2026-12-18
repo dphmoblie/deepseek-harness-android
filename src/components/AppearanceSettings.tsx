@@ -6,7 +6,7 @@ import { clearAdaptiveAccent, deriveSurface, extractAccentFromBackground, readAc
 import { runtimeBridge } from '../platform/native'
 import { clearBackgroundState, readBackgroundState, saveBackgroundState, type HarnessBackgroundRef, type HarnessBackgroundState } from '../backgroundRef'
 import type { AccentMode, ThemeMode } from '../theme'
-import { applyCard, clearBackground, DEFAULT_CARD, hasBackgroundFlag, readBackground, readCard, saveBackground, saveCard, type CardAppearance } from '../appearance'
+import { applyCard, clearBackground, DEFAULT_CARD, hasBackgroundFlag, readBackground, readCard, saveBackground, saveCard, type CardAppearance, type CardBorderEffect, type CardBorderSpeed, type CardBorderWidth } from '../appearance'
 import { triggerHaptic } from '../platform/haptics'
 import { saveVisualEffects, useVisualEffects } from '../visualEffects'
 import { AppearancePreview, HarnessThemePreview } from './AppearancePreview'
@@ -29,6 +29,24 @@ const ACCENT_OPTIONS: readonly { value: AccentMode; label: string; color: string
   { value: 'mint', label: '薄荷绿', color: '#087f73' },
   { value: 'amber', label: '琥珀橙', color: '#b45c0a' },
   { value: 'rose', label: '玫瑰红', color: '#b33a61' },
+]
+
+const BORDER_EFFECT_OPTIONS: readonly { value: CardBorderEffect; label: string }[] = [
+  { value: 'frost', label: '静谧微霜' },
+  { value: 'breathe', label: '柔光呼吸' },
+  { value: 'silk', label: '渐隐流光' },
+]
+
+const BORDER_SPEED_OPTIONS: readonly { value: CardBorderSpeed; label: string }[] = [
+  { value: 'calm', label: '柔和慢速' },
+  { value: 'normal', label: '标准节奏' },
+  { value: 'lively', label: '轻快灵动' },
+]
+
+const BORDER_WIDTH_OPTIONS: readonly { value: CardBorderWidth; label: string }[] = [
+  { value: 1, label: '纤细 1px' },
+  { value: 1.5, label: '标准 1.5px' },
+  { value: 2, label: '清晰 2px' },
 ]
 
 type BackgroundAction = 'save' | 'clear'
@@ -95,16 +113,15 @@ function useAppBackground(enabled: boolean, loadBackground: () => Promise<Blob |
   return { present: status.present, error: status.error, action, canClear, update }
 }
 
-/** 一个页面里只显示其中一段：字号与配色、背景、或同步到 DSH。默认全显示（组件单独测试时用）。 */
+/** 一个页面里只显示其中一段：字号与配色、背景与卡片、或同步到 DSH。默认全显示（组件单独测试时用）。 */
 export type AppearanceScope = 'all' | 'appearance' | 'background' | 'dsh'
 
 /**
- * 外观设置：自包含区块，接进设置页的方式与 LanguageSettings 一致。
+ * 外观设置：自包含区块，按三级页面拆分为独立短卡，避免单卡超高触发卡片内嵌套滚动。
  *
- * `scope` 把主题拆成三个设置页：字号与配色、背景、DSH 同步。前两段是应用外壳自己的外观，
- * 最后一段要单独一页是因为它改的是**另一个页面**（DSH），与「本机长什么样」是两件事。
+ * `scope` 把主题拆成三个三级设置页：显示与配色、背景与卡片、DSH 同步；其中「背景与卡片」
+ * 与「DSH 同步」内部也按主题拆成多张轻量 `.settings-section` 卡片，保证整页统一顺滑滚动。
  * 默认 'all' 保持整块渲染，组件自身的规则测试可以直接挂载。
- * 组件只负责展示与转发，主题的解析与落地全在 src/theme.ts 里（可单独测试）。
  */
 export function AppearanceSettings({ scope = 'all', loadBackground = readBackground }: { scope?: AppearanceScope; loadBackground?: () => Promise<Blob | null> }) {
   const showAppearance = scope === 'all' || scope === 'appearance'
@@ -142,6 +159,7 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
   const [overlayOpacity, setOverlayOpacity] = useState(() => syncRecord?.theme.surfaceOpacity ?? card.opacity)
   const [sidebarOpacity, setSidebarOpacity] = useState(() => syncRecord?.theme.sidebarOpacity ?? 100)
   const [rightPanelOpacity, setRightPanelOpacity] = useState(() => syncRecord?.theme.rightPanelOpacity ?? 40)
+  const [syncBorderGlow, setSyncBorderGlow] = useState(() => (syncRecord ? syncRecord.theme.borderEffect !== 'frost' : true))
   // 背景默认不跟着颜色走：它体积大、还要解码，得用户自己勾。
   // 初值取本地镜像，重启后首屏就是上次的选择；原生回来后立刻对齐（见下面的 effect）。
   const [withBackground, setWithBackground] = useState(() => {
@@ -283,6 +301,9 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
     return {
       mode: readThemeMode(), accent: accentColor, background, surface,
       surfaceOpacity: overlayOpacity, controlOpacity: card.controlOpacity, sidebarOpacity, rightPanelOpacity, syncBackground,
+      borderEffect: syncBorderGlow ? card.borderEffect : 'frost',
+      borderGlowIntensity: card.borderGlowIntensity,
+      borderSpeed: card.borderSpeed,
     }
   }
 
@@ -362,23 +383,25 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
   // 留存的自定义色不一定在用；来源没有可用颜色时，外壳实际使用的是预置色板。
   const usesPreset = !effectiveAccentColor()
   const accentLabel = usesPreset ? t(preset.label) : source === 'adaptive' ? t('自适应背景色') : t('自定义颜色')
+  const borderMotionDisabled = card.borderEffect === 'frost' || visualEffects === 'minimal'
   const shellPreview = (
     <AppearancePreview
       resolved={resolved}
       accentLabel={accentLabel}
       glow={showAppearance && resolved === 'dark'}
       translucent={card.opacity < 100}
+      borderEffect={card.borderEffect}
+      borderSparkles={card.borderSparkles && visualEffects === 'rich'}
     />
   )
 
   return (
-    <section
-      className="settings-section appearance-settings"
-      aria-labelledby={showAppearance ? 'appearance-title' : undefined}
-      aria-label={showAppearance ? undefined : t(scope === 'dsh' ? 'DSH 主题与同步' : '背景与卡片')}
-    >
+    <>
       {showAppearance && (
-        <>
+        <section
+          className="settings-section appearance-settings"
+          aria-labelledby="appearance-title"
+        >
           <Palette size={28} aria-hidden="true" />
           <h2 id="appearance-title">{t('界面主题')}</h2>
           <p>{t('立即生效并保存')}</p>
@@ -463,146 +486,303 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
             </label>
           </div>
           {failed !== null && <p role="alert">{t(failed === 'accent' ? '无法保存强调色，请重试。' : '无法保存主题，请重试。')}</p>}
-        </>
+        </section>
       )}
       {showBackground && (
         <>
-          <div className="appearance-customization">
-            <div className="appearance-accent-heading"><strong>{t('应用背景与卡片')}</strong><span>{t('背景仅保存在本机')}</span></div>
-            <label className="field"><span>{t('背景图片或视频')}</span>
-              <span className="background-picker">
-                <span className="button button-secondary compact-button">{t('选择背景文件')}</span>
+          <section className="settings-section appearance-settings" aria-label={t('背景与卡片')}>
+            <div className="appearance-customization">
+              <div className="appearance-accent-heading"><strong>{t('应用背景与卡片')}</strong><span>{t('背景仅保存在本机')}</span></div>
+              <label className="field"><span>{t('背景图片或视频')}</span>
+                <span className="background-picker">
+                  <span className="button button-secondary compact-button">{t('选择背景文件')}</span>
+                  <input
+                    className="background-picker-input"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm"
+                    onChange={event => {
+                      const file = event.currentTarget.files?.[0]
+                      if (!file) return
+                      // 旧 WebView 仍用原生文件控件；同步取出文件后复位，失败也能重选同一文件。
+                      event.currentTarget.value = ''
+                      appBackground.update(file)
+                    }}
+                  />
+                </span>
+                <small role="status">{appBackground.action === 'save' ? t('正在保存背景…')
+                  : appBackground.action === 'clear' ? t('正在清除背景…')
+                  : appBackground.present ? t('已选背景，重选将替换') : t('支持图片/视频，最大 50 MB')}</small>
+              </label>
+              <button
+                type="button"
+                className="compact-button"
+                disabled={!appBackground.canClear}
+                onClick={() => appBackground.update(null)}
+              >
+                <Trash2 size={16} aria-hidden="true" />{t('清除背景')}
+              </button>
+              {appBackground.error && <p role="alert">{appBackground.error === 'clear' ? t('无法清除背景，请重试')
+                : appBackground.error === 'save' ? t('无法保存背景，请检查文件格式和存储空间') : t('读取背景失败，请重试')}</p>}
+              {!showAppearance && shellPreview}
+              <div className="appearance-range-grid">
+                <label className="range-field"><span><strong>{t('卡片不透明度')}</strong><small>{card.opacity}%</small></span><input type="range" min="30" max="100" step="1" value={card.opacity} onChange={event => { const next = { ...card, opacity: Number(event.target.value) }; updateCard(next) }} /></label>
+                <label className="range-field"><span><strong>{t('卡片背景模糊')}</strong><small>{card.blur}px</small></span><input type="range" min="0" max="24" step="1" value={card.blur} onChange={event => { const next = { ...card, blur: Number(event.target.value) }; updateCard(next) }} /></label>
+              </div>
+              <label className="field"><span>{t('卡片背景色')}</span><input type="color" value={card.color || (resolved === 'dark' ? '#171d24' : '#ffffff')} onChange={event => updateCard({ ...card, color: event.target.value })} /></label>
+              <label className="field"><span>{t('文字颜色')}</span><input aria-label={t('文字颜色')} type="color" value={customTextColor || (resolved === 'dark' ? '#e8eef5' : '#17202b')} onChange={event => { const value = event.target.value; if (saveCustomTextColor(value)) setCustomTextColor(value) }} /><button type="button" className="compact-button" onClick={() => { clearCustomTextColor(); setCustomTextColor('') }}>{t('使用默认')}</button></label>
+              <button type="button" className="compact-button" onClick={() => updateCard({ ...DEFAULT_CARD, controlOpacity: card.controlOpacity })}>
+                <RotateCcw size={16} aria-hidden="true" />{t('恢复卡片默认外观')}
+              </button>
+              {cardError}
+            </div>
+          </section>
+
+          <section className="settings-section appearance-settings" aria-label={t('卡片边框动效')}>
+            <div className="appearance-customization">
+              <div className="appearance-accent-heading">
+                <strong>{t('卡片边框动效')}</strong>
+                <span>{t('呼吸、流光与四芒星均可手动调节，极简模式下自动静默')}</span>
+              </div>
+              <div className="appearance-options" role="radiogroup" aria-label={t('卡片边框动效')}>
+                {BORDER_EFFECT_OPTIONS.map(({ value, label }) => (
+                  <label key={value} className={card.borderEffect === value ? 'appearance-option active' : 'appearance-option'}>
+                    <input
+                      type="radio"
+                      name="card-border-effect"
+                      value={value}
+                      checked={card.borderEffect === value}
+                      onChange={() => {
+                        triggerHaptic('light')
+                        updateCard({ ...card, borderEffect: value })
+                      }}
+                    />
+                    <span>{t(label)}</span>
+                  </label>
+                ))}
+              </div>
+              <label className="field">
+                <span>{t('边框颜色')}</span>
                 <input
-                  className="background-picker-input"
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm"
+                  aria-label={t('边框颜色')}
+                  type="color"
+                  value={card.borderColor || effectiveAccentColor() || preset.color}
+                  onChange={event => updateCard({ ...card, borderColor: event.target.value })}
+                />
+                <button
+                  type="button"
+                  className="compact-button"
+                  disabled={!card.borderColor}
+                  onClick={() => updateCard({ ...card, borderColor: '' })}
+                >
+                  {t('跟随主题色')}
+                </button>
+              </label>
+              <label className="toggle-row">
+                <span>
+                  <strong>{t('亚克力四芒星点缀')}</strong>
+                  <small>{t('在卡片角落叠加鲸鱼娘同款微闪星辉，可与呼吸或流光自由组合')}</small>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  disabled={visualEffects === 'minimal'}
+                  checked={card.borderSparkles}
                   onChange={event => {
-                    const file = event.currentTarget.files?.[0]
-                    if (!file) return
-                    // 旧 WebView 仍用原生文件控件；同步取出文件后复位，失败也能重选同一文件。
-                    event.currentTarget.value = ''
-                    appBackground.update(file)
+                    triggerHaptic('light')
+                    updateCard({ ...card, borderSparkles: event.target.checked })
                   }}
                 />
-              </span>
-              <small role="status">{appBackground.action === 'save' ? t('正在保存背景…')
-                : appBackground.action === 'clear' ? t('正在清除背景…')
-                : appBackground.present ? t('已选背景，重选将替换') : t('支持图片/视频，最大 50 MB')}</small>
-            </label>
-            <button
-              type="button"
-              className="compact-button"
-              disabled={!appBackground.canClear}
-              onClick={() => appBackground.update(null)}
-            >
-              <Trash2 size={16} aria-hidden="true" />{t('清除背景')}
-            </button>
-            {appBackground.error && <p role="alert">{appBackground.error === 'clear' ? t('无法清除背景，请重试')
-              : appBackground.error === 'save' ? t('无法保存背景，请检查文件格式和存储空间') : t('读取背景失败，请重试')}</p>}
-            {!showAppearance && shellPreview}
-            <div className="appearance-range-grid">
-              <label className="range-field"><span><strong>{t('卡片不透明度')}</strong><small>{card.opacity}%</small></span><input type="range" min="30" max="100" step="1" value={card.opacity} onChange={event => { const next = { ...card, opacity: Number(event.target.value) }; updateCard(next) }} /></label>
-              <label className="range-field"><span><strong>{t('卡片背景模糊')}</strong><small>{card.blur}px</small></span><input type="range" min="0" max="24" step="1" value={card.blur} onChange={event => { const next = { ...card, blur: Number(event.target.value) }; updateCard(next) }} /></label>
+              </label>
+              <label className="range-field">
+                <span>
+                  <strong>{t('边框光效强度')}</strong>
+                  <small>{card.borderGlowIntensity}%</small>
+                </span>
+                <input
+                  type="range"
+                  min="20"
+                  max="100"
+                  step="5"
+                  disabled={borderMotionDisabled}
+                  value={card.borderGlowIntensity}
+                  onChange={event => updateCard({ ...card, borderGlowIntensity: Number(event.target.value) })}
+                />
+              </label>
+              <div className="appearance-accent-heading">
+                <strong>{t('动效节奏')}</strong>
+                <span>{t('控制呼吸淡入淡出与渐隐流光的流动速度')}</span>
+              </div>
+              <div className="appearance-options" role="radiogroup" aria-label={t('动效节奏')}>
+                {BORDER_SPEED_OPTIONS.map(({ value, label }) => (
+                  <label key={value} className={card.borderSpeed === value ? 'appearance-option active' : 'appearance-option'}>
+                    <input
+                      type="radio"
+                      name="card-border-speed"
+                      value={value}
+                      disabled={borderMotionDisabled}
+                      checked={card.borderSpeed === value}
+                      onChange={() => {
+                        triggerHaptic('light')
+                        updateCard({ ...card, borderSpeed: value })
+                      }}
+                    />
+                    <span>{t(label)}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="appearance-accent-heading">
+                <strong>{t('边框粗细')}</strong>
+                <span>{t('调整呼吸光环与渐隐流光的描边宽度')}</span>
+              </div>
+              <div className="appearance-options" role="radiogroup" aria-label={t('边框粗细')}>
+                {BORDER_WIDTH_OPTIONS.map(({ value, label }) => (
+                  <label key={value} className={card.borderWidth === value ? 'appearance-option active' : 'appearance-option'}>
+                    <input
+                      type="radio"
+                      name="card-border-width"
+                      value={String(value)}
+                      checked={card.borderWidth === value}
+                      onChange={() => {
+                        triggerHaptic('light')
+                        updateCard({ ...card, borderWidth: value })
+                      }}
+                    />
+                    <span>{t(label)}</span>
+                  </label>
+                ))}
+              </div>
+              <label className="toggle-row">
+                <span>
+                  <strong>{t('扩展至常规卡片')}</strong>
+                  <small>{t('关闭时仅作用于主启动卡、运行态与预览框，保持列表清爽')}</small>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  disabled={borderMotionDisabled}
+                  checked={card.borderScope === 'all'}
+                  onChange={event => {
+                    triggerHaptic('light')
+                    updateCard({ ...card, borderScope: event.target.checked ? 'all' : 'focus' })
+                  }}
+                />
+              </label>
             </div>
-            <label className="field"><span>{t('卡片背景色')}</span><input type="color" value={card.color || (resolved === 'dark' ? '#171d24' : '#ffffff')} onChange={event => updateCard({ ...card, color: event.target.value })} /></label>
-            <button type="button" className="compact-button" onClick={() => updateCard({ ...DEFAULT_CARD, controlOpacity: card.controlOpacity })}>
-              <RotateCcw size={16} aria-hidden="true" />{t('恢复卡片默认外观')}
-            </button>
-            {cardError}
-            <label className="field"><span>{t('文字颜色')}</span><input aria-label={t('文字颜色')} type="color" value={customTextColor || (resolved === 'dark' ? '#e8eef5' : '#17202b')} onChange={event => { const value = event.target.value; if (saveCustomTextColor(value)) setCustomTextColor(value) }} /><button type="button" className="compact-button" onClick={() => { clearCustomTextColor(); setCustomTextColor('') }}>{t('使用默认')}</button></label>
-          </div>
-          <div className="appearance-customization appearance-adaptive">
-            <div className="appearance-accent-heading"><strong>{t('自适应主题色')}</strong><span>{t('从背景首帧提取配色，仅作用于启动器界面')}</span></div>
-            <div className="appearance-accent-options" role="radiogroup" aria-label={t('强调色来源')}>
-              {ACCENT_SOURCES.map(({ value, label }) => (
-                <label key={value} className={source === value ? 'appearance-accent-option active' : 'appearance-accent-option'}>
-                  <input type="radio" name="accent-source" checked={source === value} onChange={() => changeSource(value)} />
-                  <span>{t(label)}</span>
-                </label>
-              ))}
+          </section>
+
+          <section className="settings-section appearance-settings" aria-label={t('自适应主题色')}>
+            <div className="appearance-customization appearance-adaptive">
+              <div className="appearance-accent-heading"><strong>{t('自适应主题色')}</strong><span>{t('从背景首帧提取配色，仅作用于启动器界面')}</span></div>
+              <div className="appearance-accent-options" role="radiogroup" aria-label={t('强调色来源')}>
+                {ACCENT_SOURCES.map(({ value, label }) => (
+                  <label key={value} className={source === value ? 'appearance-accent-option active' : 'appearance-accent-option'}>
+                    <input type="radio" name="accent-source" checked={source === value} onChange={() => changeSource(value)} />
+                    <span>{t(label)}</span>
+                  </label>
+                ))}
+              </div>
+              <p>{adaptive ? `${t('当前提取色')} ${adaptive.accent} · ${new Date(adaptive.extractedAt).toLocaleString()}` : t('还没有从背景提取过主题色')}</p>
+              <button type="button" className="compact-button" onClick={() => void extract()} disabled={extracting || !!appBackground.action}>
+                {extracting ? t('正在提取…') : adaptive ? t('重新提取') : t('从背景提取主题色')}
+              </button>
+              {adaptive && <button type="button" className="compact-button" onClick={() => { clearAdaptiveAccent(); setAdaptive(null); if (source === 'adaptive') changeSource('default') }}>{t('清除提取结果')}</button>}
+              {accentError && <p role="alert">{t(accentError)}</p>}
             </div>
-            <p>{adaptive ? `${t('当前提取色')} ${adaptive.accent} · ${new Date(adaptive.extractedAt).toLocaleString()}` : t('还没有从背景提取过主题色')}</p>
-            <button type="button" className="compact-button" onClick={() => void extract()} disabled={extracting || !!appBackground.action}>
-              {extracting ? t('正在提取…') : adaptive ? t('重新提取') : t('从背景提取主题色')}
-            </button>
-            {adaptive && <button type="button" className="compact-button" onClick={() => { clearAdaptiveAccent(); setAdaptive(null); if (source === 'adaptive') changeSource('default') }}>{t('清除提取结果')}</button>}
-            {accentError && <p role="alert">{t(accentError)}</p>}
-          </div>
+          </section>
         </>
       )}
       {showDsh && (
-          <div className="appearance-customization appearance-sync">
-            <div className="appearance-accent-heading"><strong>{t('同步背景')}</strong><span>{t('仅记录文件引用，不复制原文件，同步后重启仍保留')}</span></div>
-            <div className="appearance-sync-background">
-              <label><input type="checkbox" checked={withBackground} disabled={backgroundToggling || syncing || backgroundPicking} onChange={event => void toggleBackground(event.target.checked)} /><span>{t('同时同步背景')}</span></label>
-              <button type="button" className="compact-button" disabled={backgroundPicking || backgroundToggling || syncing} onClick={() => void pickBackground()}>{backgroundRef ? t('重新选择背景文件') : t('选择背景文件')}</button>
-              <small>{backgroundRef ? t('已选：{0}', backgroundRef.mime) : t('仅记录文件引用，视频不复制且无大小上限')}</small>
+        <>
+          <section className="settings-section appearance-settings" aria-label={t('同步背景')}>
+            <div className="appearance-customization appearance-sync">
+              <div className="appearance-accent-heading"><strong>{t('同步背景')}</strong><span>{t('仅记录文件引用，不复制原文件，同步后重启仍保留')}</span></div>
+              <div className="appearance-sync-background">
+                <label><input type="checkbox" checked={withBackground} disabled={backgroundToggling || syncing || backgroundPicking} onChange={event => void toggleBackground(event.target.checked)} /><span>{t('同时同步背景')}</span></label>
+                <button type="button" className="compact-button" disabled={backgroundPicking || backgroundToggling || syncing} onClick={() => void pickBackground()}>{backgroundRef ? t('重新选择背景文件') : t('选择背景文件')}</button>
+                <small>{backgroundRef ? t('已选：{0}', backgroundRef.mime) : t('仅记录文件引用，视频不复制且无大小上限')}</small>
+              </div>
             </div>
-          </div>
-      )}
-      {showDsh && (
-          <div className="appearance-customization appearance-sync">
-            <div className="appearance-accent-heading"><strong>{t('同步到 Harness 对话页')}</strong><span>{t('将当前启动器主题与透明度应用到对话页')}</span></div>
-            <HarnessThemePreview theme={buildHarnessTheme(withBackground && backgroundRef !== null)} />
-            {/* 这一项与外壳的「按钮与输入框不透明度」是同一个值：改完点同步即可带去 DSH。 */}
-            <label className="range-field">
-              <span><strong>{t('按钮与输入框不透明度')}</strong><small>{card.controlOpacity}%</small></span>
-              <input
-                type="range"
-                min="40"
-                max="100"
-                step="1"
-                value={card.controlOpacity}
-                onChange={event => updateCard({ ...card, controlOpacity: Number(event.target.value) })}
-              />
-            </label>
-            {!showBackground && cardError}
-            {/*
-              * 遮住背景的面板、左侧栏与右侧面板分开调：正文面板要够实才读得清，
-              * 左右两栏可以更透，且各调各的——左栏是导航，右栏承载正文。
-              */}
-            <div className="appearance-range-grid">
+          </section>
+          <section className="settings-section appearance-settings" aria-label={t('DSH 主题与同步')}>
+            <div className="appearance-customization appearance-sync">
+              <div className="appearance-accent-heading"><strong>{t('同步到 Harness 对话页')}</strong><span>{t('将当前启动器主题与透明度应用到对话页')}</span></div>
+              <HarnessThemePreview theme={buildHarnessTheme(withBackground && backgroundRef !== null)} />
+              {/* 这一项与外壳的「按钮与输入框不透明度」是同一个值：改完点同步即可带去 DSH。 */}
               <label className="range-field">
-                <span><strong>{t('主界面不透明度')}</strong><small>{overlayOpacity}%</small></span>
+                <span><strong>{t('按钮与输入框不透明度')}</strong><small>{card.controlOpacity}%</small></span>
                 <input
                   type="range"
-                  min="30"
+                  min="40"
                   max="100"
                   step="1"
-                  value={overlayOpacity}
-                  onChange={event => setOverlayOpacity(Number(event.target.value))}
+                  value={card.controlOpacity}
+                  onChange={event => updateCard({ ...card, controlOpacity: Number(event.target.value) })}
                 />
               </label>
-              <label className="range-field">
-                <span><strong>{t('侧边栏不透明度')}</strong><small>{sidebarOpacity}%</small></span>
+              {!showBackground && cardError}
+              {/*
+                * 遮住背景的面板、左侧栏与右侧面板分开调：正文面板要够实才读得清，
+                * 左右两栏可以更透，且各调各的——左栏是导航，右栏承载正文。
+                */}
+              <div className="appearance-range-grid">
+                <label className="range-field">
+                  <span><strong>{t('主界面不透明度')}</strong><small>{overlayOpacity}%</small></span>
+                  <input
+                    type="range"
+                    min="30"
+                    max="100"
+                    step="1"
+                    value={overlayOpacity}
+                    onChange={event => setOverlayOpacity(Number(event.target.value))}
+                  />
+                </label>
+                <label className="range-field">
+                  <span><strong>{t('侧边栏不透明度')}</strong><small>{sidebarOpacity}%</small></span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={sidebarOpacity}
+                    onChange={event => setSidebarOpacity(Number(event.target.value))}
+                  />
+                </label>
+                <label className="range-field">
+                  <span><strong>{t('右侧面板不透明度')}</strong><small>{rightPanelOpacity}%</small></span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={rightPanelOpacity}
+                    onChange={event => setRightPanelOpacity(Number(event.target.value))}
+                  />
+                </label>
+              </div>
+              <label className="toggle-row">
+                <span>
+                  <strong>{t('同时同步边框光效')}</strong>
+                  <small>{t('将所选的呼吸/流光模式、光效强度与节奏同步到对话页代码块与输入框')}</small>
+                </span>
                 <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="1"
-                  value={sidebarOpacity}
-                  onChange={event => setSidebarOpacity(Number(event.target.value))}
+                  type="checkbox"
+                  role="switch"
+                  checked={syncBorderGlow}
+                  onChange={event => {
+                    triggerHaptic('light')
+                    setSyncBorderGlow(event.target.checked)
+                  }}
                 />
               </label>
-              <label className="range-field">
-                <span><strong>{t('右侧面板不透明度')}</strong><small>{rightPanelOpacity}%</small></span>
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="1"
-                  value={rightPanelOpacity}
-                  onChange={event => setRightPanelOpacity(Number(event.target.value))}
-                />
-              </label>
+              <small className="appearance-hint">{t('开启「同时同步背景」后，调低不透明度才能透出背景')}</small>
+              <button type="button" className="compact-button" onClick={() => void sync()} disabled={syncing}>{t('同步当前主题到对话页')}</button>
+              <button type="button" className="compact-button" onClick={() => void unsync()} disabled={syncing}>{t('恢复对话页默认主题')}</button>
+              <p>{syncRecord ? `${t('上次同步')} ${new Date(syncRecord.syncedAt).toLocaleString()}` : t('还没有同步过')}</p>
+              {syncMessage && <p role="status">{t(syncMessage)}</p>}
             </div>
-            <small className="appearance-hint">{t('开启「同时同步背景」后，调低不透明度才能透出背景')}</small>
-            <button type="button" className="compact-button" onClick={() => void sync()} disabled={syncing}>{t('同步当前主题到对话页')}</button>
-            <button type="button" className="compact-button" onClick={() => void unsync()} disabled={syncing}>{t('恢复对话页默认主题')}</button>
-            <p>{syncRecord ? `${t('上次同步')} ${new Date(syncRecord.syncedAt).toLocaleString()}` : t('还没有同步过')}</p>
-            {syncMessage && <p role="status">{t(syncMessage)}</p>}
-          </div>
+          </section>
+        </>
       )}
-    </section>
+    </>
   )
 }

@@ -31,9 +31,9 @@ interface OnboardingProps {
  * 它们要开着 Harness 才有意义，塞进首次配置只会让一个本来能跳过的小窗口变成账号页。
  */
 const STEPS = [
-  { id: 'free', title: '免费声明', icon: Gift },
-  { id: 'model', title: '配置模型', icon: KeyRound },
-  { id: 'runtime', title: '安装运行环境', icon: Blocks },
+  { id: 'free', title: '免费声明', shortLabel: '1 · 声明', icon: Gift },
+  { id: 'model', title: '配置模型', shortLabel: '2 · 模型', icon: KeyRound },
+  { id: 'runtime', title: '安装运行环境', shortLabel: '3 · 环境', icon: Blocks },
 ] as const
 
 /**
@@ -135,9 +135,11 @@ export function Onboarding({
     <div className="dialog-backdrop" role="presentation">
       <div className="dialog onboarding-dialog" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
         <button className="dialog-close" type="button" aria-label={t("跳过引导")} onClick={onDone} disabled={saving}><X size={19} /></button>
-        <span className="onboarding-step-dots" aria-label={t("步骤 ") + (step + 1) + ' / ' + STEPS.length}>
+        <span className="onboarding-step-dots onboarding-roadmap" aria-label={t("步骤 ") + (step + 1) + ' / ' + STEPS.length}>
           {STEPS.map((s, index) => (
-            <span key={s.id} className={index === step ? 'active' : index < step ? 'done' : ''} />
+            <span key={s.id} className={index === step ? 'active' : index < step ? 'done' : ''}>
+              <small>{t(s.shortLabel)}</small>
+            </span>
           ))}
         </span>
         {(() => {
@@ -145,7 +147,7 @@ export function Onboarding({
           return (
             <>
               <div key={STEPS[step].id} className="onboarding-step-pane" data-step-dir={stepDir}>
-                {step === 0 && <WhaleWelcomeChip />}
+                <WhaleWelcomeChip step={step} />
                 <h2 id="onboarding-title" className="onboarding-title"><Icon size={22} />{t(STEPS[step].title)}</h2>
                 {step === 0 && (
                   <div className="onboarding-body onboarding-free">
@@ -201,6 +203,10 @@ export function Onboarding({
                     <p className="onboarding-status">{t("这一页只配置 API Key，其它设置装好后按需调整。")}</p>
                     {/* 用第三方接口的人不该在这一步卡住：告诉他们去哪儿配。 */}
                     <p className="onboarding-status">{t("用第三方接口？这步可以跳过，装好环境后在「设置 → 模型供应商 → 自定义供应商」里填 Base URL 与密钥。")}</p>
+                    <details className="novice-details">
+                      <summary>{t("第一次用 AI？没有 API Key 怎么办？")}</summary>
+                      <p>{t("完全不用担心！API Key 是按量计费的接口密钥。如果你想先免费体验聊天，直接点下方「下一步」跳过即可，装好运行环境进入对话后再登录 DeepSeek 账号就能开始聊。")}</p>
+                    </details>
                     </fieldset>
                   </form>
                 )}

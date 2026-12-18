@@ -111,14 +111,12 @@ class MobileAuthPreloadTest {
         Files.createDirectories(target.parent)
         Files.write(target, "old-signal".toByteArray())
 
-        MobileAuthPreload.installTurnSignal(root.toFile()) { ByteArrayInputStream("new-signal".toByteArray()) }
+        refresh(root, "new-signal")
         assertArrayEquals("new-signal".toByteArray(), Files.readAllBytes(target))
-        assertThrows(RuntimeFailure::class.java) {
-            MobileAuthPreload.installTurnSignal(root.toFile()) { throw IllegalStateException("asset unavailable") }
-        }
+        assertEquals(listOf("turn-signal"), refresh(root, "second", MobileAuthPreload.TURN_SIGNAL_ASSET_PATH))
         assertArrayEquals("new-signal".toByteArray(), Files.readAllBytes(target))
         Files.newDirectoryStream(target.parent).use { entries ->
-            assertEquals(listOf(target), entries.toList())
+            assertTrue(entries.none { it.fileName.toString().startsWith(".dsh-mobile-support.") })
         }
     }
 
@@ -133,9 +131,7 @@ class MobileAuthPreloadTest {
             assumeNoException(failure)
         }
 
-        assertThrows(RuntimeFailure::class.java) {
-            MobileAuthPreload.installTurnSignal(root.toFile()) { ByteArrayInputStream("signal".toByteArray()) }
-        }
+        assertTrue("turn-signal" in refresh(root, "signal"))
         Files.newDirectoryStream(outside).use { assertTrue(it.none()) }
     }
 
@@ -147,9 +143,13 @@ class MobileAuthPreloadTest {
         Files.createDirectories(guardTarget.parent)
         Files.write(indexTarget, "old-index".toByteArray())
 
-        MobileAuthPreload.installPtyGuard(root.toFile()) { ByteArrayInputStream("new-pty-guard".toByteArray()) }
-        MobileAuthPreload.installDevicePluginIndex(root.toFile()) { ByteArrayInputStream("new-index".toByteArray()) }
+        val failures = mutableListOf<String>()
+        MobileAuthPreload.refreshDevicePlugin(root.toFile(), { asset ->
+            val text = if (asset == MobileAuthPreload.PTY_GUARD_ASSET_PATH) "new-pty-guard" else "new-index"
+            ByteArrayInputStream(text.toByteArray())
+        }) { failures += it }
 
+        assertTrue(failures.isEmpty())
         assertArrayEquals("new-pty-guard".toByteArray(), Files.readAllBytes(guardTarget))
         assertArrayEquals("new-index".toByteArray(), Files.readAllBytes(indexTarget))
     }
@@ -197,6 +197,66 @@ class MobileAuthPreloadTest {
         Files.write(metadata, """{"name":"@deepseek-ai/dsh-app-boot","version":"0.3.0"}""".toByteArray())
         MobileAuthPreload.installDshAppBootCompat(root.toFile(), original.size, digest) { error("new version") }
         assertArrayEquals(original, Files.readAllBytes(target))
+    }
+
+    @Test
+    fun refreshesInstalledCompanionHandoffAndPreservesItOnReadFailure() {
+        val root = runtimeRoot()
+        val target = root.resolve(MobileAuthPreload.COMPANION_HANDOFF_GUEST_PATH.removePrefix("/"))
+        Files.createDirectories(target.parent)
+        Files.write(target, "old-handoff".toByteArray())
+
+        assertTrue(refresh(root, "new-handoff").isEmpty())
+        assertArrayEquals("new-handoff".toByteArray(), Files.readAllBytes(target))
+        assertEquals(listOf("companion-handoff"), refresh(root, "second", MobileAuthPreload.COMPANION_HANDOFF_ASSET_PATH))
+        assertArrayEquals("new-handoff".toByteArray(), Files.readAllBytes(target))
+    }
+
+    @Test
+    fun reportsEachMissingModuleAndPublishesTheWholePluginOnlyAfterRetry() = with(MobileAuthPreload) {
+        val root = runtimeRoot()
+        val directory = root.resolve(DEVICE_PLUGIN_PACKAGE_GUEST_PATH.removePrefix("/")).parent
+        Files.createDirectories(directory.resolve("lib"))
+        assertTrue(refresh(root, "first").isEmpty())
+        val errors = refresh(root, "second", COMPANION_SHELL_ASSET_PATH, COMPANION_CLIENT_ASSET_PATH)
+        assertEquals(listOf("companion-shell", "companion-client"), errors)
+        val paths = listOf("lib/turn-signal.js", "lib/rpc.mjs", "lib/shell.mjs", "lib/companion-client.js", "lib/index.js", "package.json")
+        paths.forEach { assertEquals("first", directory.resolve(it).toFile().readText()) }
+        assertTrue(refresh(root, "second").isEmpty())
+        paths.forEach { assertEquals("second", directory.resolve(it).toFile().readText()) }
+    }
+
+    @Test
+    fun rollsBackPublishedModulesWhenATargetChangesAfterValidation() = with(MobileAuthPreload) {
+        val root = runtimeRoot()
+        val directory = root.resolve(DEVICE_PLUGIN_PACKAGE_GUEST_PATH.removePrefix("/")).parent
+        val lib = Files.createDirectories(directory.resolve("lib"))
+        val blocked = lib.resolve("shell.mjs")
+        Files.write(lib.resolve("turn-signal.js"), "first".toByteArray())
+        Files.write(lib.resolve("index.js"), "first".toByteArray())
+        val errors = mutableListOf<String>()
+        refreshDevicePlugin(root.toFile(), { asset ->
+            // 最后一次读取时阻塞前面已校验的目标，模拟发布期间的文件系统变化。
+            if (asset == DEVICE_PLUGIN_PACKAGE_ASSET_PATH) Files.createDirectory(blocked)
+            ByteArrayInputStream("second".toByteArray())
+        }) { errors += it }
+        assertEquals(listOf("companion-shell"), errors)
+        assertEquals("first", lib.resolve("turn-signal.js").toFile().readText())
+        assertEquals("first", lib.resolve("index.js").toFile().readText())
+        assertTrue(Files.notExists(lib.resolve("rpc.mjs")))
+        assertTrue(Files.notExists(directory.resolve("package.json")))
+        Files.delete(blocked)
+        assertTrue(refresh(root, "second").isEmpty())
+        assertEquals("second", blocked.toFile().readText())
+    }
+
+    private fun refresh(root: Path, value: String, vararg missing: String): List<String> {
+        val failures = mutableListOf<String>()
+        MobileAuthPreload.refreshDevicePlugin(root.toFile(), { asset ->
+            if (asset in missing) error("模拟资源缺失")
+            ByteArrayInputStream(value.toByteArray())
+        }) { failures += it }
+        return failures
     }
 
     private fun runtimeRoot(): Path {

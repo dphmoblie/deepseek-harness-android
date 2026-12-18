@@ -130,6 +130,19 @@ export const bridge = {
   setAccessibilityAutomationRuntime: vi.fn(),
   getAccessibilityAutomationRuns: vi.fn(),
   // 无障碍控制台第三批（规则读写）：名单里少一条，用到它的界面同样会在 effect 阶段抛错。
+  listAccessibilityAutomationPackages: vi.fn(),
+  listAutomationWorkflows: vi.fn(),
+  getAutomationWorkflow: vi.fn(),
+  saveAutomationWorkflow: vi.fn(),
+  deleteAutomationWorkflow: vi.fn(),
+  startVirtualScreenRecording: vi.fn(),
+  stopVirtualScreenRecording: vi.fn(),
+  getVirtualScreenRecordingState: vi.fn(),
+  runAutomationWorkflow: vi.fn(),
+  pauseAutomationWorkflow: vi.fn(),
+  resumeAutomationWorkflow: vi.fn(),
+  stopAutomationWorkflow: vi.fn(),
+  getAutomationWorkflowRunState: vi.fn(),
   getAccessibilityAutomationRules: vi.fn(),
   testAccessibilityAutomationRule: vi.fn(),
   setAccessibilityAutomationRuleEnabled: vi.fn(),
@@ -142,7 +155,10 @@ export const bridge = {
   openAccessibilitySettings: vi.fn(),
   getKeepAliveState: vi.fn(),
   getOverlayBallState: vi.fn(),
+  getSystemAssistantState: vi.fn(),
+  openSystemAssistantSettings: vi.fn(),
   setOverlayBallEnabled: vi.fn(),
+  setOverlayBallAppearance: vi.fn(),
   openOverlaySettings: vi.fn(),
   getMailboxState: vi.fn(),
   listManagedFiles: vi.fn(),
@@ -239,6 +255,8 @@ export const bridge = {
   listModelCatalog: vi.fn(),
   getDiagnosticLogState: vi.fn(),
   readDiagnosticLog: vi.fn(),
+  readIncidentLog: vi.fn(),
+  recordClientDiagnostic: vi.fn(),
   setDiagnosticLogSettings: vi.fn(),
   shareDiagnosticLog: vi.fn(),
   shareRuntimeWorkspace: vi.fn(),
@@ -484,6 +502,53 @@ export function beforeEachAppTest(): void {
   }))
   // 运行记录默认「服务没连上、什么都没读到」：界面必须能在这个状态下如实说明，而不是显示成空列表。
   bridge.getAccessibilityAutomationRuns.mockResolvedValue({ connected: false, limit: 50, dropped: 0, runs: [], blocked: [] })
+  // 自动化候选包清单与工作流默认空态：与真机首次打开「运行控制与规则」一致。
+  bridge.listAccessibilityAutomationPackages.mockResolvedValue({
+    packages: [],
+    rulePackages: [],
+    workflowPackages: [],
+    activeVirtualScreenPackage: null,
+  })
+  bridge.listAutomationWorkflows.mockResolvedValue({ workflows: [], corruptCount: 0 })
+  bridge.getAutomationWorkflow.mockResolvedValue({ workflow: null })
+  bridge.saveAutomationWorkflow.mockImplementation((options: { workflow: unknown }) => Promise.resolve({ workflow: options.workflow }))
+  bridge.deleteAutomationWorkflow.mockResolvedValue({ deleted: true })
+  const idleRecordingState = {
+    active: false,
+    recordingId: null,
+    sessionId: null,
+    packageName: null,
+    componentName: null,
+    workflowName: null,
+    startedAtMs: null,
+    stepCount: 0,
+    pendingOcrCount: 0,
+    ocrAvailable: true,
+    ocrEngine: 'mlkit_chinese',
+    lastStepSummary: null,
+    lastFinishedWorkflowId: null,
+    steps: [],
+  }
+  bridge.getVirtualScreenRecordingState.mockResolvedValue({ ...idleRecordingState })
+  bridge.startVirtualScreenRecording.mockResolvedValue({ ...idleRecordingState, active: true })
+  bridge.stopVirtualScreenRecording.mockResolvedValue({ ...idleRecordingState, workflow: null, saved: false })
+  const idleRunState = {
+    active: false,
+    workflowId: null,
+    status: 'idle' as const,
+    startedAtMs: null,
+    finishedAtMs: null,
+    startFromStepIndex: null,
+    currentStepIndex: null,
+    lastErrorCode: null,
+    lastErrorMessage: null,
+    steps: [],
+  }
+  bridge.getAutomationWorkflowRunState.mockResolvedValue({ ...idleRunState })
+  bridge.runAutomationWorkflow.mockResolvedValue({ ...idleRunState, active: true, status: 'running' as const })
+  bridge.pauseAutomationWorkflow.mockResolvedValue({ ...idleRunState, active: true, status: 'paused' as const })
+  bridge.resumeAutomationWorkflow.mockResolvedValue({ ...idleRunState, active: true, status: 'running' as const })
+  bridge.stopAutomationWorkflow.mockResolvedValue({ ...idleRunState, status: 'cancelled' as const })
   // 规则默认「这个包不在白名单、还没有规则」：界面要能在这个状态下说明「规则不会被执行」。
   bridge.testAccessibilityAutomationRule.mockResolvedValue({ code: 'UNAVAILABLE' })
   bridge.getAccessibilityAutomationRules.mockResolvedValue({
@@ -581,8 +646,32 @@ export function beforeEachAppTest(): void {
     },
   }))
   // 默认已授予「显示在其他应用上层」权限：与用例无关的测试不该被一个禁用开关影响。
-  bridge.getOverlayBallState.mockResolvedValue({ enabled: false, canDrawOverlays: true, serviceActive: false })
-  bridge.setOverlayBallEnabled.mockImplementation((enabled: boolean) => Promise.resolve({ enabled, canDrawOverlays: true, serviceActive: enabled }))
+  bridge.getOverlayBallState.mockResolvedValue({
+    enabled: false,
+    canDrawOverlays: true,
+    serviceActive: false,
+    edgeStyle: 'whale-peek',
+    ballSize: 'standard',
+    completionMode: 'whale-line',
+  })
+  bridge.getSystemAssistantState.mockReset().mockResolvedValue('other')
+  bridge.openSystemAssistantSettings.mockReset().mockResolvedValue(undefined)
+  bridge.setOverlayBallEnabled.mockImplementation((enabled: boolean) => Promise.resolve({
+    enabled,
+    canDrawOverlays: true,
+    serviceActive: enabled,
+    edgeStyle: 'whale-peek',
+    ballSize: 'standard',
+    completionMode: 'whale-line',
+  }))
+  bridge.setOverlayBallAppearance.mockImplementation((update: Record<string, string>) => Promise.resolve({
+    enabled: true,
+    canDrawOverlays: true,
+    serviceActive: true,
+    edgeStyle: update.edgeStyle ?? 'whale-peek',
+    ballSize: update.ballSize ?? 'standard',
+    completionMode: update.completionMode ?? 'whale-line',
+  }))
   bridge.openOverlaySettings.mockResolvedValue(undefined)
   // 默认投递区不可用（未授予「所有文件访问」）：与真机首次安装后的状态一致。
   bridge.getMailboxState.mockResolvedValue({ ...unavailableMailbox })
@@ -809,6 +898,13 @@ export function beforeEachAppTest(): void {
     totalBytes: 4096,
     truncated: false,
   })
+  bridge.readIncidentLog.mockResolvedValue({
+    text: '',
+    maxBytes: 64 * 1024,
+    totalBytes: 0,
+    truncated: false,
+  })
+  bridge.recordClientDiagnostic.mockResolvedValue(undefined)
   bridge.setDiagnosticLogSettings.mockImplementation((enabled: boolean, retentionDays: number, includeHarnessLog: boolean) =>
     Promise.resolve({ ...diagnostic, enabled, retentionDays, includeHarnessLog }))
   bridge.clearDiagnosticLog.mockResolvedValue({ ...diagnostic })

@@ -82,6 +82,8 @@ class DeepSeekAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        automationRuntimeCache = null
+        automationEnabled = AutomationControlPolicy.admits(automationRuntime())
         serviceRef.set(this)
         // 新连接 = 新的事件时间基准。上一次连接的动作时间戳/配额/指纹留着会让刚连上的服务被"冷却中"挡住。
         automationGate.reset()
@@ -152,6 +154,16 @@ class DeepSeekAccessibilityService : AccessibilityService() {
 
     internal fun allowLockscreenAndBurst(): Boolean =
         HighRiskPermissionStore.status(this).isAllowed(HighRiskCategory.ACCESSIBILITY_LOCKSCREEN_BURST)
+
+    internal fun workflowRoot(displayId: Int, expectedPackage: String): AccessibilityNodeInfo? {
+        if (isLockedOrScreenOff() || !AccessibilityAutomationStore.packageAllowed(this, expectedPackage)) return null
+        val root = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) displayWindowRoot(displayId)
+            else if (displayId == 0) rootInActiveWindow else null
+        if (root == null) return null
+        if (root.packageName?.toString() == expectedPackage && selfPrivilegeGuardReason(root) == null && !containsSensitiveWindow(root)) return root
+        root.recycle()
+        return null
+    }
 
     private fun executeChecked(command: String, param: String): DeviceCommandResult {
         val now = SystemClock.elapsedRealtime()
@@ -1329,7 +1341,7 @@ class DeepSeekAccessibilityService : AccessibilityService() {
      * 默认关闭，且不落盘：无障碍服务是常驻的，一个进程里第一次连接时不应该在用户还没看过规则的情况下
      * 就开始点界面。这个开关是**会话级**的，进程重启后回到关闭状态。
      */
-    private var automationEnabled = false
+    @Volatile private var automationEnabled = false
 
     /**
      * 用户在设置页按下的总开关（[AutomationRuntime.OFF]/[RUNNING]/[PAUSED]）。
@@ -1409,7 +1421,7 @@ class DeepSeekAccessibilityService : AccessibilityService() {
      * 每一次事件都是「同步评估一次」，没有队列、没有重试：事件太密时前面的层会把它丢掉。
      */
     private fun handleAutomationEvent(event: AccessibilityEvent, nowMs: Long) {
-        // 两道开关都要开：`automationEnabled` 由 `automationRules` 命令点亮，运行态是用户在设置页按下的。
+        // 服务开关与运行态同时校验，设置页的启停与服务重连均同步该开关。
         // 总开关默认 OFF，所以进程起来后第一次事件会读一次盘（缓存住），读不到就是关闭：fail-closed。
         if (!automationEnabled || !AutomationControlPolicy.admits(automationRuntime())) return
         val eventPackage = event.packageName?.toString().orEmpty()
@@ -1650,7 +1662,6 @@ class DeepSeekAccessibilityService : AccessibilityService() {
             return failure("AUTOMATION_RULES_PACKAGE_INVALID", "包名不合法：$requested")
         }
         if (!AccessibilityAutomationStore.packageAllowed(this, requested)) {
-            automationEnabled = false
             return failure("AUTOMATION_RULES_PACKAGE_DENIED", "应用 $requested 不在无障碍自动化白名单内")
         }
         val read = AutomationRuleStore.readPackage(AutomationRulePreferences.from(this), requested)
@@ -1803,14 +1814,12 @@ class DeepSeekAccessibilityService : AccessibilityService() {
      * 状态真源在偏好文件里，这里读**落盘后**的结果再刷新缓存，避免出现「内存说开着、盘上还关着」。
      * 暂停与紧急停止**都不调 `disableSelf()`**：那会把用户在系统设置里开的无障碍服务一起关掉，
      * 连带停掉副屏节点树与悬浮球菜单项——关服务是另一件事，界面必须分开表达。
-     * 关到不放行时顺手清掉设备桥那一道会话开关：否则暂停之后旧事件还会走完整个评估链才被拦。
+     * 用户启停与服务闸门使用同一个运行态，暂停后的旧事件会在入口被拦住。
      */
     internal fun applyAutomationRuntime(action: AutomationControlAction): AutomationRuntime {
         val next = AutomationControlStore.apply(this, action)
         automationRuntimeCache = next
-        if (!AutomationControlPolicy.admits(next)) {
-            automationEnabled = false
-        }
+        automationEnabled = AutomationControlPolicy.admits(next)
         return next
     }
 

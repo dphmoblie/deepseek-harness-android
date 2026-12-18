@@ -1,5 +1,14 @@
 import { validatePluginRequest } from './plugins'
+import {
+  assertAutomationWorkflowInput,
+  assertRunAutomationWorkflowOptions,
+  assertStartVirtualScreenRecordingOptions,
+  assertStopVirtualScreenRecordingOptions,
+  assertWorkflowId,
+  assertWorkflowWriteMode,
+} from './workflows'
 import { readBackgroundState, saveBackgroundState } from '../backgroundRef'
+import { clearClientIncidents, formatClientIncidentsText, getClientIncidentCount } from '../clientDiagnostics'
 import { isLanguage } from '../i18n'
 import type {
   AppUpdateInstallPermission,
@@ -491,6 +500,51 @@ export function createBrowserBridge(): RuntimeBridge {
       if (packageName !== undefined) return Promise.reject(new Error('浏览器预览不支持按应用查询自动化运行记录'))
       return Promise.resolve({ connected: false, limit: 50, dropped: 0, runs: [], blocked: [] })
     },
+    listAccessibilityAutomationPackages: () => {
+      const candidates = accessibility.allowedPackages
+        .filter(name => !accessibility.alwaysAllowedPackages.includes(name))
+        .sort()
+      return Promise.resolve({
+        packages: candidates,
+        rulePackages: [],
+        workflowPackages: [],
+        activeVirtualScreenPackage: null,
+      })
+    },
+    listAutomationWorkflows: options => Promise.resolve().then(() => {
+      if (options?.packageName !== undefined) assertAccessibilityPackageName(options.packageName)
+      throw new Error('浏览器预览没有自动化工作流存储')
+    }),
+    getAutomationWorkflow: ({ workflowId }) => Promise.resolve().then(() => {
+      assertWorkflowId(workflowId)
+      throw new Error('浏览器预览没有自动化工作流存储')
+    }),
+    saveAutomationWorkflow: ({ mode, workflow }) => Promise.resolve().then(() => {
+      assertWorkflowWriteMode(mode)
+      assertAutomationWorkflowInput(workflow)
+      throw new Error('浏览器预览不支持保存自动化工作流')
+    }),
+    deleteAutomationWorkflow: ({ workflowId }) => Promise.resolve().then(() => {
+      assertWorkflowId(workflowId)
+      throw new Error('浏览器预览不支持删除自动化工作流')
+    }),
+    startVirtualScreenRecording: options => Promise.resolve().then(() => {
+      assertStartVirtualScreenRecordingOptions(options)
+      throw new Error('副屏操作录制需要 Android 10 以上设备与 Shizuku')
+    }),
+    stopVirtualScreenRecording: options => Promise.resolve().then(() => {
+      assertStopVirtualScreenRecordingOptions(options)
+      throw new Error('副屏操作录制需要 Android 10 以上设备与 Shizuku')
+    }),
+    getVirtualScreenRecordingState: () => Promise.reject(new Error('副屏操作录制需要 Android 10 以上设备与 Shizuku')),
+    runAutomationWorkflow: options => Promise.resolve().then(() => {
+      assertRunAutomationWorkflowOptions(options)
+      throw new Error('浏览器预览不支持执行自动化工作流')
+    }),
+    pauseAutomationWorkflow: () => Promise.reject(new Error('浏览器预览不支持控制自动化工作流')),
+    resumeAutomationWorkflow: () => Promise.reject(new Error('浏览器预览不支持控制自动化工作流')),
+    stopAutomationWorkflow: () => Promise.reject(new Error('浏览器预览不支持控制自动化工作流')),
+    getAutomationWorkflowRunState: () => Promise.reject(new Error('浏览器预览不支持读取工作流执行状态')),
     /*
      * 规则存储在 Android 侧的偏好文件里，浏览器预览没有对应物：如实拒绝，**不**回一份空列表——
      * 「0 条规则」会被界面显示成「你还没有规则」，而真相是「这里读不到任何规则」。
@@ -621,13 +675,19 @@ export function createBrowserBridge(): RuntimeBridge {
     openNotificationSettings: (): Promise<void> => Promise.resolve(),
     openPromotedNotificationSettings: (): Promise<void> => Promise.resolve(),
     openApplicationSettings: (): Promise<void> => Promise.resolve(),
+    getSystemAssistantState: () => Promise.resolve('browser' as const),
+    openSystemAssistantSettings: () => Promise.reject(new Error('系统智能助理仅在安卓设备上可用')),
     // 浏览器预览没有系统悬浮窗：始终报告未开启且无权限，界面据此隐藏入口。
     getOverlayBallState: (): Promise<OverlayBallState> => Promise.resolve({
       enabled: false,
       canDrawOverlays: false,
       serviceActive: false,
+      edgeStyle: 'whale-peek',
+      ballSize: 'standard',
+      completionMode: 'whale-line',
     }),
     setOverlayBallEnabled: () => Promise.reject(new Error('悬浮球仅在安卓设备上可用')),
+    setOverlayBallAppearance: () => Promise.reject(new Error('悬浮球仅在安卓设备上可用')),
     // 浏览器里没有可跳转的系统设置页；静默无操作，不抛错以免打断预览。
     openOverlaySettings: (): Promise<void> => Promise.resolve(),
     /**
@@ -865,7 +925,10 @@ export function createBrowserBridge(): RuntimeBridge {
     openAppUpdateInstallSettings: (): Promise<void> => Promise.reject(new Error('浏览器模式下不能打开安装授权页面')),
     getAppUpdateInstallPermission: (): Promise<AppUpdateInstallPermission> => Promise.resolve({ granted: false }),
     // 浏览器预览没有原生诊断日志：保持关闭且不可导出，避免给出「已经采集到东西」的错觉。
-    getDiagnosticLogState: (): Promise<DiagnosticLogState> => Promise.resolve({ ...diagnosticState }),
+    getDiagnosticLogState: (): Promise<DiagnosticLogState> => Promise.resolve({
+      ...diagnosticState,
+      incidentLogAvailable: getClientIncidentCount() > 0,
+    }),
     // 同理，预览里没有可查看的正文；返回空窗口而不是编造几条假记录。
     readDiagnosticLog: (options): Promise<DiagnosticLogText> => Promise.resolve({
       text: '',
@@ -873,6 +936,18 @@ export function createBrowserBridge(): RuntimeBridge {
       totalBytes: diagnosticState.totalBytes,
       truncated: false,
     }),
+    readIncidentLog: (options): Promise<DiagnosticLogText> => {
+      const maxBytes = options?.maxBytes === 256 * 1024 ? 256 * 1024 : 64 * 1024
+      const fullText = formatClientIncidentsText(256 * 1024)
+      const text = formatClientIncidentsText(maxBytes)
+      return Promise.resolve({
+        text,
+        maxBytes,
+        totalBytes: fullText.length,
+        truncated: fullText.length > maxBytes,
+      })
+    },
+    recordClientDiagnostic: (): Promise<void> => Promise.resolve(),
     setDiagnosticLogSettings: (enabled: boolean, retentionDays: number, includeHarnessLog: boolean) => {
       diagnosticState = { ...diagnosticState, enabled, retentionDays, includeHarnessLog }
       return Promise.resolve({ ...diagnosticState })
@@ -885,7 +960,8 @@ export function createBrowserBridge(): RuntimeBridge {
     deleteRuntimeWorkspaceFile: () => Promise.reject(new Error('浏览器预览不支持删除运行时文件')),
     externalFileAction: () => Promise.reject(new Error('浏览器预览不支持分享或打开外部文件')),
     clearDiagnosticLog: () => {
-      diagnosticState = { ...diagnosticState, fileCount: 0, totalBytes: 0, lastEntryAtMillis: 0 }
+      clearClientIncidents()
+      diagnosticState = { ...diagnosticState, fileCount: 0, totalBytes: 0, lastEntryAtMillis: 0, incidentLogAvailable: false }
       return Promise.resolve({ ...diagnosticState })
     },
     // 浏览器预览里 downloadAppUpdate 直接拒绝（不能下载安装包），所以这条通道永远不会有事件；

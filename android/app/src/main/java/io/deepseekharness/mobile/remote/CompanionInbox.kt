@@ -10,6 +10,7 @@ import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 
@@ -49,8 +50,14 @@ internal class CompanionInbox(private val root: Path) {
                     while (buffer.hasRemaining()) channel.write(buffer)
                     channel.force(true)
                 }
-                // 在 Android 应用私有目录内发布完整文件。若同名文件已经存在，原子创建会失败。
-                Files.createLink(root.resolve(relativePath), temporary)
+                val target = root.resolve(relativePath)
+                // 收件区只有本进程写入。原子移动对同名文件的行为依赖文件系统，检查和发布须共用进程级锁。
+                synchronized(PUBLISH_LOCK) {
+                    if (!Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
+                        throw FileAlreadyExistsException(relativePath)
+                    }
+                    Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE)
+                }
             } finally {
                 runCatching { Files.deleteIfExists(temporary) }
             }
@@ -72,6 +79,7 @@ internal class CompanionInbox(private val root: Path) {
                 !value.equals("desktop.ini", ignoreCase = true) && value.toByteArray(Charsets.UTF_8).size <= 240
 
         private const val MAX_BYTES = 64 * 1024
+        private val PUBLISH_LOCK = Any()
         private val FILE_NAME = Regex("^[\\p{L}\\p{N}][\\p{L}\\p{N} ._-]{0,95}\\.(txt|md|json|csv)$", RegexOption.IGNORE_CASE)
         private val RESERVED_NAME = Regex("^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])\\..*$", RegexOption.IGNORE_CASE)
         private val DIGEST = Regex("^[a-fA-F0-9]{64}$")

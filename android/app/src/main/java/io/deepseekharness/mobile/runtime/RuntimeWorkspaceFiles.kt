@@ -3,8 +3,11 @@
 import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.IOException
-import java.nio.channels.Channels
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.channels.Channels
+import java.nio.channels.FileChannel
+import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
@@ -15,6 +18,10 @@ import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.MessageDigest
+import java.util.UUID
 
 /** Restricts host-side access to ordinary files below the selected guest directory. */
 class RuntimeWorkspaceFiles internal constructor(
@@ -30,6 +37,8 @@ class RuntimeWorkspaceFiles internal constructor(
 
     /** 受限工作区文本快照，正文只在调用方明确请求时读取。 */
     data class TextSnapshot(val relativePath: String, val bytes: Int, val sha256: String, val content: String)
+
+    data class TextReplacement(val bytes: Int, val sha256: String)
 
     fun list(maxFiles: Int = 100, maxDepth: Int = 6): Snapshot =
         list(relativeDirectory = "", maxFiles = maxFiles, maxDepth = maxDepth) { _, _ -> true }
@@ -92,7 +101,11 @@ class RuntimeWorkspaceFiles internal constructor(
         return Snapshot(sorted.take(limit), sorted.size > limit)
     }
 
-    internal fun <T> withFile(relative: String, action: (SecureDirectoryStream<Path>, Path, BasicFileAttributes) -> T): T {
+    internal fun <T> withFile(
+        relative: String,
+        missing: () -> Nothing = { throw RuntimeFailure("WORKSPACE_FILE_UNAVAILABLE", "工作区文件不可用") },
+        action: (SecureDirectoryStream<Path>, Path, BasicFileAttributes) -> T,
+    ): T {
         if (!isValidRelativePath(relative)) {
             throw RuntimeFailure("WORKSPACE_PATH_INVALID", "工作区文件路径无效")
         }
@@ -102,13 +115,13 @@ class RuntimeWorkspaceFiles internal constructor(
             if (index < names.lastIndex) {
                 return parent.newDirectoryStream(name, LinkOption.NOFOLLOW_LINKS).use { visit(it, index + 1) }
             }
-            val attributes = attributesNoFollow(parent, name)
-            if (attributes == null || !attributes.isRegularFile) {
+            val attributes = attributesNoFollow(parent, name) ?: missing()
+            if (!attributes.isRegularFile) {
                 throw RuntimeFailure("WORKSPACE_FILE_UNAVAILABLE", "工作区文件不可用")
             }
             return action(parent, name, attributes)
         }
-        return withWorkspace({ throw RuntimeFailure("WORKSPACE_FILE_UNAVAILABLE", "工作区文件不可用") }) {
+        return withWorkspace(missing) {
             visit(it, 0)
         }
     }
@@ -121,41 +134,121 @@ class RuntimeWorkspaceFiles internal constructor(
      */
     internal fun readText(relative: String, maxBytes: Int = MAX_REMOTE_TEXT_BYTES): TextSnapshot =
         withFile(relative) { parent, name, attributes ->
-            if (attributes.size() > maxBytes) {
-                throw RuntimeFailure("WORKSPACE_FILE_TOO_LARGE", "工作区文件超过读取上限")
-            }
-            val bytes = Channels.newInputStream(
-                parent.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)),
-            ).use { input ->
-                val output = java.io.ByteArrayOutputStream(attributes.size().toInt().coerceAtMost(maxBytes))
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    output.write(buffer, 0, count)
-                    if (output.size() > maxBytes) {
-                        throw RuntimeFailure("WORKSPACE_FILE_TOO_LARGE", "工作区文件超过读取上限")
-                    }
-                }
-                output.toByteArray()
-            }
-            if (bytes.any { it == 0.toByte() }) {
-                throw RuntimeFailure("WORKSPACE_FILE_TYPE_UNSUPPORTED", "工作区文件不是文本")
-            }
-            val content = try {
-                Charsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes))
-                    .toString()
-            } catch (error: java.nio.charset.CharacterCodingException) {
-                throw RuntimeFailure("WORKSPACE_FILE_ENCODING_UNSUPPORTED", "工作区文件不是有效的 UTF-8 文本", error)
-            }
-            val digest = java.security.MessageDigest.getInstance("SHA-256")
-                .digest(bytes)
-                .joinToString("") { byte -> "%02x".format(byte) }
-            TextSnapshot(relative, bytes.size, digest, content)
+            readTextAt(relative, parent, name, attributes, maxBytes)
         }
+
+    private fun readTextAt(
+        relative: String,
+        parent: SecureDirectoryStream<Path>,
+        name: Path,
+        attributes: BasicFileAttributes,
+        maxBytes: Int,
+    ): TextSnapshot {
+        if (attributes.size() > maxBytes) {
+            throw RuntimeFailure("WORKSPACE_FILE_TOO_LARGE", "工作区文件超过读取上限")
+        }
+        val bytes = Channels.newInputStream(
+            parent.newByteChannel(name, setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)),
+        ).use { input ->
+            val output = java.io.ByteArrayOutputStream(attributes.size().toInt().coerceAtMost(maxBytes))
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                output.write(buffer, 0, count)
+                if (output.size() > maxBytes) {
+                    throw RuntimeFailure("WORKSPACE_FILE_TOO_LARGE", "工作区文件超过读取上限")
+                }
+            }
+            output.toByteArray()
+        }
+        if (bytes.any { it == 0.toByte() }) {
+            throw RuntimeFailure("WORKSPACE_FILE_TYPE_UNSUPPORTED", "工作区文件不是文本")
+        }
+        val content = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (error: CharacterCodingException) {
+            throw RuntimeFailure("WORKSPACE_FILE_ENCODING_UNSUPPORTED", "工作区文件不是有效的 UTF-8 文本", error)
+        }
+        return TextSnapshot(relative, bytes.size, digest(bytes), content)
+    }
+
+    /** 在已授权的工作区内，只有摘要与上一次读到的正文一致时才发布完整的新正文。 */
+    internal fun replaceText(
+        relative: String,
+        content: String,
+        expectedSha256: String,
+        sha256: String,
+        canPublish: () -> Boolean = { true },
+    ): TextReplacement {
+        if (!SHA_256.matches(expectedSha256) || !SHA_256.matches(sha256)) {
+            throw RuntimeFailure("INVALID_INPUT", "文件摘要必须是 64 位小写十六进制")
+        }
+        if (content.length > MAX_REMOTE_TEXT_BYTES) {
+            throw RuntimeFailure("FILE_TOO_LARGE", "修改正文超过 64 KiB 上限")
+        }
+        if (content.contains('\u0000')) throw RuntimeFailure("WORKSPACE_FILE_TYPE_UNSUPPORTED", "修改正文必须是 UTF-8 文本")
+        val bytes = try {
+            val encoded = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(content))
+            ByteArray(encoded.remaining()).also(encoded::get)
+        } catch (error: CharacterCodingException) {
+            throw RuntimeFailure("WORKSPACE_FILE_ENCODING_UNSUPPORTED", "修改正文不是有效的 UTF-8 文本", error)
+        }
+        if (bytes.size > MAX_REMOTE_TEXT_BYTES) throw RuntimeFailure("FILE_TOO_LARGE", "修改正文超过 64 KiB 上限")
+        if (digest(bytes) != sha256) throw RuntimeFailure("FILE_DIGEST_MISMATCH", "修改正文摘要不匹配")
+
+        return withFile(relative, missing = { throw RuntimeFailure("FILE_NOT_FOUND", "工作区内文件不存在") }) { parent, name, initial ->
+            fun checkOriginal(attributes: BasicFileAttributes) {
+                if (!attributes.isRegularFile || attributes.fileKey() != initial.fileKey() ||
+                    readTextAt(relative, parent, name, attributes, MAX_REMOTE_TEXT_BYTES).sha256 != expectedSha256
+                ) {
+                    throw RuntimeFailure("FILE_CHANGED", "工作区文件已变更，请重新读取后再修改")
+                }
+            }
+            checkOriginal(initial)
+            val permissions = parent.getFileAttributeView(name, PosixFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS)
+                ?.readAttributes()?.permissions()
+                ?: throw RuntimeFailure("WORKSPACE_SECURE_ACCESS_UNAVAILABLE", "文件系统无法保留原文件权限")
+            val temporary = name.fileSystem.getPath(".dsh-${UUID.randomUUID()}.tmp")
+            var created = false
+            try {
+                parent.newByteChannel(
+                    temporary,
+                    setOf(StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW, LinkOption.NOFOLLOW_LINKS),
+                    PosixFilePermissions.asFileAttribute(permissions),
+                ).use { channel ->
+                    created = true
+                    if (channel !is FileChannel) {
+                        throw RuntimeFailure("WORKSPACE_SECURE_ACCESS_UNAVAILABLE", "文件系统无法同步临时文件")
+                    }
+                    val buffer = ByteBuffer.wrap(bytes)
+                    while (buffer.hasRemaining()) channel.write(buffer)
+                    channel.force(true)
+                }
+                val attributes = attributesNoFollow(parent, name)
+                    ?: throw RuntimeFailure("FILE_NOT_FOUND", "工作区内文件不存在")
+                checkOriginal(attributes)
+                if (!canPublish()) throw RuntimeFailure("WORKSPACE_WRITE_DISABLED", "手机已关闭工作区修改权限")
+                // 源和目标共用固定目录句柄，同目录移动一次性发布已同步的正文。
+                parent.move(temporary, parent, name)
+                created = false
+            } catch (error: NoSuchFileException) {
+                throw RuntimeFailure("FILE_NOT_FOUND", "工作区内文件不存在", error)
+            } catch (error: IOException) {
+                throw RuntimeFailure("WORKSPACE_WRITE_FAILED", "无法修改工作区文件", error)
+            } finally {
+                if (created) runCatching { parent.deleteFile(temporary) }
+            }
+            TextReplacement(bytes.size, sha256)
+        }
+    }
+
+    private fun digest(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { byte -> "%02x".format(byte) }
 
     private fun <T> withWorkspace(
         missing: () -> T,
@@ -265,5 +358,6 @@ class RuntimeWorkspaceFiles internal constructor(
         private const val MAX_SHARE_FILE_BYTES = 64L * 1024 * 1024
         private const val MAX_REMOTE_TEXT_BYTES = 64 * 1024
         private const val MAX_RELATIVE_PATH_CHARS = 240
+        private val SHA_256 = Regex("^[a-f0-9]{64}$")
     }
 }

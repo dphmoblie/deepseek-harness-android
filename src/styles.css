@@ -106,6 +106,7 @@
   --dur-base: 220ms;
   --dur-slow: 340ms;
   --card-specular: inset 0 1px 0 rgb(255 255 255 / 72%);
+  --card-translucent-edge: var(--card-specular), 0 0 0 1px rgba(15, 23, 42, 0.06);
   --accent-glow: #38bdf8;
   --cta-sheen: rgba(255, 255, 255, 0.32);
   --button-specular: inset 0 1px 0 rgb(255 255 255 / 26%);
@@ -390,6 +391,7 @@
   --shadow-dialog: 0 24px 68px rgb(0 0 0 / 66%);
   --ring: 3px solid rgb(122 163 255 / 42%);
   --card-specular: inset 0 1px 0 rgb(255 255 255 / 7%);
+  --card-translucent-edge: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
   --accent-glow: #38bdf8;
   --cta-sheen: rgba(255, 255, 255, 0.24);
   --button-specular: inset 0 1px 0 rgb(255 255 255 / 20%);
@@ -497,6 +499,19 @@ body {
   text-align: center;
 }
 
+.error-screen-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: min(100%, 440px);
+  padding: 24px 20px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
 .error-screen h1,
 .error-screen p {
   margin: 0;
@@ -506,16 +521,52 @@ body {
   color: var(--muted);
 }
 
+.error-screen-hint {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.error-screen-code {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--radius-inner);
+  border: 1px solid var(--line);
+  background: var(--surface-sunken);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  text-align: left;
+  word-break: break-word;
+}
+
+.error-screen-code code {
+  color: var(--red-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.error-screen-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .error-screen button {
   justify-self: center;
   min-height: 2.75rem;
-  padding: 0 20px;
+  padding: 0 18px;
   border: 0;
   border-radius: var(--radius-control);
   background: var(--blue);
   color: var(--on-blue, var(--on-accent));
   font-weight: var(--weight-semibold);
   cursor: pointer;
+}
+
+.error-screen button.button-secondary {
+  background: var(--surface-sunken);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
 }
 
 .error-screen button:focus-visible {
@@ -593,7 +644,7 @@ button:disabled {
 
 .app-frame {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -884,9 +935,17 @@ button:disabled {
 .app-main {
   min-width: 0;
   min-height: 0;
+  padding-top: env(safe-area-inset-top);
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
+}
+
+.home-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 /* Keep labels available to screen readers without leaving a second visible
@@ -1130,25 +1189,46 @@ button:disabled {
 }
 
 .launch-panel {
+  --panel-tone: var(--card-border-color, var(--blue));
+  --panel-tone-soft: var(--blue-soft);
+  --panel-tone-line: var(--card-border-color, var(--blue-line));
   position: relative;
   display: grid;
   grid-template-columns: 72px minmax(0, 1fr);
   align-items: center;
   gap: 16px;
   padding: 22px;
-  border: 1px solid var(--line);
-  border-color: var(--blue-line);
+  border: var(--card-border-width, 1.5px) solid;
+  border-color: var(--panel-tone-line);
   border-radius: calc(var(--radius-card) + 2px);
   background: var(--card-color, var(--surface));
   box-shadow: var(--shadow), var(--card-specular);
   transition: border-color var(--dur-slow) var(--ease-standard), box-shadow var(--dur-slow) var(--ease-standard);
 }
+.launch-panel[data-phase='idle'] {
+  --panel-tone: var(--card-border-color, var(--blue));
+  --panel-tone-line: var(--card-border-color, var(--line-strong));
+  border-color: var(--panel-tone-line);
+}
 .launch-panel[data-phase='running'] {
+  --panel-tone: var(--card-border-color, var(--blue));
+  --panel-tone-soft: var(--blue-soft);
+  --panel-tone-line: var(--card-border-color, var(--blue-line));
   background: var(--card-color, var(--surface));
-  border-color: var(--green-line-strong);
+  border-color: var(--panel-tone-line);
+  box-shadow: var(--shadow), var(--card-specular);
+}
+.launch-panel[data-phase='busy'] {
+  --panel-tone: var(--card-border-color, var(--accent-glow));
+  --panel-tone-soft: var(--blue-soft);
+  --panel-tone-line: var(--card-border-color, var(--blue-line));
+  border-color: var(--panel-tone-line);
   box-shadow: var(--shadow), var(--card-specular);
 }
 .launch-panel[data-phase='error'] {
+  --panel-tone: var(--red);
+  --panel-tone-soft: var(--red-soft);
+  --panel-tone-line: var(--red-line);
   background: var(--card-color, var(--surface));
   border-color: var(--red-line);
 }
@@ -1170,10 +1250,10 @@ button:disabled {
   left: 10%;
   right: 10%;
   height: 1.5px;
-  background: linear-gradient(90deg, transparent, var(--blue), transparent);
-  opacity: 0.65;
+  background: linear-gradient(90deg, transparent, var(--panel-tone), transparent);
+  opacity: calc(0.32 + var(--card-border-intensity, 0.75) * 0.56);
 }
-.launch-panel > :not(.launch-panel-sheen) {
+.launch-panel > :not(.launch-panel-sheen):not(.card-silk-border):not(.card-corner-sparkles) {
   position: relative;
   z-index: 1;
 }
@@ -1183,18 +1263,27 @@ button:disabled {
 @supports (color: color-mix(in srgb, red, blue)) {
   .launch-panel {
     background:
-    linear-gradient(135deg, color-mix(in srgb, var(--blue-soft) 78%, var(--card-color, var(--surface))), var(--card-color, var(--surface)) 48%),
+    linear-gradient(135deg, color-mix(in srgb, var(--panel-tone) 12%, var(--card-color, var(--surface))), var(--card-color, var(--surface)) 48%),
     var(--card-color, var(--surface));
-    border-color: color-mix(in srgb, var(--blue) 26%, var(--line));
-    box-shadow: var(--shadow), 0 12px 34px -12px color-mix(in srgb, var(--blue) 26%, transparent), var(--card-specular);
+    border-color: color-mix(in srgb, var(--panel-tone) 34%, var(--line));
+    box-shadow: var(--shadow), 0 12px 34px -12px color-mix(in srgb, var(--panel-tone) 26%, transparent), var(--card-specular);
+  }
+
+  .launch-panel[data-phase='idle'] {
+    border-color: color-mix(in srgb, var(--panel-tone) 22%, var(--line));
   }
 
   .launch-panel[data-phase='running'] {
     background:
-    linear-gradient(135deg, color-mix(in srgb, var(--green-soft) 72%, var(--card-color, var(--surface))), var(--card-color, var(--surface)) 50%),
+    linear-gradient(135deg, color-mix(in srgb, var(--panel-tone) 16%, var(--card-color, var(--surface))), var(--card-color, var(--surface)) 50%),
     var(--card-color, var(--surface));
-    border-color: color-mix(in srgb, var(--green) 36%, var(--line));
-    box-shadow: var(--shadow), 0 14px 36px -10px color-mix(in srgb, var(--green) 28%, transparent), var(--card-specular);
+    border-color: color-mix(in srgb, var(--panel-tone) 44%, var(--line));
+    box-shadow: var(--shadow), 0 14px 36px -10px color-mix(in srgb, var(--panel-tone) 32%, transparent), var(--card-specular);
+  }
+
+  .launch-panel[data-phase='busy'] {
+    border-color: color-mix(in srgb, var(--panel-tone) 44%, var(--line));
+    box-shadow: var(--shadow), 0 14px 36px -10px color-mix(in srgb, var(--panel-tone) 30%, transparent), var(--card-specular);
   }
 
   .launch-panel[data-phase='error'] {
@@ -1204,11 +1293,161 @@ button:disabled {
     border-color: color-mix(in srgb, var(--red) 40%, var(--line));
   }
 }
-.launch-panel[data-phase='running'] .launch-panel-sheen::before {
-  background: linear-gradient(90deg, transparent, var(--green), transparent);
-}
 .launch-panel[data-phase='error'] .launch-panel-sheen::before {
   background: linear-gradient(90deg, transparent, var(--red), transparent);
+}
+
+/* ========== 卡片边框动效（柔光呼吸 / 渐隐流光 / 亚克力四芒星 / 壁纸护栏） ========== */
+html[data-card-translucent='true'] .settings-section,
+html[data-card-translucent='true'] .runtime-overview,
+html[data-card-translucent='true'] .session-manager-embedded,
+html[data-card-translucent='true'] .launch-panel {
+  box-shadow: var(--shadow), var(--card-translucent-edge);
+}
+
+/* 柔光呼吸（breathe）：同心圆角淡入淡出，零机械自转；受主题设置页强度、速度与粗细控制 */
+html[data-effects='rich'][data-card-border='breathe'] .launch-panel::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  bottom: -3px;
+  left: -3px;
+  border-radius: calc(var(--radius-card) + 5px);
+  border: var(--card-border-width, 1.5px) solid;
+  border-color: var(--panel-tone);
+  box-shadow: 0 0 0 1px var(--panel-tone-soft);
+  pointer-events: none;
+  z-index: 0;
+  will-change: opacity, transform;
+  animation: cardBorderBreathe var(--card-breathe-dur, 2.8s) ease-in-out infinite;
+}
+
+@supports (color: color-mix(in srgb, red, blue)) {
+  html[data-effects='rich'][data-card-border='breathe'] .launch-panel::after {
+    border-color: var(--card-border-color, color-mix(in srgb, var(--panel-tone) 82%, var(--accent-glow)));
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--panel-tone) 15%, transparent),
+      0 0 22px -4px color-mix(in srgb, var(--panel-tone) 46%, transparent);
+  }
+}
+
+html[data-effects='rich'][data-card-border='breathe'] .launch-panel[data-phase='idle']::after {
+  animation-duration: calc(var(--card-breathe-dur, 2.8s) * 1.45);
+}
+
+html[data-effects='rich'][data-card-border='breathe'] .launch-panel[data-phase='busy']::after {
+  animation-duration: 2.1s;
+}
+
+/* 扩展至常规卡片（用户手动开启时压弱一档强度，保持页面清爽） */
+html[data-effects='rich'][data-card-border='breathe'][data-card-border-scope='all'] :is(.session-manager-embedded, .runtime-overview, .settings-section) {
+  position: relative;
+}
+
+html[data-effects='rich'][data-card-border='breathe'][data-card-border-scope='all'] :is(.session-manager-embedded, .runtime-overview, .settings-section)::after {
+  content: '';
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  bottom: -2px;
+  left: -2px;
+  border-radius: calc(var(--radius-card) + 2px);
+  border: var(--card-border-width, 1.5px) solid var(--card-border-color, var(--blue-line));
+  pointer-events: none;
+  opacity: calc(var(--card-border-intensity, 0.75) * 0.42);
+  animation: cardBorderBreatheSoft calc(var(--card-breathe-dur, 2.8s) * 1.25) ease-in-out infinite;
+}
+
+/* 渐隐流光（silk）：沿圆角柔滑漂移的主光丝 + 对向余晖 + 呼吸明暗 */
+.card-silk-border {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  bottom: -1px;
+  left: -1px;
+  z-index: 2;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  overflow: visible;
+  pointer-events: none;
+  color: var(--panel-tone, var(--blue));
+  opacity: var(--card-border-intensity, 0.75);
+}
+
+.card-silk-border rect {
+  stroke-width: var(--card-border-width, 1.5px);
+}
+
+.card-silk-runner {
+  stroke-dashoffset: -120;
+  filter: drop-shadow(0 0 2.5px currentColor);
+}
+
+.card-silk-echo {
+  stroke-dashoffset: -620;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-effects='rich'] .card-silk-runner {
+    animation:
+      silkPerimeterFlow var(--card-silk-dur, 5.4s) cubic-bezier(0.42, 0.04, 0.58, 0.96) infinite,
+      silkGlowPulse calc(var(--card-silk-dur, 5.4s) * 0.5) ease-in-out infinite;
+  }
+
+  html[data-effects='rich'] .card-silk-echo {
+    animation: silkPerimeterFlowEcho var(--card-silk-dur, 5.4s) cubic-bezier(0.42, 0.04, 0.58, 0.96) infinite;
+  }
+}
+
+/* 亚克力角落四芒星点缀：可自由叠加在呼吸 / 流光 / 微霜边框上 */
+.card-corner-sparkles {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.card-corner-star {
+  position: absolute;
+  color: var(--panel-tone, var(--blue));
+  animation: starTwinkle calc(var(--card-breathe-dur, 2.8s) * 1.15) ease-in-out infinite;
+}
+
+.card-corner-star-a {
+  top: -6px;
+  right: 14px;
+}
+
+.card-corner-star-b {
+  bottom: -5px;
+  left: 18px;
+  color: var(--amber-dot);
+  animation-delay: 1.3s;
+}
+
+html[data-card-sparkles='false'] .card-corner-sparkles,
+html[data-effects='minimal'] .card-corner-sparkles,
+html[data-effects='minimal'] .card-silk-border,
+html[data-effects='minimal'] .launch-panel::after,
+html[data-effects='minimal'] :is(.session-manager-embedded, .runtime-overview, .settings-section)::after {
+  display: none;
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .launch-panel::after,
+  .session-manager-embedded::after,
+  .runtime-overview::after,
+  .settings-section::after,
+  .card-silk-runner,
+  .card-silk-echo,
+  .card-corner-star {
+    animation: none !important;
+  }
 }
 
 .launch-icon {
@@ -3236,6 +3475,10 @@ button:disabled {
   color: var(--toast-info);
 }
 
+.toast.has-action {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+}
+
 .toast button {
   display: inline-flex;
   align-items: center;
@@ -3248,6 +3491,20 @@ button:disabled {
   color: var(--toast-close);
   background: transparent;
   cursor: pointer;
+}
+
+.toast button.toast-action {
+  width: auto;
+  height: auto;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--toast-line);
+  border-radius: var(--radius-chip);
+  color: var(--toast-error);
+  background: var(--toast-bg);
+  font-size: 0.75rem;
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
 }
 
 .spin {
@@ -3370,13 +3627,13 @@ button:disabled {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
-  padding: 6px 10px;
-  padding: 6px max(10px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  padding: 3px 12px;
+  padding: 3px max(12px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   border-top: 1px solid var(--line);
   background: var(--card-color, var(--surface));
   backdrop-filter: blur(16px);
   backdrop-filter: blur(max(16px, var(--card-blur, 0px)));
-  box-shadow: 0 -6px 24px -6px var(--shadow-color), var(--card-specular);
+  box-shadow: 0 -4px 16px -6px var(--shadow-color), var(--card-specular);
 }
 @supports (color: color-mix(in srgb, red, blue)) {
   .bottom-navigation {
@@ -3389,66 +3646,61 @@ button:disabled {
     align-items: center;
     justify-content: center;
     flex-direction: column;
-    gap: 4px;
+    gap: 2px;
     min-width: 0;
-    min-height: 54px;
-    padding: 5px 2px;
-    border: 1px solid transparent;
-    border-radius: 14px;
+    min-height: 44px;
+    padding: 3px 6px 5px;
+    border: 0;
+    border-radius: 12px;
     background: transparent;
     color: var(--muted);
-    font-size: 0.6875rem;
+    font-size: 0.65625rem;
     cursor: pointer;
-    transition: color var(--dur-fast) var(--ease-standard), background-color var(--dur-base) var(--ease-standard), border-color var(--dur-base) var(--ease-standard), transform var(--dur-fast) var(--ease-spring), box-shadow var(--dur-base) var(--ease-standard);
+    transition: color var(--dur-fast) var(--ease-standard), background-color var(--dur-base) var(--ease-standard), transform var(--dur-fast) var(--ease-spring);
   }
 
   .bottom-navigation-item:active {
-    transform: scale(0.92);
+    transform: scale(0.94);
   }
 
   .bottom-navigation-item svg {
+    width: 18px;
+    height: 18px;
     transition: transform var(--dur-base) var(--ease-spring);
   }
 
   .bottom-navigation-item span {
     overflow: hidden;
     max-width: 100%;
-    font-size: 0.6875rem;
-    line-height: 1;
+    font-size: 0.65625rem;
+    line-height: 1.05;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .bottom-navigation-item.is-active {
     color: var(--blue);
-    border-color: var(--blue-line);
     background: var(--blue-soft);
-    box-shadow: var(--shadow-card);
     font-weight: var(--weight-semibold);
   }
   .bottom-navigation-item.is-active::after {
     content: '';
     position: absolute;
-    bottom: 3px;
+    bottom: 2px;
     left: 50%;
-    width: 18px;
-    height: 3px;
+    width: 14px;
+    height: 2px;
     border-radius: 999px;
     background: var(--blue);
     transform: translateX(-50%);
     animation: navDashIn 260ms var(--ease-spring);
   }
   .bottom-navigation-item.is-active svg {
-    transform: translateY(-1px) scale(1.08);
+    transform: translateY(-0.5px) scale(1.05);
     animation: navIconPop 340ms var(--ease-spring);
-  }
-  @supports (color: color-mix(in srgb, red, blue)) {
-    .bottom-navigation-item.is-active {
-      box-shadow: 0 4px 14px -4px color-mix(in srgb, var(--blue) 30%, transparent), var(--nav-specular);
-    }
   }
   .bottom-navigation-item:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
   .app-main { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
-  .toast { bottom: 70px; bottom: calc(70px + env(safe-area-inset-bottom)); }
+  .toast { bottom: 56px; bottom: calc(56px + env(safe-area-inset-bottom)); }
 }
 
 /* 横屏压缩装饰占位，点击目标仍至少为 44px。 */
@@ -3591,6 +3843,89 @@ button:disabled {
   }
 }
 .onboarding-step-dots > span.done { background: var(--green); }
+.onboarding-step-dots.onboarding-roadmap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 34px 12px 0;
+}
+.onboarding-step-dots.onboarding-roadmap > span {
+  width: auto;
+  height: auto;
+  padding: 3px 9px;
+  border-radius: var(--radius-chip);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: var(--weight-semibold);
+}
+.onboarding-step-dots.onboarding-roadmap > span.active {
+  width: auto;
+  background: var(--blue-soft);
+  border-color: var(--blue-line);
+  color: var(--blue);
+  box-shadow: var(--shadow-card);
+}
+.onboarding-step-dots.onboarding-roadmap > span.done {
+  background: var(--green-soft);
+  border-color: var(--green-line);
+  color: var(--green);
+}
+.onboarding-step-dots.onboarding-roadmap small {
+  font-size: inherit;
+}
+
+.novice-details {
+  margin-top: 2px;
+  padding: 9px 12px;
+  border-radius: var(--radius-inner);
+  border: 1px solid var(--blue-line);
+  background: var(--blue-soft);
+  color: var(--ink);
+  font-size: 0.8125rem;
+}
+.novice-details summary {
+  cursor: pointer;
+  font-weight: var(--weight-semibold);
+  color: var(--blue);
+}
+.novice-details p {
+  margin: 6px 0 0;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.incident-log-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+.incident-log-toolbar .field {
+  flex: 1 1 160px;
+}
+
+.feedback-bundle-card {
+  border-color: var(--blue-line);
+}
+.feedback-bundle-card .section-header {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+.feedback-bundle-card .section-header h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+.feedback-bundle-card .section-header p {
+  margin: 4px 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
 .onboarding-step-pane {
   display: flex;
   flex-direction: column;
@@ -3744,7 +4079,7 @@ button:disabled {
 .language-card h2 { font-size: 1.4375rem; line-height: 1.4; }
 .language-card p, .language-settings p { color: var(--muted); line-height: 1.6; }
 .language-card label, .language-settings label { display: block; margin: 16px 0 8px; font-size: 0.8125rem; font-weight: var(--weight-semibold); }
-.language-card select, .language-settings select {
+.language-card select, .language-settings select, .language-settings-embedded select {
   width: 100%;
   min-height: 46px;
   padding: 10px 12px;
@@ -3770,6 +4105,36 @@ button:disabled {
 .language-settings .language-copy p { margin: 3px 0 0; font-size: 0.75rem; }
 .language-settings > button { grid-column: 1 / -1; }
 .language-settings > [role='alert'] { grid-column: 1 / -1; margin: 0; }
+/* 嵌入到「主题与显示」卡片内的语言切换行：与下方三级入口行共享图标列与分隔线节奏。 */
+.language-settings-embedded {
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 13px;
+  row-gap: 10px;
+  min-height: 68px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.language-settings-embedded select {
+  width: auto;
+  min-width: 112px;
+  min-height: 44px;
+}
+@media (max-width: 560px) {
+  .language-settings-embedded {
+    grid-template-columns: 38px minmax(0, 1fr) auto;
+    column-gap: 10px;
+    padding-right: 11px;
+    padding-left: 11px;
+  }
+}
+@media (max-width: 340px) {
+  .language-settings-embedded .language-control { grid-column: 1 / -1; }
+  .language-settings-embedded select { width: 100%; }
+}
+.language-settings-embedded > button { grid-column: 1 / -1; }
+.language-settings-embedded > [role='alert'] { grid-column: 1 / -1; margin: 0; }
 /* 拉丁字母、谚文与日文可能比中文长，允许换行；标题同理允许任意断行，避免撑破容器。
    繁体中文长度与简体相当、CJK 本身可逐字断行，不需要额外放宽。 */
 html[lang="en"] .button, html[lang="ko"] .button, html[lang="ja"] .button { white-space: normal; }
@@ -4760,14 +5125,14 @@ html[lang="en"] .screen-heading h1, html[lang="ko"] .screen-heading h1, html[lan
   .management-shell .launch-panel {
     background: linear-gradient(
       135deg,
-      color-mix(in srgb, var(--blue-soft) 72%, color-mix(in srgb, var(--card-color, var(--surface)) var(--card-opacity, 100%), transparent)),
+      color-mix(in srgb, var(--panel-tone) 12%, color-mix(in srgb, var(--card-color, var(--surface)) var(--card-opacity, 100%), transparent)),
       color-mix(in srgb, var(--card-color, var(--surface)) var(--card-opacity, 100%), transparent) 52%
     );
   }
   .management-shell .launch-panel[data-phase='running'] {
     background: linear-gradient(
       135deg,
-      color-mix(in srgb, var(--green-soft) 68%, color-mix(in srgb, var(--card-color, var(--surface)) var(--card-opacity, 100%), transparent)),
+      color-mix(in srgb, var(--panel-tone) 16%, color-mix(in srgb, var(--card-color, var(--surface)) var(--card-opacity, 100%), transparent)),
       color-mix(in srgb, var(--card-color, var(--surface)) var(--card-opacity, 100%), transparent) 54%
     );
   }
@@ -4791,6 +5156,7 @@ html[lang="en"] .screen-heading h1, html[lang="ko"] .screen-heading h1, html[lan
 }
 .management-shell :is(.settings-section, .management-list, .detail-section) :is(p, small) { color: var(--card-muted, var(--muted)); }
 .appearance-customization { display: grid; gap: 16px; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+.settings-section > .appearance-customization:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .appearance-range-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 16px; }
 .appearance-customization input[type=file] { width: 100%; min-width: 0; font-size: 0.75rem; }
 .appearance-customization input[type=color] { width: 64px; min-height: 44px; }
@@ -5345,4 +5711,39 @@ html[data-effects='minimal'] .launch-panel-sheen::before {
 @keyframes skeletonShimmer {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(100%); }
+}
+
+@keyframes cardBorderBreathe {
+  0%, 100% {
+    opacity: calc(var(--card-border-intensity, 0.75) * 0.2);
+    transform: scale(0.994);
+  }
+  50% {
+    opacity: calc(var(--card-border-intensity, 0.75) * 0.96);
+    transform: scale(1.007);
+  }
+}
+
+@keyframes cardBorderBreatheSoft {
+  0%, 100% {
+    opacity: calc(var(--card-border-intensity, 0.75) * 0.14);
+  }
+  50% {
+    opacity: calc(var(--card-border-intensity, 0.75) * 0.52);
+  }
+}
+
+@keyframes silkPerimeterFlow {
+  from { stroke-dashoffset: -120; }
+  to { stroke-dashoffset: -1120; }
+}
+
+@keyframes silkPerimeterFlowEcho {
+  from { stroke-dashoffset: -620; }
+  to { stroke-dashoffset: -1620; }
+}
+
+@keyframes silkGlowPulse {
+  0%, 100% { opacity: 0.52; }
+  50% { opacity: 1; }
 }

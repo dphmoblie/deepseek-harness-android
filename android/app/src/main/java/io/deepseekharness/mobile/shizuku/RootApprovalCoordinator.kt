@@ -59,6 +59,7 @@ object RootApprovalCoordinator {
         val degradations: List<String>,
         val createdAtMs: Long,
         val timeoutMs: Long,
+        val companionPeer: String? = null,
     )
 
     private class ActiveRequest(
@@ -91,9 +92,11 @@ object RootApprovalCoordinator {
         degraded: Boolean = false,
         degradations: List<String> = emptyList(),
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        companionPeer: String? = null,
     ): RootExecutionGrant {
-        require(assessment.requiresHostConfirm) {
-            "只有 HOST_CONFIRM / APP_WARNING 路由需要宿主确认，实际为 ${assessment.route}"
+        require(assessment.requiresHostConfirm ||
+            companionPeer != null && assessment.route == RootCommandGuard.ApprovalRoute.DSH_APPROVAL) {
+            "该脚本的风险级别无需宿主确认"
         }
         val cleanJustification = sanitizeJustification(justification)
         val request = HostApprovalRequest(
@@ -106,6 +109,7 @@ object RootApprovalCoordinator {
             degradations = degradations,
             createdAtMs = System.currentTimeMillis(),
             timeoutMs = timeoutMs,
+            companionPeer = companionPeer,
         )
         val entry = ActiveRequest(request, context?.applicationContext)
         if (!active.compareAndSet(null, entry)) {
@@ -134,10 +138,10 @@ object RootApprovalCoordinator {
                 Outcome.APPROVED -> RootExecutionGrant(
                     scriptSha256 = request.scriptSha256,
                     assessment = assessment,
-                    source = if (assessment.route == RootCommandGuard.ApprovalRoute.APP_WARNING) {
-                        RootApprovalSource.APP_WARNING_CONFIRMED
-                    } else {
-                        RootApprovalSource.HOST_CONFIRMED
+                    source = when (assessment.route) {
+                        RootCommandGuard.ApprovalRoute.APP_WARNING -> RootApprovalSource.APP_WARNING_CONFIRMED
+                        RootCommandGuard.ApprovalRoute.DSH_APPROVAL -> RootApprovalSource.COMPANION_HOST_CONFIRMED
+                        else -> RootApprovalSource.HOST_CONFIRMED
                     },
                 )
                 Outcome.REJECTED -> throw RuntimeFailure(
@@ -191,6 +195,8 @@ object RootApprovalCoordinator {
     /** 由设备桥 `shellApprovalCancel` 在访客取消轮次时中止等待并收起通知。 */
     fun cancel(requestId: String? = null): Boolean {
         val current = active.get() ?: return false
+        // 协同任务的撤销经对应的执行线程处理，普通会话结束只能取消本机审批。
+        if (current.request.companionPeer != null) return false
         if (requestId != null && requestId.isNotEmpty() && current.request.requestId != requestId) return false
         val completed = current.decision.complete(Outcome.CANCELLED)
         dismissNotification(current.context)
@@ -275,6 +281,18 @@ object RootApprovalCoordinator {
         return true
     }
 
+    /** 通知与确认页只按宿主的操作判断选用固定文案，不将脚本、路径或发起方说明放进通知。 */
+    internal fun warningText(assessment: RootCommandGuard.Assessment): Int = when (assessment.impact) {
+        RootCommandGuard.Impact.SENSITIVE_READ -> R.string.root_approval_sensitive_read_warning
+        RootCommandGuard.Impact.DEVICE_WRITE -> R.string.root_approval_device_write_warning
+        RootCommandGuard.Impact.DATA_LOSS -> R.string.root_approval_data_loss_warning
+        RootCommandGuard.Impact.REVIEW -> if (assessment.route == RootCommandGuard.ApprovalRoute.APP_WARNING) {
+            R.string.root_approval_critical_warning
+        } else {
+            R.string.root_approval_high_warning
+        }
+    }
+
     private fun postApprovalNotification(context: Context, request: HostApprovalRequest): Boolean = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -308,10 +326,7 @@ object RootApprovalCoordinator {
             if (isCritical) R.string.root_approval_notification_critical_title
             else R.string.root_approval_notification_high_title,
         )
-        val text = localized.getString(
-            if (isCritical) R.string.root_approval_notification_critical_text
-            else R.string.root_approval_notification_high_text,
-        )
+        val text = localized.getString(warningText(request.assessment))
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)

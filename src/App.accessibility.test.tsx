@@ -1160,3 +1160,38 @@ describe(`每应用自动化参数`, () => {
     expect(screen.getByLabelText('匹配延迟（毫秒）')).toHaveValue(0)
   })
 })
+
+describe('自动化前端加载回归', () => {
+  beforeEach(beforeEachAppTest)
+  afterEach(() => vi.restoreAllMocks())
+
+  it('白名单为空或关闭时也能通过已保存包清单加载规则，并展示真实失败原因', async () => {
+    bridge.getAccessibilityAutomationState.mockResolvedValue({
+      enabled: false,
+      whitelistEnabled: false,
+      allowedPackages: [...ALWAYS_ALLOWED_ACCESSIBILITY_PACKAGES],
+      alwaysAllowedPackages: [...ALWAYS_ALLOWED_ACCESSIBILITY_PACKAGES],
+      passwordConfigured: false,
+      automationRuntime: 'running',
+      serviceStatus: 'connected',
+    })
+    bridge.listAccessibilityAutomationPackages.mockResolvedValue({
+      packages: ['com.example.recorded'],
+      rulePackages: ['com.example.recorded'],
+      workflowPackages: ['com.example.recorded'],
+      activeVirtualScreenPackage: 'com.example.recorded',
+    })
+    bridge.getAccessibilityAutomationRules.mockRejectedValueOnce(new Error('原生存储读取超时'))
+
+    render(<App />)
+    await arriveAtShell()
+    await openSettingsPage('自动化', '运行控制与规则')
+
+    await waitFor(() => expect(bridge.getAccessibilityAutomationRules).toHaveBeenCalledWith('com.example.recorded'))
+    expect(await screen.findByText('规则读取失败，请稍后重试')).toBeInTheDocument()
+    expect(screen.getByTestId('automation-rules-read-error')).toHaveTextContent('原生存储读取超时')
+    // 同步状态时不得丢弃 automationRuntime / serviceStatus（即使 enabled / allowedPackages 未变化）
+    expect(screen.getByTestId('automation-runtime-chip')).toHaveTextContent('自动化运行中')
+    expect(screen.getByTestId('automation-service-status')).toHaveTextContent('服务已连接')
+  })
+})

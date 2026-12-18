@@ -79,6 +79,7 @@ internal enum class RemoteOperation(val wireValue: String) {
     FILES_LIST("files.list"),
     READ_WORKSPACE_FILE("files.read"),
     WRITE_WORKSPACE_FILE("files.write"),
+    REPLACE_WORKSPACE_FILE("files.replace"),
     ;
 
     companion object {
@@ -128,7 +129,9 @@ internal data class RemoteTaskRequest(
             require(!argument.contains('\u0000')) { "参数包含非法字符" }
         }
         require(files.size <= RemoteTaskProtocol.MAX_ARGUMENTS) { "文件引用数量超限" }
-        if (operation == RemoteOperation.READ_WORKSPACE_FILE || operation == RemoteOperation.WRITE_WORKSPACE_FILE) {
+        if (operation == RemoteOperation.READ_WORKSPACE_FILE || operation == RemoteOperation.WRITE_WORKSPACE_FILE ||
+            operation == RemoteOperation.REPLACE_WORKSPACE_FILE
+        ) {
             require(workspaceId != null) { "工作区文件操作必须带 workspaceId" }
         }
     }

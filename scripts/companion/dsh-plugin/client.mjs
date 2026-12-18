@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u
 const WORKSPACE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u
 const INBOXES = { android: 'android-private', windows: 'windows-inbox' }
-const OPERATIONS = new Set(['device.info', 'files.list', 'files.read', 'files.write'])
+const OPERATIONS = new Set(['device.info', 'files.list', 'files.read', 'files.write', 'files.replace'])
 const FINISHED = new Set(['succeeded', 'failed', 'canceled'])
 const IN_PROGRESS = new Set(['waiting', 'queued', 'running'])
 const MAX_TEXT_BYTES = 64 * 1024
@@ -47,16 +47,19 @@ function operationPayload(operation, args) {
     if (!/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,95}\.(csv|json|md|txt)$/iu.test(path) || path.includes('..')) {
       fail('COMPANION_INVALID_PATH', '收件区只接收单个 .txt、.md、.csv 或 .json 文件名')
     }
-    if (typeof args.content !== 'string' || /[\u0000\uD800-\uDFFF]/u.test(args.content) ||
-        Buffer.byteLength(args.content, 'utf8') > MAX_TEXT_BYTES) {
-      fail('COMPANION_INVALID_TEXT', '内容必须是 64 KiB 以内的 UTF-8 文本')
-    }
-    return { relativePath: path, content: args.content, sha256: digest(args.content) }
+    return { relativePath: path, ...textPayload(args.content) }
   }
   if (typeof args.workspaceId !== 'string' || !WORKSPACE_ID.test(args.workspaceId)) {
     fail('COMPANION_INVALID_WORKSPACE', '请输入设备清单中的工作区标识')
   }
   return { workspaceId: args.workspaceId, relativePath: path }
+}
+
+function textPayload(content) {
+  if (typeof content !== 'string' || /[\u0000\uD800-\uDFFF]/u.test(content) || Buffer.byteLength(content, 'utf8') > MAX_TEXT_BYTES) {
+    fail('COMPANION_INVALID_TEXT', '内容必须是 64 KiB 以内的 UTF-8 文本')
+  }
+  return { content, sha256: digest(content) }
 }
 
 async function readJson(response) {
@@ -229,12 +232,26 @@ export function createCompanionClient(endpointInput, enrollmentToken) {
       if (typeof exec.callId !== 'string' || !exec.callId || exec.callId.length > 512) {
         fail('COMPANION_INVALID_CALL', 'DSH 未提供有效的工具调用标识')
       }
-      const payload = operationPayload(operation, args)
       const { signal } = exec
       const actor = await connection(signal)
+      let conversation = conversations.get(localId)
+      let payload
+      if (operation === 'files.replace') {
+        // 用当前对话已完成的读取回执绑定设备、相对路径和原摘要。
+        const expectedRead = conversation?.tasks.get(args.readTaskId)
+        if (expectedRead?.operation !== 'files.read') fail('COMPANION_TASK_NOT_FOUND', '请先在当前对话读取要修改的文件')
+        const read = await readTask(args.readTaskId, expectedRead, actor, signal)
+        const original = read.result
+        if (read.status !== 'succeeded' || typeof original?.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(original.sha256)) {
+          fail('COMPANION_READ_REQUIRED', '修改前需要成功读取原文件')
+        }
+        payload = { ...operationPayload('files.read', original), expectedSha256: original.sha256, ...textPayload(args.content) }
+        args = { deviceId: read.targetDeviceId }
+      } else {
+        payload = operationPayload(operation, args)
+      }
       const target = targetOf(await devices(actor, signal), operation, args, payload)
       if (operation === 'files.write') payload.workspaceId = INBOXES[target.platform]
-      let conversation = conversations.get(localId)
       if (!conversation) {
         conversation = { pending: Promise.resolve(), tasks: new Map() }
         conversations.set(localId, conversation)

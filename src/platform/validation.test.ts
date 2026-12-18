@@ -41,7 +41,9 @@ import {
   validateModelCatalogResult,
   validateModelConnectivityResult,
   validateNotificationPermissionResult,
+  assertOverlayBallAppearanceUpdate,
   validateOverlayBallState,
+  validateSystemAssistantState,
   validatePluginCleanupRequest,
   validateRuntimeCleanupState,
   validateRuntimeInstallResult,
@@ -274,6 +276,21 @@ describe('settings validation', () => {
     expect(() => validateSettings(invalid as never)).toThrow('后台保持')
     expect(() => validateStoredSettings(invalid)).toThrow('后台保持')
     expect(() => validateSettingsUpdate(invalid as never)).toThrow('后台保持')
+  })
+
+  it('更新设置时省略后台保持字段表示「不改」，不会被补成关闭', () => {
+    const base = {
+      manifestUrl: '',
+      manifestSha256: '',
+      keepScreenAwake: false,
+      terminalFontSize: 14,
+      configuredModelProviders: [],
+    }
+    // 省略：字段必须真的消失，桥接才看得到「这次没提到它」。
+    expect('keepRuntimeInBackground' in validateSettingsUpdate(base)).toBe(false)
+    // 显式 false 才是「关掉」。
+    expect(validateSettingsUpdate({ ...base, keepRuntimeInBackground: false }).keepRuntimeInBackground).toBe(false)
+    expect(validateSettingsUpdate({ ...base, keepRuntimeInBackground: true }).keepRuntimeInBackground).toBe(true)
   })
 
   it('预启动默认关闭，显式开启会被保留，非布尔被拒', () => {
@@ -755,6 +772,57 @@ describe('悬浮球状态校验', () => {
       .toThrow()
     expect(() => validateOverlayBallState({ enabled: true, canDrawOverlays: true }))
       .toThrow()
+    expect(() => validateOverlayBallState({
+      enabled: true, canDrawOverlays: true, serviceActive: true, edgeStyle: 'invalid',
+    })).toThrow('悬浮球侧边样式格式无效')
+    expect(() => validateOverlayBallState({
+      enabled: true, canDrawOverlays: true, serviceActive: true, ballSize: 'huge',
+    })).toThrow('悬浮球尺寸格式无效')
+    expect(() => validateOverlayBallState({
+      enabled: true, canDrawOverlays: true, serviceActive: true, completionMode: 'popup',
+    })).toThrow('悬浮球完成提示模式格式无效')
+  })
+
+  it('接受并校验悬浮球外观增量更新', () => {
+    expect(validateOverlayBallState({
+      enabled: true,
+      canDrawOverlays: true,
+      serviceActive: true,
+      edgeStyle: 'mini-tab',
+      ballSize: 'compact',
+      completionMode: 'ai-reply',
+    })).toEqual({
+      enabled: true,
+      canDrawOverlays: true,
+      serviceActive: true,
+      edgeStyle: 'mini-tab',
+      ballSize: 'compact',
+      completionMode: 'ai-reply',
+    })
+    expect(assertOverlayBallAppearanceUpdate({ edgeStyle: 'edge-line' })).toEqual({ edgeStyle: 'edge-line' })
+    expect(assertOverlayBallAppearanceUpdate({ ballSize: 'large', completionMode: 'off' })).toEqual({
+      ballSize: 'large',
+      completionMode: 'off',
+    })
+    expect(() => assertOverlayBallAppearanceUpdate({})).toThrow('悬浮球外观设置不能为空')
+    expect(() => assertOverlayBallAppearanceUpdate({ edgeStyle: 'bad' })).toThrow('悬浮球侧边样式格式无效')
+  })
+})
+
+describe('system assistant state validation', () => {
+  it('accepts the four native assistant role statuses', () => {
+    for (const status of ['default', 'other', 'unknown', 'unavailable'] as const) {
+      expect(validateSystemAssistantState({ status })).toBe(status)
+    }
+  })
+
+  it('rejects browser-only status, package identifiers, and malformed payloads', () => {
+    expect(() => validateSystemAssistantState({ status: 'browser' })).toThrow('系统智能助理状态格式无效')
+    expect(() => validateSystemAssistantState({ status: 'com.example.assistant' })).toThrow('系统智能助理状态格式无效')
+    expect(() => validateSystemAssistantState({ status: 'enabled' })).toThrow('系统智能助理状态格式无效')
+    expect(() => validateSystemAssistantState({})).toThrow('系统智能助理状态格式无效')
+    expect(() => validateSystemAssistantState(null)).toThrow()
+    expect(() => validateSystemAssistantState('default')).toThrow()
   })
 })
 

@@ -45,11 +45,18 @@ function streamMessage(response, model, block) {
 }
 
 function modelServer(content) {
+  const updated = `${content}-updated`
   const steps = [
     { name: 'companion_devices', input: {}, expected: ['pc-files', 'windows-inbox', 'windows'] },
     { name: 'companion_list_files', input: { workspaceId: 'pc-files' }, expected: ['succeeded', 'report.txt'] },
     { name: 'companion_read_file', input: { workspaceId: 'pc-files', relativePath: 'report.txt' }, expected: ['succeeded', content] },
     { name: 'companion_send_text', input: { relativePath: 'received.txt', platform: 'windows', content }, expected: ['succeeded', 'received.txt'] },
+    { name: 'companion_replace_file', input: data => {
+      const read = toolResult(data, 'toolu_local_companion_read_file')
+      const taskId = JSON.stringify(read.content).match(/tsk_[a-z0-9]+/u)?.[0]
+      assert.ok(taskId, '读取回执缺少任务标识')
+      return { readTaskId: taskId, content: updated }
+    }, expected: ['succeeded', 'report.txt'] },
   ]
   let verified = false
   let failure
@@ -77,7 +84,7 @@ function modelServer(content) {
         const result = toolResult(data, id)
         if (!result) {
           assert.ok(data.tools.some(tool => tool.name === name), `DSH 未注册工具 ${name}`)
-          streamMessage(response, data.model, { type: 'tool_use', id, name, input })
+          streamMessage(response, data.model, { type: 'tool_use', id, name, input: typeof input === 'function' ? input(data) : input })
           return
         }
         assert.equal(result.is_error ?? false, false, `工具 ${name} 执行失败`)
@@ -145,7 +152,7 @@ async function smoke() {
     const ready = Promise.withResolvers()
     worker = runWindowsClient([
       'run', '--server', url, '--registration-token', token, '--workspace', workspace,
-      '--workspace-id', 'pc-files', '--inbox', inbox, '--poll-ms', '50',
+      '--workspace-id', 'pc-files', '--inbox', inbox, '--workspace-write', '--poll-ms', '50',
     ], { signal: controller.signal, onReady: ready.resolve })
     await Promise.race([
       ready.promise,
@@ -166,7 +173,8 @@ async function smoke() {
     model.verify()
     assert.ok(stdout.includes(doneText), '真实 DSH 对话未正常结束')
     assert.equal(await readFile(join(inbox, 'received.txt'), 'utf8'), content)
-    console.log(`DSH ${version} 宿主通过本地插件打包安装、查询设备、列出目录、读取文件与收件写入验收。`)
+    assert.equal(await readFile(join(workspace, 'report.txt'), 'utf8'), `${content}-updated`)
+    console.log(`DSH ${version} 宿主通过设备查询、目录列举、文件读取、收件和原文件修改验收。`)
   } finally {
     controller.abort()
     try {

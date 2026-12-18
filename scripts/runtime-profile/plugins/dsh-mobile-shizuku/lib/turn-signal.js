@@ -23,6 +23,7 @@ export const TURN_SIGNAL_START_REASON = 'turn-start'
 export const TURN_SIGNAL_ERROR_REASON = 'turn-error'
 export const TURN_SIGNAL_ABORTED_REASON = 'turn-aborted'
 export const TURN_SIGNAL_BLOCKED_REASON = 'turn-blocked'
+export const TURN_SIGNAL_OTHER_REASON = 'turn-other'
 /** 短超时：这是后台通知，绝不能像工具调用那样占用 75 秒。 */
 export const TURN_SIGNAL_TIMEOUT_MS = 2_000
 /** `param` 总长上限，含可选的进程运行标识。 */
@@ -37,6 +38,7 @@ export const TURN_SIGNAL_MAX_SESSIONS = 256
  */
 const RETROSPECTIVE_TURN_REASONS = new Set(['interrupted', 'forked'])
 const TURN_END_REASONS = new Map([
+  ['completed', TURN_SIGNAL_REASON],
   ['error', TURN_SIGNAL_ERROR_REASON],
   ['aborted', TURN_SIGNAL_ABORTED_REASON],
   ['blocked', TURN_SIGNAL_BLOCKED_REASON],
@@ -63,7 +65,7 @@ export function turnSignalParam(digest, turn, reason = TURN_SIGNAL_REASON) {
   if (typeof digest !== 'string' || !/^[0-9a-f]{16}$/u.test(digest)) return ''
   if (!Number.isSafeInteger(turn) || turn < 0) return ''
   if (![TURN_SIGNAL_REASON, TURN_SIGNAL_START_REASON, TURN_SIGNAL_ERROR_REASON,
-    TURN_SIGNAL_ABORTED_REASON, TURN_SIGNAL_BLOCKED_REASON].includes(reason)) return ''
+    TURN_SIGNAL_ABORTED_REASON, TURN_SIGNAL_BLOCKED_REASON, TURN_SIGNAL_OTHER_REASON].includes(reason)) return ''
   const param = JSON.stringify({ session: digest, reason, turn })
   return param.length <= TURN_SIGNAL_MAX_PARAM_CHARS ? param : ''
 }
@@ -148,8 +150,9 @@ export function installTurnSignal(ctx, options = {}) {
     if (event.type === 'turn/end' && RETROSPECTIVE_TURN_REASONS.has(kind)) return
     const digest = sessionDigest(session?.id)
     const turn = event.data?.turn
+    // 未知收口仍要撤下进行中状态，但不能显示成功，也不向宿主转发自定义原因。
     const reason = event.type === 'turn/start' ? TURN_SIGNAL_START_REASON :
-      TURN_END_REASONS.get(kind) ?? TURN_SIGNAL_REASON
+      TURN_END_REASONS.get(kind) ?? TURN_SIGNAL_OTHER_REASON
     if (!table.shouldSend(digest, turn, reason)) return
     sendTurnSignal({ bridgeConfig, fetchImpl, digest, turn, reason, runId: options.runId })
   })

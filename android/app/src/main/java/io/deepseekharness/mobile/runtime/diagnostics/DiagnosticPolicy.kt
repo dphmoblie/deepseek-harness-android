@@ -148,6 +148,26 @@ enum class DiagnosticEvent {
      * **不记录任何路径、目录名与包名**：插件包名能反推用户装了什么，而诊断日志可以导出。
      */
     CLEANUP,
+
+    /**
+     * 对话会话层错误（回合异常结束、模型服务 4xx/5xx、上下文超长、工具调用失败等）。
+     *
+     * 只记录受控枚举与错误码：`reason` 描述来源类别，`code` 是标准化错误码，
+     * `status` 是可选的 HTTP/错误数字码，`component` 标记触发模块。绝不记录提示词、回复或路径。
+     */
+    SESSION_ERROR,
+
+    /**
+     * WebView 页面与资源错误（Harness 控制台或壳页的 JS 未捕获异常、HTTP >= 400、SSL 失败、
+     * 渲染进程崩溃、跨源拦截）。仅记受控字段，不含完整 URL、查询参数或页面正文。
+     */
+    WEBVIEW_ERROR,
+
+    /**
+     * 前端壳页组件异常与静默交互故障（React 渲染崩溃、未处理 Promise 拒绝、桥接失败/超时、
+     * 载荷校验丢弃、忙锁吞点或无响应交互）。仅记受控组件/动作标识与错误码。
+     */
+    UI_ERROR,
 }
 
 /**
@@ -242,6 +262,10 @@ object DiagnosticPolicy {
         // 不含路径、主机名或任何凭据，因此可以安全落盘。
         "elapsed_ms",
         "version_ms", "plugins_ms", "preflight_ms", "ready_ms",
+        // HTTP / WebView 数字错误码，以及前端/会话受控组件与动作标识（纯小写 token，不含路径与文本）。
+        "status",
+        "component",
+        "action",
     )
 
     // 按字段类型校验取值。单纯用字符集是不够的：`sk-` 开头的 API Key 也能匹配
@@ -264,14 +288,15 @@ object DiagnosticPolicy {
             // 启动耗时：纯数字（毫秒），见 [allowedKeys] 里同名条目的说明。
             "elapsed_ms",
             "version_ms", "plugins_ms", "preflight_ms", "ready_ms",
+            "status",
         )
     private val countPattern = Regex("^[0-9]{1,12}$")
     private val codePattern = Regex("^[A-Z][A-Z0-9_]{0,47}$")
     private val permittedResults =
         setOf("ok", "failed", "created", "reused", "denied", "cancelled", "started", "skipped", "succeeded")
     private val permittedPermissions = setOf("granted", "denied", "undetermined", "unsupported")
-    /** 阶段名、原因码、版本号与 ABI：小写字母开头，只含 `[a-z0-9._-]`。 */
-    private val tokenKeys = setOf("phase", "reason", "version", "abi", "permission")
+    /** 阶段名、原因码、版本号、ABI、组件与动作标识：小写字母开头，只含 `[a-z0-9._-]`。 */
+    private val tokenKeys = setOf("phase", "reason", "version", "abi", "permission", "component", "action")
     private val tokenPattern = Regex("^[a-z0-9][a-z0-9._-]{0,47}$")
 
     fun fileName(date: LocalDate): String = "diagnostic-$date.log"
@@ -408,12 +433,15 @@ object DiagnosticPolicy {
         return victims
     }
 
-    /** 是否存在可导出的内容：应用诊断文件或开启附加的 Harness 运行日志尾部任一非空即可导出。 */
+    /** 是否存在可导出的内容：应用诊断文件、前端/会话异常记录或开启附加的 Harness 运行日志任一非空即可导出。 */
     fun shouldExport(
         hasDiagnosticEntries: Boolean,
         includeHarnessLog: Boolean,
         harnessLog: String?,
-    ): Boolean = hasDiagnosticEntries || (includeHarnessLog && !harnessLog.isNullOrBlank())
+        incidentLog: String? = null,
+    ): Boolean = hasDiagnosticEntries ||
+        !incidentLog.isNullOrBlank() ||
+        (includeHarnessLog && !harnessLog.isNullOrBlank())
 
     fun harnessExportHeaderLine(included: Boolean): String =
         if (included) {
@@ -429,6 +457,9 @@ object DiagnosticPolicy {
 
     const val HARNESS_SECTION_HEADER: String =
         "\n===== Harness 运行日志（仅自动脱敏凭据；仍可能包含文件路径、URL、会话内容或工具参数） =====\n"
+
+    const val INCIDENT_SECTION_HEADER: String =
+        "\n===== 前端与会话异常记录（已自动脱敏凭据与敏感路径；不含对话正文） =====\n"
 
     /** 导出文件名；只用 UTC 时间戳，不含包名、设备信息或用户输入。 */
     fun exportFileName(instant: Instant): String {

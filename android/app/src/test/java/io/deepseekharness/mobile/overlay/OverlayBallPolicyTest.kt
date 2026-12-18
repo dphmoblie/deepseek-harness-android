@@ -15,6 +15,17 @@ import org.junit.Test
  */
 class OverlayBallPolicyTest {
     @Test
+    fun `完成气泡只在解锁亮屏时显示并扣掉主线程排队时间`() {
+        assertEquals(3_000L, OverlayBallPolicy.completionBubbleMillis(0L, true, false))
+        assertEquals(1L, OverlayBallPolicy.completionBubbleMillis(2_999L, true, false))
+        for (age in listOf(-1L, 3_000L, Long.MAX_VALUE)) {
+            assertEquals(0L, OverlayBallPolicy.completionBubbleMillis(age, true, false))
+        }
+        assertEquals(0L, OverlayBallPolicy.completionBubbleMillis(0L, false, false))
+        assertEquals(0L, OverlayBallPolicy.completionBubbleMillis(0L, true, true))
+    }
+
+    @Test
     fun showsBallOnlyWhenEnabledAndPermissionGranted() {
         assertTrue(OverlayBallPolicy.shouldShowBall(enabled = true, canDrawOverlays = true))
         // 权限缺失是硬约束：此时 WindowManager.addView 会直接失败抛异常并拖垮服务，
@@ -198,5 +209,55 @@ class OverlayBallPolicyTest {
             OverlayBallPolicy.REASON_OVERLAY_DENIED,
             OverlayBallPolicy.REASON_OVERLAY_UNREADABLE,
         )
+    }
+
+    @Test
+    fun computesCollapsedPeekTranslationAndMirrorForBothEdges() {
+        // 标准档 38dp（3x = 114px），半露 21dp（63px）→ 藏 51px；探头 30dp（90px）→ 藏 24px。
+        assertEquals(51f, OverlayBallPolicy.collapsedPeekTranslationPx(114, 63, dockedRight = true), 0.001f)
+        assertEquals(24f, OverlayBallPolicy.collapsedPeekTranslationPx(114, 90, dockedRight = true), 0.001f)
+        assertEquals(-51f, OverlayBallPolicy.collapsedPeekTranslationPx(114, 63, dockedRight = false), 0.001f)
+        assertEquals(-24f, OverlayBallPolicy.collapsedPeekTranslationPx(114, 90, dockedRight = false), 0.001f)
+        // 可见宽度不小于球体宽度时不偏移。
+        assertEquals(0f, OverlayBallPolicy.collapsedPeekTranslationPx(114, 114, dockedRight = true), 0.001f)
+        assertEquals(0f, OverlayBallPolicy.collapsedPeekTranslationPx(114, 150, dockedRight = false), 0.001f)
+        // 右侧正向，左侧镜像，确保鲸鱼脸始终朝向屏幕内侧。
+        assertEquals(1f, OverlayBallPolicy.collapsedWhaleScaleX(dockedRight = true), 0.001f)
+        assertEquals(-1f, OverlayBallPolicy.collapsedWhaleScaleX(dockedRight = false), 0.001f)
+    }
+
+    @Test
+    fun rotatesCompletionLineDeterministicallyAndSafely() {
+        assertEquals(0, OverlayBallPolicy.completionLineIndex(0, 0))
+        assertEquals(0, OverlayBallPolicy.completionLineIndex(3, -1))
+        val indices = (0 until 5).map { OverlayBallPolicy.completionLineIndex(it, 5) }
+        assertEquals(listOf(0, 1, 2, 3, 4), indices)
+        assertEquals(0, OverlayBallPolicy.completionLineIndex(5, 5))
+        // 溢出成负数时也能安全落到合法下标内。
+        assertTrue(OverlayBallPolicy.completionLineIndex(-1, 5) in 0 until 5)
+    }
+
+    @Test
+    fun mapsEdgeStyleSizeAndCompletionModeWireValues() {
+        for (style in OverlayBallPolicy.OverlayEdgeStyle.entries) {
+            assertEquals(style, OverlayBallPolicy.OverlayEdgeStyle.fromWire(style.wireValue))
+            assertEquals(style, OverlayBallPolicy.OverlayEdgeStyle.fromCode(style.code))
+        }
+        assertEquals(null, OverlayBallPolicy.OverlayEdgeStyle.fromWire("unknown"))
+        assertEquals(OverlayBallPolicy.OverlayEdgeStyle.WHALE_PEEK, OverlayBallPolicy.OverlayEdgeStyle.fromCode(99))
+
+        for (size in OverlayBallPolicy.OverlayBallSize.entries) {
+            assertEquals(size, OverlayBallPolicy.OverlayBallSize.fromWire(size.wireValue))
+            assertEquals(size, OverlayBallPolicy.OverlayBallSize.fromCode(size.code))
+            assertTrue(size.peekVisibleDp < size.peekOutVisibleDp)
+            assertTrue(size.peekOutVisibleDp < size.ballDp)
+        }
+        assertEquals(OverlayBallPolicy.OverlayBallSize.STANDARD, OverlayBallPolicy.OverlayBallSize.fromCode(null))
+
+        for (mode in OverlayBallPolicy.OverlayCompletionMode.entries) {
+            assertEquals(mode, OverlayBallPolicy.OverlayCompletionMode.fromWire(mode.wireValue))
+            assertEquals(mode, OverlayBallPolicy.OverlayCompletionMode.fromCode(mode.code))
+        }
+        assertEquals(OverlayBallPolicy.OverlayCompletionMode.WHALE_LINE, OverlayBallPolicy.OverlayCompletionMode.fromCode(null))
     }
 }

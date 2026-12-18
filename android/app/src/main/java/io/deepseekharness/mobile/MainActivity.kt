@@ -13,6 +13,10 @@ import android.provider.OpenableColumns
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewDatabase
 import android.widget.Toast
@@ -27,6 +31,10 @@ import io.deepseekharness.mobile.runtime.RuntimeSharedInbox
 import io.deepseekharness.mobile.runtime.RuntimeStore
 import io.deepseekharness.mobile.runtime.SharedFileImportBatch
 import io.deepseekharness.mobile.runtime.SharedFileImportBatch.Status as ImportResult
+import io.deepseekharness.mobile.runtime.diagnostics.ClientIncidentLog
+import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent
+import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel
+import java.util.concurrent.ForkJoinPool
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -76,6 +84,47 @@ class MainActivity : BridgeActivity() {
                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                     super.doUpdateVisitedHistory(view, url, isReload)
                     highRiskSettingsVisible = AccessibilityAutomationPolicy.isHighRiskSettingsAddress(url, localUrl)
+                }
+
+                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                    super.onReceivedError(view, request, error)
+                    val mainFrame = request?.isForMainFrame == true
+                    val errCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.errorCode else null
+                    val desc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.description?.toString() else null
+                    val path = request?.url?.path?.take(64).orEmpty()
+                    recordShellWebViewError(
+                        level = if (mainFrame) DiagnosticLevel.ERROR else DiagnosticLevel.WARN,
+                        code = if (mainFrame) "SHELL_LOAD_FAILED" else "SHELL_RESOURCE_FAILED",
+                        reason = if (mainFrame) "main_load_error" else "sub_load_error",
+                        status = errCode?.let { kotlin.math.abs(it) },
+                        detail = listOf(path, desc.orEmpty()).filter { it.isNotEmpty() }.joinToString(" - "),
+                    )
+                }
+
+                override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                    super.onReceivedHttpError(view, request, errorResponse)
+                    val statusCode = errorResponse?.statusCode ?: return
+                    if (statusCode < 400) return
+                    val path = request?.url?.path?.take(64).orEmpty()
+                    recordShellWebViewError(
+                        level = if (statusCode >= 500) DiagnosticLevel.ERROR else DiagnosticLevel.WARN,
+                        code = "SHELL_HTTP_$statusCode",
+                        reason = if (request?.isForMainFrame == true) "main_http_error" else "sub_http_error",
+                        status = statusCode,
+                        detail = "HTTP $statusCode $path",
+                    )
+                }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    val crashed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) detail?.didCrash() == true else true
+                    recordShellWebViewError(
+                        level = DiagnosticLevel.ERROR,
+                        code = "SHELL_RENDERER_GONE",
+                        reason = if (crashed) "did_crash" else "killed_by_system",
+                        status = null,
+                        detail = if (crashed) "Shell WebView renderer crashed" else "Shell WebView renderer killed by system",
+                    )
+                    return super.onRenderProcessGone(view, detail)
                 }
             })
             highRiskSettingsVisible = AccessibilityAutomationPolicy.isHighRiskSettingsAddress(shellBridge.webView.url, localUrl)
@@ -178,6 +227,39 @@ class MainActivity : BridgeActivity() {
      * Capacitor 的桥接初始化并行，provider 初始化全局只发生一次，随后管理界面与
      * Harness 会话页创建 WebView 时直接复用。异常静默回退到系统默认的懒加载路径。
      */
+    private fun recordShellWebViewError(
+        level: DiagnosticLevel,
+        code: String,
+        reason: String,
+        status: Int?,
+        detail: String?,
+    ) {
+        val app = applicationContext
+        ForkJoinPool.commonPool().execute {
+            runCatching {
+                val store = RuntimeStore(app)
+                val fields = buildMap {
+                    put("component", "shell_webview")
+                    put("reason", reason)
+                    put("code", code)
+                    if (status != null && status > 0) put("status", status.toString())
+                }
+                store.diagnostics.record(level, DiagnosticEvent.WEBVIEW_ERROR, fields)
+                if (store.diagnostics.enabled()) {
+                    ClientIncidentLog(app).record(
+                        level = level,
+                        source = "webview",
+                        code = code,
+                        component = "shell_webview",
+                        action = reason,
+                        status = status,
+                        detail = detail,
+                    )
+                }
+            }
+        }
+    }
+
     private fun warmUpWebView() {
         webViewWarmupExecutor.execute {
             runCatching { WebViewDatabase.getInstance(applicationContext) }

@@ -15,7 +15,7 @@ const LANGUAGE_NAMES: Readonly<Record<Language, string>> = {
   ko: '한국어',
 }
 
-export function LanguageSettings({ initial = false }: { initial?: boolean }) {
+export function LanguageSettings({ initial = false, embedded = false }: { initial?: boolean; embedded?: boolean }) {
   const language = useLanguage()
   const dictionaryStatus = getLanguageDictionaryRetryStatus(language)
   const [selected, setSelected] = useState<Language>(language ?? 'zh-CN')
@@ -38,6 +38,35 @@ export function LanguageSettings({ initial = false }: { initial?: boolean }) {
     // 无论原生结果如何都先让界面切过去：点了没反应比「下次再问一次」更糟。
     if (!await saveLanguage(value)) setFailed(true)
     setSaving(false)
+  }
+
+  if (embedded && !initial) {
+    return (
+      <div className="language-settings-embedded" aria-labelledby="language-title">
+        <span className="management-icon" aria-hidden="true"><Languages size={20} /></span>
+        <div className="management-copy">
+          <strong id="language-title">{t('界面语言')}</strong>
+          <small>{t('立即生效并保存')}</small>
+        </div>
+        <div className="language-control">
+          <label className="sr-only" htmlFor="app-language">{t('语言')}</label>
+          <select disabled={saving} id="app-language" value={language ?? 'zh-CN'} onChange={event => {
+            const value = event.target.value
+            if (!isLanguage(value)) return
+            void change(value)
+          }}>
+            {LANGUAGES.map(item => <option key={item} value={item} lang={item}>{LANGUAGE_NAMES[item]}</option>)}
+          </select>
+        </div>
+        {language && dictionaryStatus && (
+          <button className="button button-secondary" type="button" disabled={saving || dictionaryStatus === 'loading'}
+            onClick={() => void retryLanguageDictionary(language)}>
+            {dictionaryStatus === 'loading' ? t('正在加载语言包…') : t('重新加载语言包')}
+          </button>
+        )}
+        {failed && <p role="alert">{t('语言已切换，但本机存储不可用，下次启动可能再次询问。')}</p>}
+      </div>
+    )
   }
 
   return (

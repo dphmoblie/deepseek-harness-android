@@ -20,6 +20,7 @@ export type AppView =
   | 'settings-appearance-dsh'
   | 'settings-runtime'
   | 'settings-runtime-keepalive'
+  | 'settings-runtime-assistant'
   | 'settings-runtime-network'
   | 'settings-device-shell'
   | 'settings-device-shizuku'
@@ -52,6 +53,7 @@ export type SettingsPage =
   | 'appearance-dsh'
   | 'runtime'
   | 'runtime-keepalive'
+  | 'runtime-assistant'
   | 'runtime-network'
   | 'device-shell'
   | 'device-shizuku'
@@ -73,12 +75,13 @@ export const SETTINGS_PAGE_META: Record<SettingsPage, { title: string; hint: str
   models: { title: '模型与密钥', hint: '账号登录、供应商与 API Key', view: 'settings-models' },
   // 模型页的三级页：已配置的供应商留在二级页，未配置的模板集中在这里，避免二级页被一长串「未配置」占满。
   'models-providers': { title: '添加内置供应商', hint: '选择常用内置供应商并填写密钥', view: 'settings-models-providers', parent: 'models' },
-  appearance: { title: '外观与显示', hint: '语言、主题配色、方向与对话页同步', view: 'settings-appearance' },
+  appearance: { title: '外观与显示', hint: '语言、主题配色、背景与对话页同步', view: 'settings-appearance' },
   'appearance-display': { title: '显示与配色', hint: '字号、屏幕常亮、方向与主题配色', view: 'settings-appearance-display', parent: 'appearance' },
   'appearance-background': { title: '背景与卡片', hint: '背景图片或视频、卡片透明度与取色', view: 'settings-appearance-background', parent: 'appearance' },
   'appearance-dsh': { title: '对话页外观同步', hint: '将主题、透明度与背景同步到 Harness', view: 'settings-appearance-dsh', parent: 'appearance' },
   runtime: { title: '运行与网络', hint: '后台保活、预启动、悬浮球与网络', view: 'settings-runtime' },
   'runtime-keepalive': { title: '后台保活与悬浮球', hint: '后台保活、预启动、悬浮球与通知状态', view: 'settings-runtime-keepalive', parent: 'runtime' },
+  'runtime-assistant': { title: '系统智能助理', hint: '设置默认助理，用系统手势唤醒对话', view: 'settings-runtime-assistant', parent: 'runtime' },
   'runtime-network': { title: '网络与浏览方式', hint: '对话页联网范围与系统浏览器', view: 'settings-runtime-network', parent: 'runtime' },
   'device-shell': { title: '设备控制', hint: 'Shizuku、设备 Shell 与 Root 通道', view: 'settings-device-shell' },
   'device-shizuku': { title: 'Shizuku 与设备 Shell', hint: 'Shizuku 授权连接与设备终端', view: 'settings-device-shizuku', parent: 'device-shell' },
@@ -93,7 +96,7 @@ export const SETTINGS_PAGE_META: Record<SettingsPage, { title: string; hint: str
   'diagnostics-log': { title: '日志记录与导出', hint: '诊断记录开关、保留天数、查看与分享', view: 'settings-diagnostics-log', parent: 'diagnostics' },
   'diagnostics-capability': { title: '环境自检与设备能力', hint: '运行时自检、修复与设备能力检测', view: 'settings-diagnostics-capability', parent: 'diagnostics' },
   about: { title: '关于与反馈', hint: '问题反馈、交流群与免责说明', view: 'settings-about' },
-  versions: { title: '版本管理', hint: '运行时版本、Harness 版本、快照与应用更新', view: 'versions' },
+  versions: { title: '版本管理', hint: 'Ubuntu 运行时、版本切换、备份与应用更新', view: 'versions' },
   'versions-runtime': { title: '运行时版本', hint: '切换上一版或恢复内置环境', view: 'versions-runtime', parent: 'versions' },
   'versions-harness': { title: 'Harness 上游版本', hint: '安装官方 dsh，管理默认版本', view: 'versions-harness', parent: 'versions' },
   'versions-snapshots': { title: '数据备份', hint: '创建、恢复与管理本机备份', view: 'versions-snapshots', parent: 'versions' },
@@ -179,7 +182,7 @@ const SETTINGS_HOME_LINKS: SettingsHomeEntry[] = [
     id: 'appearance',
     group: 'general',
     title: '外观与显示',
-    hint: '语言、主题配色、方向与对话页同步',
+    hint: '语言、主题配色、背景与对话页同步',
     keywords: ['语言', '中文', '英文', '日语', '韩语', 'language', 'english', '主题', '外观', '字号', '字体', '深色', '浅色', '常亮', '背景', '壁纸', '视频', '图片', '透明度', '卡片', '颜色', '强调色', '方向', '横屏', '竖屏', '旋转', 'dsh', '同步', 'theme', 'font', 'appearance', 'background', 'color', 'orientation', 'landscape', 'portrait'],
     target: { kind: 'page', page: 'appearance' },
     icon: <Palette size={20} />,
@@ -249,6 +252,17 @@ const SETTINGS_HOME_LINKS: SettingsHomeEntry[] = [
     icon: <BellRing size={20} />,
   },
   {
+    id: 'runtime-assistant',
+    group: 'runtime',
+    subEntry: true,
+    breadcrumb: '运行与网络',
+    title: SETTINGS_PAGE_META['runtime-assistant'].title,
+    hint: SETTINGS_PAGE_META['runtime-assistant'].hint,
+    keywords: ['默认应用', '数字助理', '系统助手', '智能助手', '辅助应用', '电源键', '对话小窗', 'assistant', 'assist'],
+    target: { kind: 'page', page: 'runtime-assistant' },
+    icon: <Bot size={20} />,
+  },
+  {
     id: 'runtime-network',
     group: 'runtime',
     subEntry: true,
@@ -262,6 +276,8 @@ const SETTINGS_HOME_LINKS: SettingsHomeEntry[] = [
   {
     id: 'environment',
     group: 'runtime',
+    subEntry: true,
+    breadcrumb: '版本管理',
     title: 'Ubuntu 运行时',
     hint: '安装、更新、修复与重置运行环境',
     keywords: ['ubuntu', '运行时', '环境', '安装', '重置', '修复', '保留数据', '更新', '来源', '旧版', '历史版本', '下载', '降级', 'proot', 'linux', 'runtime', 'reset', 'repair', 'install', 'downgrade'],
@@ -273,7 +289,7 @@ const SETTINGS_HOME_LINKS: SettingsHomeEntry[] = [
     group: 'runtime',
     title: SETTINGS_PAGE_META.versions.title,
     hint: SETTINGS_PAGE_META.versions.hint,
-    keywords: ['版本', 'version', '运行时版本', '上一版本', '回退', '切回', '切换', '回滚', '降级', '升级', '更新', '测试版', 'beta', '快照', '备份', '残留', '清理', 'dsh', 'apk', 'previous', 'rollback', 'switch', 'snapshot', 'update'],
+    keywords: ['版本', 'version', 'ubuntu', '运行时', '运行时版本', '修复', '重置', '上一版本', '回退', '切回', '切换', '回滚', '降级', '升级', '更新', '测试版', 'beta', '快照', '备份', '残留', '清理', 'dsh', 'apk', 'previous', 'rollback', 'switch', 'snapshot', 'update'],
     target: { kind: 'page', page: 'versions' },
     icon: <RotateCcw size={20} />,
   },

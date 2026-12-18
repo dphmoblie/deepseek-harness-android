@@ -4,6 +4,11 @@ import test from 'node:test'
 
 const service = await readFile(new URL('../android/app/src/main/java/io/deepseekharness/mobile/accessibility/DeepSeekAccessibilityService.kt', import.meta.url), 'utf8')
 
+test('用户开始规则和服务重连都会同步原生规则闸门', () => {
+  assert.match(service, /override fun onServiceConnected\(\) \{[^}]*automationEnabled = AutomationControlPolicy\.admits\(automationRuntime\(\)\)/u)
+  assert.match(service, /fun applyAutomationRuntime\([^\n]*\{[^}]*automationRuntimeCache = next[^}]*automationEnabled = AutomationControlPolicy\.admits\(next\)/u)
+})
+
 function bodyOf(start, end) {
   const from = service.indexOf(start)
   const to = service.indexOf(end, from)

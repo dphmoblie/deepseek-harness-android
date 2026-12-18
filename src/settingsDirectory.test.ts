@@ -27,6 +27,7 @@ describe('设置登记表', () => {
     ['批量检测', 'models'], ['匹配试运行', 'automation-params'], ['仅重试失败项', 'files'],
     ['外观预览', 'appearance-display'], ['卡片预览', 'appearance-background'], ['同步预览', 'appearance-dsh'],
     ['旧版 下载', 'environment'], ['历史版本 降级', 'environment'], ['ubuntu downgrade', 'environment'],
+    ['默认应用 助理', 'runtime-assistant'], ['电源键 唤醒', 'runtime-assistant'],
   ])('搜索操作名「%s」指向对应入口', (query, id) => {
     const matches = SETTINGS_HOME_ENTRIES.filter(entry => matchesSettingsHomeQuery(entry, query))
     expect(matches.map(entry => entry.id)).toEqual([id])

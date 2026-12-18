@@ -1,7 +1,7 @@
 # 旧 WebView 兼容：上游函数缺失怎么定位、怎么修
 
-面向的故障形态只有一句用户描述：「**安卓 10 上打开对话，白屏 / 某个面板点开报
-`xxx is not a function`**」。本文记录这条链路的判定口径、定位工具与修复分层，
+旧版 WebView 可能在打开对话时白屏、在点击面板时报 `xxx is not a function`，
+也可能在没有脚本报错时让侧栏挤占正文。本文记录这条链路的判定口径、定位工具与修复分层，
 对应的代码是 `HarnessPolyfill.kt`（注入 Harness 页面）、`src/legacyGlobals.ts`（应用外壳）、
 `vite.config.ts` 的 `build.target`，工具是 `scripts/webview-compat-contract.mjs`（契约表）、
 `scripts/webview-compat-scan.mjs`（扫描器）、`scripts/webview-compat.test.mjs`（契约测试）
@@ -16,10 +16,10 @@ Harness 前端跑在**系统 WebView** 里，不是应用内置的 Node。两者
 | --- | --- | --- | --- |
 | 语法层 | 白屏，console 只有一条 `Uncaught SyntaxError`，页面一行 JS 都没跑 | **不能**（解析期失败，注入脚本自己都执行不到） | 构建目标 / 产物语法降级 |
 | API 层 | 界面在，点某个入口报 `X is not a function` | 能 | document-start 注入 + 外壳垫片 |
-| 样式层 | 界面在，只是外观退化（半透明变实色、抽屉不浮起） | 不必补 | 已有的 `@supports` 兜底 + `legacyWebView.ts` 的提示 |
+| 样式层 | 侧栏挤占正文、设置按钮滚不到、弹窗或按钮变透明 | 能 | 结构标记、窄屏布局和实色令牌，见第 3.5 节 |
 
-判据只有一条：**看 `chrome://inspect` 里的第一条错误**。SyntaxError 属语法层；`is not a function`
-/ `is not defined` 属 API 层；什么都没有、只是不好看，属样式层。
+先看 `chrome://inspect` 里的第一条错误。`SyntaxError` 属语法层，`is not a function`
+或 `is not defined` 属 API 层。页面可显示但操作受阻时，检查抽屉和弹窗的计算样式、尺寸及点击区域。
 
 ## 2. 怎么找「上游到底缺了什么」
 
@@ -132,6 +132,21 @@ node scripts/webview-compat-scan.mjs --baseline android10-stock dist-legacy
 在 Chromium 74 上是解析期 SyntaxError——外壳白屏，跟上游一点关系都没有。`cssTarget` 保持
 `chrome100`：样式降级另有 `@supports` 通道，压到 74 只会让构建器去警告一堆已知项。
 
+### 3.5 样式层在旧内核上保留手机布局
+
+对话页一直使用官方前端。旧内核忽略含 `:has()` 的整条样式时，用户看到的就是原本的三列布局。
+`android/app/src/main/assets/support/harness-legacy-layout.js` 和同名 CSS 按能力补齐布局。
+它们由 `HarnessPolyfill` 在应用内注入，也随派生的 `dsh-webview-entry.js` 在选择脚本入口前执行。
+因此只更新启动器时，应用内已有运行时也能使用补丁。外部浏览器需要运行时自身带有这份入口。
+
+- 缺少 `:has()` 时，仅给同层有左右标记的旧框架和包含分类导航的设置弹窗添加布局标记。
+  已带 `data-sidebar-drawer` 的布局沿用上游的开关和遮罩。对话正文、输入值和凭据不参与匹配。
+- 手机竖屏和低高度触屏横屏都允许横向滚动设置分类，选项区独立纵向滚动。宽屏保留原有分栏。
+- 缺少 `color-mix()` 时，仅在同步了外壳主题的页面使用实色令牌。混色和布局分别检测，
+  仅缺混色的内核无需监听布局变化。应用外壳的增强样式仍需在同一选择器上提供基础样式。
+- 更新对话界面时，检查新旧两种侧栏、右栏全屏与关闭、设置分类和底部保存按钮。分别验证
+  只更新启动器的旧运行时和包含新入口的运行时。浏览器模拟不能替代旧系统 WebView 实测。
+
 ## 4. 决策点（还没定，需要产品口径）
 
 1. **Chromium < 94 的机器到底支不支持**。降级脚本已把「支持」变成可执行选项，但要决定：
@@ -183,7 +198,8 @@ gh workflow run android-build.yml -f webview_smoke=true
 node --test scripts/webview-compat.test.mjs     # 契约表 + 扫描器 + 降级脚本
 node --test scripts/webview-polyfill.test.mjs   # 注入脚本在 vm 里的语义（含缺 API 的假内核）
 node scripts/webview-compat-scan.mjs --baseline android10-stock --strict   # 未覆盖缺口 → 退出 1
-node node_modules/vitest/vitest.mjs run src/legacyGlobals.test.ts
+node --test scripts/harness-legacy-layout.test.mjs  # 旧布局标记、上游抽屉和重复注入
+node node_modules/vitest/vitest.mjs run src/legacyGlobals.test.ts src/legacyWebViewCss.test.ts
 cd android && ./gradlew :app:testDebugUnitTest --tests "*HarnessPolyfillTest*"
 cd android && ./gradlew :app:compileDebugAndroidTestKotlin   # 仪器用例能否编译
 ```

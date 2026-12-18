@@ -1,43 +1,154 @@
+import { useSyncExternalStore } from 'react'
 import { readCustomTextColor } from './theme'
 import { withAlpha } from './ui/cssColor'
 
+/** 卡片边框动效模式：静谧微霜（静止）/ 柔光呼吸（淡入淡出同心框）/ 渐隐流光（圆角光尾）。 */
+export type CardBorderEffect = 'frost' | 'breathe' | 'silk'
+/** 呼吸与流光的节奏速度：舒缓 / 标准 / 灵动。 */
+export type CardBorderSpeed = 'calm' | 'normal' | 'lively'
+/** 边框粗细（px）：固定三档，避免任意数值导致布局抖动。 */
+export type CardBorderWidth = 1 | 1.5 | 2
+/** 边框动效作用范围：仅焦点卡片（默认清爽）或扩展至常规卡片。 */
+export type CardBorderScope = 'focus' | 'all'
+
 /**
- * 卡片外观 + 按钮/输入框的底色透明度。
+ * 卡片外观 + 按钮/输入框底色透明度 + 边框动效（呼吸 / 流光 / 四芒星）。
  *
  * [controlOpacity] 与卡片不透明度分开：卡片管的是承载内容的底板，按钮与输入框是可直接
  * 操作的控件，二者对「看得清」的要求不同（控件半透明过头会连边界都找不到）。
- * 旧版本存储没有这个键，读取时按 100% 迁移，不改变既有外观。
+ * 旧版本存储缺少新增字段时按默认值迁移，不改变既有可用性。
  */
-export interface CardAppearance { opacity: number; blur: number; color: string; controlOpacity: number }
+export interface CardAppearance {
+  opacity: number
+  blur: number
+  color: string
+  controlOpacity: number
+  borderEffect: CardBorderEffect
+  borderColor: string
+  borderGlowIntensity: number
+  borderSpeed: CardBorderSpeed
+  borderWidth: CardBorderWidth
+  borderSparkles: boolean
+  borderScope: CardBorderScope
+}
+
 const APPEARANCE_KEY = 'dsh-card-appearance-v1'
 const APPEARANCE_EVENT = 'dsh-appearance-change'
 export const BACKGROUND_EVENT = 'dsh-background-change'
-export const DEFAULT_CARD: CardAppearance = { opacity: 100, blur: 0, color: '', controlOpacity: 100 }
+
+const BORDER_EFFECTS: readonly CardBorderEffect[] = ['frost', 'breathe', 'silk']
+const BORDER_SPEEDS: readonly CardBorderSpeed[] = ['calm', 'normal', 'lively']
+const BORDER_WIDTHS: readonly CardBorderWidth[] = [1, 1.5, 2]
+const BORDER_SCOPES: readonly CardBorderScope[] = ['focus', 'all']
+
+const BORDER_SPEED_DURATIONS: Readonly<Record<CardBorderSpeed, { breathe: string; silk: string }>> = {
+  calm: { breathe: '4.2s', silk: '7.8s' },
+  normal: { breathe: '2.8s', silk: '5.4s' },
+  lively: { breathe: '1.9s', silk: '3.6s' },
+}
+
+export const DEFAULT_CARD: CardAppearance = {
+  opacity: 100,
+  blur: 0,
+  color: '',
+  controlOpacity: 100,
+  borderEffect: 'breathe',
+  borderColor: '',
+  borderGlowIntensity: 75,
+  borderSpeed: 'normal',
+  borderWidth: 1.5,
+  borderSparkles: true,
+  borderScope: 'focus',
+}
 const MAX_BACKGROUND_BYTES = 50 * 1024 * 1024
 /** 已选背景的轻量标记（只存“有没有”，不存内容）。 */
 const BACKGROUND_PRESENT_KEY = 'dsh-background-present-v1'
 
+export function isCardBorderEffect(value: unknown): value is CardBorderEffect {
+  return typeof value === 'string' && (BORDER_EFFECTS as readonly string[]).includes(value)
+}
+
+export function isCardBorderSpeed(value: unknown): value is CardBorderSpeed {
+  return typeof value === 'string' && (BORDER_SPEEDS as readonly string[]).includes(value)
+}
+
 function validateCard(value: unknown): CardAppearance {
   if (!value || typeof value !== 'object') throw new Error('卡片参数无效')
   const data = value as Record<string, unknown>
-  // 旧存储没有 controlOpacity：按 100% 迁移，不改变既有外观。
+  // 旧存储没有这些字段时按默认值迁移，不抛错、不破坏升级体验。
   const controlOpacity = data.controlOpacity === undefined ? DEFAULT_CARD.controlOpacity : data.controlOpacity
-  if (typeof data.opacity !== 'number' || !Number.isInteger(data.opacity) || data.opacity < 30 || data.opacity > 100 ||
+  const borderEffect = data.borderEffect === undefined ? DEFAULT_CARD.borderEffect : data.borderEffect
+  const borderColor = data.borderColor === undefined ? DEFAULT_CARD.borderColor : data.borderColor
+  const borderGlowIntensity = data.borderGlowIntensity === undefined ? DEFAULT_CARD.borderGlowIntensity : data.borderGlowIntensity
+  const borderSpeed = data.borderSpeed === undefined ? DEFAULT_CARD.borderSpeed : data.borderSpeed
+  const borderWidth = data.borderWidth === undefined ? DEFAULT_CARD.borderWidth : data.borderWidth
+  const borderSparkles = data.borderSparkles === undefined ? DEFAULT_CARD.borderSparkles : data.borderSparkles
+  const borderScope = data.borderScope === undefined ? DEFAULT_CARD.borderScope : data.borderScope
+  if (
+    typeof data.opacity !== 'number' || !Number.isInteger(data.opacity) || data.opacity < 30 || data.opacity > 100 ||
     typeof data.blur !== 'number' || !Number.isInteger(data.blur) || data.blur < 0 || data.blur > 24 ||
     typeof controlOpacity !== 'number' || !Number.isInteger(controlOpacity) || controlOpacity < 40 || controlOpacity > 100 ||
-    typeof data.color !== 'string' || (data.color !== '' && !/^#[0-9a-f]{6}$/i.test(data.color))) throw new Error('卡片参数无效')
-  return { opacity: data.opacity, blur: data.blur, color: data.color, controlOpacity }
+    typeof data.color !== 'string' || (data.color !== '' && !/^#[0-9a-f]{6}$/i.test(data.color)) ||
+    !isCardBorderEffect(borderEffect) ||
+    typeof borderColor !== 'string' || (borderColor !== '' && !/^#[0-9a-f]{6}$/i.test(borderColor)) ||
+    typeof borderGlowIntensity !== 'number' || !Number.isInteger(borderGlowIntensity) || borderGlowIntensity < 20 || borderGlowIntensity > 100 ||
+    !isCardBorderSpeed(borderSpeed) ||
+    typeof borderWidth !== 'number' || !(BORDER_WIDTHS as readonly number[]).includes(borderWidth) ||
+    typeof borderSparkles !== 'boolean' ||
+    typeof borderScope !== 'string' || !(BORDER_SCOPES as readonly string[]).includes(borderScope)
+  ) {
+    throw new Error('卡片参数无效')
+  }
+  return {
+    opacity: data.opacity,
+    blur: data.blur,
+    color: data.color,
+    controlOpacity,
+    borderEffect,
+    borderColor,
+    borderGlowIntensity,
+    borderSpeed,
+    borderWidth: borderWidth as CardBorderWidth,
+    borderSparkles,
+    borderScope: borderScope as CardBorderScope,
+  }
 }
+
+let cachedRaw: string | null | undefined
+let cachedSnapshot: CardAppearance = DEFAULT_CARD
+
 export function readCard(): CardAppearance {
-  try { return validateCard(JSON.parse(localStorage.getItem(APPEARANCE_KEY) ?? 'null')) } catch { return { ...DEFAULT_CARD } }
+  try {
+    const raw = localStorage.getItem(APPEARANCE_KEY)
+    if (raw === cachedRaw) return cachedSnapshot
+    cachedRaw = raw
+    cachedSnapshot = validateCard(JSON.parse(raw ?? 'null'))
+    return cachedSnapshot
+  } catch {
+    cachedRaw = null
+    cachedSnapshot = DEFAULT_CARD
+    return DEFAULT_CARD
+  }
 }
+
 export function applyCard(value: CardAppearance): void {
   const checked = validateCard(value)
   const root = document.documentElement
+  const timing = BORDER_SPEED_DURATIONS[checked.borderSpeed]
+  root.dataset.cardBorder = checked.borderEffect
+  root.dataset.cardBorderScope = checked.borderScope
+  root.dataset.cardSparkles = checked.borderSparkles ? 'true' : 'false'
+  root.dataset.cardTranslucent = checked.opacity < 100 ? 'true' : 'false'
   root.style.setProperty('--card-opacity', `${checked.opacity}%`)
   root.style.setProperty('--card-blur', `${checked.blur}px`)
   // 按钮与输入框共用这一条：两处控件各写一个变量，迟早出现「按钮透明了、输入框没跟上」。
   root.style.setProperty('--control-opacity', `${checked.controlOpacity}%`)
+  root.style.setProperty('--card-border-intensity', (checked.borderGlowIntensity / 100).toFixed(2))
+  root.style.setProperty('--card-breathe-dur', timing.breathe)
+  root.style.setProperty('--card-silk-dur', timing.silk)
+  root.style.setProperty('--card-border-width', `${checked.borderWidth}px`)
+  if (checked.borderColor) root.style.setProperty('--card-border-color', checked.borderColor)
+  else root.style.removeProperty('--card-border-color')
   if (checked.color) {
     root.style.setProperty('--card-color', checked.color)
     const [r, g, b] = [1, 3, 5].map(offset => parseInt(checked.color.slice(offset, offset + 2), 16))
@@ -49,11 +160,33 @@ export function applyCard(value: CardAppearance): void {
     for (const name of ['--card-color', '--card-ink', '--card-muted']) root.style.removeProperty(name)
   }
 }
+
 export function saveCard(value: CardAppearance): void {
   const checked = validateCard(value)
-  localStorage.setItem(APPEARANCE_KEY, JSON.stringify(checked))
+  const serialized = JSON.stringify(checked)
+  localStorage.setItem(APPEARANCE_KEY, serialized)
+  cachedRaw = serialized
+  cachedSnapshot = checked
   applyCard(checked)
   window.dispatchEvent(new Event(APPEARANCE_EVENT))
+}
+
+function subscribeCard(listener: () => void): () => void {
+  const onStorage = () => {
+    cachedRaw = undefined
+    applyCard(readCard())
+    listener()
+  }
+  window.addEventListener(APPEARANCE_EVENT, listener)
+  window.addEventListener('storage', onStorage)
+  return () => {
+    window.removeEventListener(APPEARANCE_EVENT, listener)
+    window.removeEventListener('storage', onStorage)
+  }
+}
+
+export function useCardAppearance(): CardAppearance {
+  return useSyncExternalStore(subscribeCard, readCard, () => DEFAULT_CARD)
 }
 
 /** 同时检查大小、MIME 和文件签名，拒绝 HTML、SVG 及伪装的脚本文件。 */

@@ -7,10 +7,13 @@ import './legacyGlobals'
 // 样式跟着 TerminalPanel 走才能让首屏 CSS 不包含终端相关的规则。
 import './styles.css'
 import { App } from './App'
+import { installGlobalErrorCapture } from './clientDiagnostics'
 import { AppErrorBoundary } from './components/AppErrorBoundary'
 import { applyTheme, applyTextColor, readThemeMode } from './theme'
 import { applyCard, readCard } from './appearance'
 import { applyVisualEffects, readVisualEffects } from './visualEffects'
+
+installGlobalErrorCapture()
 
 const root = document.getElementById('root')
 

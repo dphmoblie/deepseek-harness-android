@@ -1,11 +1,33 @@
 import { validatePluginCatalog, validatePluginRequest } from './plugins'
 import { harnessVersionRequest, validateHarnessProgress, validateHarnessReleases, validateHarnessVersions, type HarnessProgress, type HarnessVersionOperation } from './harnessVersions'
 import { validateInstalledApplications, validateInstalledApplicationsPermission } from './installedApplications'
+import {
+  assertAutomationWorkflowInput,
+  assertRunAutomationWorkflowOptions,
+  assertStartVirtualScreenRecordingOptions,
+  assertStopVirtualScreenRecordingOptions,
+  assertWorkflowId,
+  assertWorkflowWriteMode,
+  validateAccessibilityAutomationPackages,
+  validateAutomationWorkflowDeleteResult,
+  validateAutomationWorkflowDetail,
+  validateAutomationWorkflowList,
+  validateAutomationWorkflowRunState,
+  validateAutomationWorkflowSaveResult,
+  validateVirtualScreenRecordingState,
+  validateVirtualScreenRecordingStopResult,
+  type AutomationWorkflow,
+  type AutomationWorkflowWriteMode,
+  type RunAutomationWorkflowOptions,
+  type StartVirtualScreenRecordingOptions,
+  type StopVirtualScreenRecordingOptions,
+} from './workflows'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import type { PluginListenerHandle } from '@capacitor/core'
 import { validateSyncedTheme } from '../adaptiveAccent'
 import { validateBackgroundRef, validateBackgroundState } from '../backgroundRef'
 import { createBrowserBridge } from './browser'
+import { clearClientIncidents, registerClientDiagnosticSink, reportClientIncident } from '../clientDiagnostics'
 import { isLanguage, type Language } from '../i18n'
 import { validateSelfCheckOperation, type SelfCheckOperation } from '../runtimeSelfCheck'
 import type {
@@ -15,6 +37,7 @@ import type {
   PluginCatalog,
   DeviceCommand,
   DeviceCommandResult,
+  ClientDiagnosticInput,
   DiagnosticLogExport,
   DiagnosticLogState,
   HighRiskPermissionsUpdate,
@@ -103,7 +126,9 @@ import {
   validateModelCatalogResult,
   validateModelConnectivityResult,
   validateNotificationPermissionResult,
+  assertOverlayBallAppearanceUpdate,
   validateOverlayBallState,
+  validateSystemAssistantState,
   validateRuntimeProgress,
   validateAppUpdateProgress,
   validateRuntimeInstallResult,
@@ -151,8 +176,15 @@ interface NativeRuntimePlugin {
   getCompanionStatus(): Promise<unknown>
   disconnectCompanion(): Promise<unknown>
   setCompanionHarnessWorkspace(options: { enabled: boolean }): Promise<unknown>
+  setCompanionHarnessWorkspaceWrite(options: { enabled: boolean }): Promise<unknown>
   shareCompanionInboxFile(options: { relativePath: string }): Promise<void>
   companionRequest(options: { method: 'GET' | 'POST'; path: string; body?: object }): Promise<unknown>
+  getCompanionGatewayStatus(): Promise<unknown>
+  pairCompanionGateway(options: { invitation: string }): Promise<unknown>
+  scanCompanionGateway(): Promise<unknown>
+  revokeCompanionGateway(options: { deviceId: string }): Promise<unknown>
+  setCompanionGatewayMode(options: { mode: 'lan' | 'relay'; relayUrl?: string }): Promise<unknown>
+  setCompanionGatewayKeepAlive(options: { enabled: boolean }): Promise<unknown>
   getAppOrientation(): Promise<unknown>
   setAppOrientation(options: { mode: AppOrientationMode }): Promise<unknown>
   getNavigationBarHidden(): Promise<unknown>
@@ -238,6 +270,32 @@ interface NativeRuntimePlugin {
   setAccessibilityAutomationRuntime(options: { action: AccessibilityAutomationAction }): Promise<unknown>
   /** 读自动化运行记录与拦截原因；仅在本次无障碍服务会话内有效。 */
   getAccessibilityAutomationRuns(options: { packageName?: string }): Promise<unknown>
+  /** 读自动化可用包名汇总（白名单 + 已存规则 + 已存工作流 + 当前副屏应用）。 */
+  listAccessibilityAutomationPackages(): Promise<unknown>
+  /** 列出自动化工作流摘要。 */
+  listAutomationWorkflows(options?: { packageName?: string }): Promise<unknown>
+  /** 读单条工作流全文。 */
+  getAutomationWorkflow(options: { workflowId: string }): Promise<unknown>
+  /** 新建或更新工作流。 */
+  saveAutomationWorkflow(options: { mode: AutomationWorkflowWriteMode; workflow: AutomationWorkflow }): Promise<unknown>
+  /** 删除工作流。 */
+  deleteAutomationWorkflow(options: { workflowId: string }): Promise<unknown>
+  /** 启动副屏录制。 */
+  startVirtualScreenRecording(options?: StartVirtualScreenRecordingOptions): Promise<unknown>
+  /** 停止副屏录制并可选保存为工作流。 */
+  stopVirtualScreenRecording(options?: StopVirtualScreenRecordingOptions): Promise<unknown>
+  /** 读取副屏录制实时状态。 */
+  getVirtualScreenRecordingState(): Promise<unknown>
+  /** 执行工作流。 */
+  runAutomationWorkflow(options: RunAutomationWorkflowOptions): Promise<unknown>
+  /** 暂停工作流执行。 */
+  pauseAutomationWorkflow(): Promise<unknown>
+  /** 继续工作流执行。 */
+  resumeAutomationWorkflow(): Promise<unknown>
+  /** 停止工作流执行。 */
+  stopAutomationWorkflow(): Promise<unknown>
+  /** 读取工作流执行实时状态。 */
+  getAutomationWorkflowRunState(): Promise<unknown>
   /** 读某个包已保存的自动化规则（只读，不打开任何东西）；包名必填。 */
   getAccessibilityAutomationRules(options: { packageName: string }): Promise<unknown>
   /** 读一条规则的全文（选择器与动作参数），给编辑表单预填；只读，白名单外的包也读得出。 */
@@ -278,8 +336,11 @@ interface NativeRuntimePlugin {
   openNotificationSettings(): Promise<void>
   openPromotedNotificationSettings(): Promise<void>
   openApplicationSettings(): Promise<void>
+  getSystemAssistantState(): Promise<unknown>
+  openSystemAssistantSettings(): Promise<void>
   overlayBallState(): Promise<unknown>
   setOverlayBallEnabled(options: { enabled: boolean }): Promise<unknown>
+  setOverlayBallAppearance(options: { edgeStyle?: string; ballSize?: string; completionMode?: string }): Promise<unknown>
   openOverlaySettings(): Promise<void>
   mailboxState(): Promise<unknown>
   listManagedFiles(options: object): Promise<unknown>
@@ -341,6 +402,8 @@ interface NativeRuntimePlugin {
   getAppUpdateInstallPermission(): Promise<unknown>
   getDiagnosticLogState(): Promise<DiagnosticLogState>
   readDiagnosticLog(options: { maxBytes?: number }): Promise<unknown>
+  readIncidentLog(options: { maxBytes?: number }): Promise<unknown>
+  recordClientDiagnostic(options: ClientDiagnosticInput): Promise<unknown>
   setDiagnosticLogSettings(options: { enabled: boolean; retentionDays: number; includeHarnessLog: boolean }): Promise<DiagnosticLogState>
   shareDiagnosticLog(): Promise<DiagnosticLogExport>
   shareRuntimeWorkspace(): Promise<void>
@@ -372,22 +435,157 @@ export const nativeCompanion = Capacitor.isNativePlatform() ? {
   status: () => NativeRuntime.getCompanionStatus(),
   disconnect: () => NativeRuntime.disconnectCompanion(),
   setHarnessWorkspace: (enabled: boolean) => NativeRuntime.setCompanionHarnessWorkspace({ enabled }),
+  setHarnessWorkspaceWrite: (enabled: boolean) => NativeRuntime.setCompanionHarnessWorkspaceWrite({ enabled }),
   shareInboxFile: (relativePath: string) => NativeRuntime.shareCompanionInboxFile({ relativePath }),
   request: (method: 'GET' | 'POST', path: string, body?: object) => NativeRuntime.companionRequest({ method, path, body }),
+  gatewayStatus: () => NativeRuntime.getCompanionGatewayStatus(),
+  pairGateway: (invitation: string) => NativeRuntime.pairCompanionGateway({ invitation }),
+  scanGateway: () => NativeRuntime.scanCompanionGateway(),
+  revokeGateway: (deviceId: string) => NativeRuntime.revokeCompanionGateway({ deviceId }),
+  setGatewayMode: (mode: 'lan' | 'relay', relayUrl?: string) => NativeRuntime.setCompanionGatewayMode({ mode, relayUrl }),
+  setGatewayKeepAlive: (enabled: boolean) => NativeRuntime.setCompanionGatewayKeepAlive({ enabled }),
 } : null
 
-function validatedListener<T>(validator: (value: unknown) => T, listener: (event: T) => void): (event: T) => void {
+function validatedListener<T>(eventName: string, validator: (value: unknown) => T, listener: (event: T) => void): (event: T) => void {
   return event => {
     try {
       listener(validator(event))
-    } catch {
-      // Native event callbacks are outside Promise chains; malformed payloads fail closed here.
+    } catch (error) {
+      // Native event callbacks are outside Promise chains; malformed payloads fail closed here
+      // and leave a scrubbed diagnostic trace instead of vanishing silently.
+      reportClientIncident({
+        event: 'UI_ERROR',
+        level: 'WARN',
+        source: 'bridge',
+        code: 'BRIDGE_EVENT_INVALID',
+        component: 'native_event',
+        action: eventName,
+        detail: error instanceof Error ? error.message : 'malformed native event payload',
+      })
     }
   }
 }
 
+const LONG_RUNNING_BRIDGE_METHODS = new Set([
+  'install',
+  'repairRuntime',
+  'startHarness',
+  'stopRuntime',
+  'reset',
+  'openHarness',
+  'openHarnessExternal',
+  'downloadAppUpdate',
+  'installAppUpdate',
+  'downloadRuntimeRelease',
+  'runRuntimeSelfCheck',
+  'importMailbox',
+  'exportMailbox',
+  'managePlugins',
+  'manageHarnessVersions',
+  'addStorageDirectory',
+  'pickHarnessBackground',
+  'uploadManagedFile',
+  'replaceManagedFile',
+  'requestShizukuPermission',
+  'resetAccessibilityPasswordWithBiometric',
+  'createRuntimeSessionSnapshot',
+  'restoreRuntimeSessionSnapshot',
+  'switchRuntimeVersion',
+])
+
+const BENIGN_CANCEL_CODES = new Set([
+  'STORAGE_DIR_CANCELLED',
+  'FILES_CANCELLED',
+  'BIOMETRIC_CANCELLED',
+  'INSTALL_CANCELLED',
+])
+
+function extractNativeErrorCode(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code
+    if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,47}$/.test(code)) return code
+  }
+  return undefined
+}
+
+/**
+ * 为原生桥接方法统一包裹观测层：
+ * - 即使上层组件写了空 catch {}，失败的原生调用也会落盘 `BRIDGE_ERROR`；
+ * - 保留同步抛出语义（例如参数断言失败），绝不把同步方法改写成 async；
+ * - 跳过 `recordClientDiagnostic` 与 `add*Listener`，避免自递归。
+ */
+function instrumentNativeBridge(raw: RuntimeBridge): RuntimeBridge {
+  const wrapped = { ...raw } as Record<string, unknown>
+  for (const [name, candidate] of Object.entries(raw)) {
+    if (typeof candidate !== 'function') continue
+    if (name === 'recordClientDiagnostic' || name.startsWith('add')) continue
+    const fn = candidate as (...args: unknown[]) => unknown
+    wrapped[name] = (...args: unknown[]) => {
+      const startedAt = Date.now()
+      let result: unknown
+      try {
+        result = fn(...args)
+      } catch (error) {
+        reportClientIncident({
+          event: 'UI_ERROR',
+          level: 'WARN',
+          source: 'bridge',
+          code: 'BRIDGE_INPUT_INVALID',
+          component: 'native_bridge',
+          action: name,
+          detail: error instanceof Error ? error.message : String(error),
+        })
+        throw error
+      }
+      if (result !== null && typeof result === 'object' && 'then' in result && typeof (result as Promise<unknown>).then === 'function') {
+        return (result as Promise<unknown>).then(
+          value => {
+            const elapsedMs = Date.now() - startedAt
+            if (elapsedMs >= 8000 && !LONG_RUNNING_BRIDGE_METHODS.has(name)) {
+              reportClientIncident({
+                event: 'UI_ERROR',
+                level: 'WARN',
+                source: 'bridge',
+                code: 'BRIDGE_SLOW',
+                component: 'native_bridge',
+                action: name,
+                elapsedMs,
+                detail: `${name} took ${elapsedMs}ms`,
+              })
+            }
+            return value
+          },
+          (error: unknown) => {
+            const elapsedMs = Date.now() - startedAt
+            const nativeCode = extractNativeErrorCode(error)
+            if (nativeCode === undefined || !BENIGN_CANCEL_CODES.has(nativeCode)) {
+              const message = error instanceof Error ? error.message : typeof error === 'string' ? error : 'native bridge call failed'
+              reportClientIncident({
+                event: 'UI_ERROR',
+                level: 'ERROR',
+                source: 'bridge',
+                code: nativeCode ?? 'BRIDGE_ERROR',
+                component: 'native_bridge',
+                action: name,
+                elapsedMs,
+                detail: `${name}: ${message}`,
+              })
+            }
+            throw error
+          },
+        )
+      }
+      return result
+    }
+  }
+  return wrapped as unknown as RuntimeBridge
+}
+
 function createNativeBridge(): RuntimeBridge {
-  return {
+  if (typeof NativeRuntime.recordClientDiagnostic === 'function') {
+    registerClientDiagnosticSink(input => NativeRuntime.recordClientDiagnostic(input).then(() => undefined))
+  }
+  return instrumentNativeBridge({
     getAppOrientation: () => NativeRuntime.getAppOrientation().then(validateAppOrientation),
     setAppOrientation: mode => NativeRuntime.setAppOrientation({ mode: assertAppOrientationMode(mode) }).then(validateAppOrientation),
     getNavigationBarHidden: () => NativeRuntime.getNavigationBarHidden().then(validateNavigationBarHidden),
@@ -567,6 +765,47 @@ function createNativeBridge(): RuntimeBridge {
       .then(() => (packageName === undefined ? {} : { packageName: assertAccessibilityPackageName(packageName) }))
       .then(options => NativeRuntime.getAccessibilityAutomationRuns(options))
       .then(validateAccessibilityAutomationRuns),
+    listAccessibilityAutomationPackages: () => NativeRuntime
+      .listAccessibilityAutomationPackages()
+      .then(validateAccessibilityAutomationPackages),
+    listAutomationWorkflows: options => Promise.resolve()
+      .then(() => (options?.packageName === undefined ? {} : { packageName: assertAccessibilityPackageName(options.packageName) }))
+      .then(payload => NativeRuntime.listAutomationWorkflows(payload))
+      .then(validateAutomationWorkflowList),
+    getAutomationWorkflow: ({ workflowId }) => Promise.resolve()
+      .then(() => ({ workflowId: assertWorkflowId(workflowId) }))
+      .then(payload => NativeRuntime.getAutomationWorkflow(payload))
+      .then(validateAutomationWorkflowDetail),
+    saveAutomationWorkflow: ({ mode, workflow }) => Promise.resolve()
+      .then(() => ({
+        mode: assertWorkflowWriteMode(mode),
+        workflow: assertAutomationWorkflowInput(workflow),
+      }))
+      .then(payload => NativeRuntime.saveAutomationWorkflow(payload))
+      .then(validateAutomationWorkflowSaveResult),
+    deleteAutomationWorkflow: ({ workflowId }) => Promise.resolve()
+      .then(() => ({ workflowId: assertWorkflowId(workflowId) }))
+      .then(payload => NativeRuntime.deleteAutomationWorkflow(payload))
+      .then(validateAutomationWorkflowDeleteResult),
+    startVirtualScreenRecording: options => Promise.resolve()
+      .then(() => assertStartVirtualScreenRecordingOptions(options))
+      .then(payload => NativeRuntime.startVirtualScreenRecording(payload))
+      .then(validateVirtualScreenRecordingState),
+    stopVirtualScreenRecording: options => Promise.resolve()
+      .then(() => assertStopVirtualScreenRecordingOptions(options))
+      .then(payload => NativeRuntime.stopVirtualScreenRecording(payload))
+      .then(validateVirtualScreenRecordingStopResult),
+    getVirtualScreenRecordingState: () => NativeRuntime
+      .getVirtualScreenRecordingState()
+      .then(validateVirtualScreenRecordingState),
+    runAutomationWorkflow: options => Promise.resolve()
+      .then(() => assertRunAutomationWorkflowOptions(options))
+      .then(payload => NativeRuntime.runAutomationWorkflow(payload))
+      .then(validateAutomationWorkflowRunState),
+    pauseAutomationWorkflow: () => NativeRuntime.pauseAutomationWorkflow().then(validateAutomationWorkflowRunState),
+    resumeAutomationWorkflow: () => NativeRuntime.resumeAutomationWorkflow().then(validateAutomationWorkflowRunState),
+    stopAutomationWorkflow: () => NativeRuntime.stopAutomationWorkflow().then(validateAutomationWorkflowRunState),
+    getAutomationWorkflowRunState: () => NativeRuntime.getAutomationWorkflowRunState().then(validateAutomationWorkflowRunState),
     // 规则：只读某个包已保存的规则；包名必填且先按同一套格式自检（不提供「省略即前台包」的兜底）。
     getAccessibilityAutomationRules: packageName => Promise.resolve()
       .then(() => ({ packageName: assertAccessibilityPackageName(packageName) }))
@@ -665,10 +904,15 @@ function createNativeBridge(): RuntimeBridge {
     openNotificationSettings: () => NativeRuntime.openNotificationSettings(),
     openPromotedNotificationSettings: () => NativeRuntime.openPromotedNotificationSettings(),
     openApplicationSettings: () => NativeRuntime.openApplicationSettings(),
+    getSystemAssistantState: () => NativeRuntime.getSystemAssistantState().then(validateSystemAssistantState),
+    openSystemAssistantSettings: () => NativeRuntime.openSystemAssistantSettings(),
     getOverlayBallState: () => NativeRuntime.overlayBallState().then(validateOverlayBallState),
     setOverlayBallEnabled: enabled => typeof enabled === 'boolean'
       ? NativeRuntime.setOverlayBallEnabled({ enabled }).then(validateOverlayBallState)
       : Promise.reject(new Error('悬浮球开关格式无效')),
+    setOverlayBallAppearance: update => Promise.resolve()
+      .then(() => assertOverlayBallAppearanceUpdate(update))
+      .then(validated => NativeRuntime.setOverlayBallAppearance(validated).then(validateOverlayBallState)),
     openOverlaySettings: () => NativeRuntime.openOverlaySettings(),
     getMailboxState: () => NativeRuntime.mailboxState().then(validateMailboxState),
     getMailboxDirectory: (root, subdirectory) => NativeRuntime
@@ -861,6 +1105,11 @@ function createNativeBridge(): RuntimeBridge {
     openAppUpdateInstallSettings: () => NativeRuntime.openAppUpdateInstallSettings(),
     getAppUpdateInstallPermission: () => NativeRuntime.getAppUpdateInstallPermission().then(validateAppUpdateInstallPermission),
     readDiagnosticLog: options => NativeRuntime.readDiagnosticLog({ maxBytes: options?.maxBytes }).then(validateDiagnosticLogText),
+    readIncidentLog: options => NativeRuntime.readIncidentLog({ maxBytes: options?.maxBytes }).then(validateDiagnosticLogText),
+    recordClientDiagnostic: input => {
+      if (typeof NativeRuntime.recordClientDiagnostic !== 'function') return Promise.resolve()
+      return NativeRuntime.recordClientDiagnostic(input).then(() => undefined)
+    },
     getDiagnosticLogState: () => NativeRuntime.getDiagnosticLogState().then(validateDiagnosticLogState),
     setDiagnosticLogSettings: (enabled, retentionDays, includeHarnessLog) => {
       const days = assertDiagnosticRetentionDays(retentionDays)
@@ -884,9 +1133,13 @@ function createNativeBridge(): RuntimeBridge {
       if (typeof options.guestPath !== 'string' || !/^\/mnt\/user\/[1-9]\d*$/.test(options.guestPath)) return Promise.reject(new Error('共享目录路径无效'))
       return NativeRuntime.externalFileAction({ source: options.source, guestPath: options.guestPath, path, action: options.action })
     },
-    clearDiagnosticLog: () => NativeRuntime.clearDiagnosticLog().then(validateDiagnosticLogState),
-    addRuntimeProgressListener: listener => NativeRuntime.addListener('runtimeProgress', validatedListener(validateRuntimeProgress, listener)),
+    clearDiagnosticLog: () => {
+      clearClientIncidents()
+      return NativeRuntime.clearDiagnosticLog().then(validateDiagnosticLogState)
+    },
+    addRuntimeProgressListener: listener => NativeRuntime.addListener('runtimeProgress', validatedListener('runtimeProgress', validateRuntimeProgress, listener)),
     addSettingsHarnessRestartListener: listener => NativeRuntime.addListener('settingsHarnessRestart', validatedListener(
+      'settingsHarnessRestart',
       event => {
         if (event === null || typeof event !== 'object' || !('state' in event)) throw new Error('Harness 重启结果格式无效')
         return {
@@ -898,13 +1151,13 @@ function createNativeBridge(): RuntimeBridge {
       },
       listener,
     )),
-  addHarnessProgressListener: listener => NativeRuntime.addListener('harnessProgress', validatedListener(validateHarnessProgress, listener)),
-    addAppUpdateProgressListener: listener => NativeRuntime.addListener('appUpdateProgress', validatedListener(validateAppUpdateProgress, listener)),
-    addTerminalOutputListener: listener => NativeRuntime.addListener('terminalOutput', validatedListener(validateTerminalChunk, listener)),
-    addTerminalExitListener: listener => NativeRuntime.addListener('terminalExit', validatedListener(validateTerminalExit, listener)),
+    addHarnessProgressListener: listener => NativeRuntime.addListener('harnessProgress', validatedListener('harnessProgress', validateHarnessProgress, listener)),
+    addAppUpdateProgressListener: listener => NativeRuntime.addListener('appUpdateProgress', validatedListener('appUpdateProgress', validateAppUpdateProgress, listener)),
+    addTerminalOutputListener: listener => NativeRuntime.addListener('terminalOutput', validatedListener('terminalOutput', validateTerminalChunk, listener)),
+    addTerminalExitListener: listener => NativeRuntime.addListener('terminalExit', validatedListener('terminalExit', validateTerminalExit, listener)),
     testModelConnectivity: options => NativeRuntime.testModelConnectivity(options).then(validateModelConnectivityResult),
     listModelCatalog: options => NativeRuntime.listModelCatalog(options).then(validateModelCatalogResult),
-  }
+  })
 }
 
 export const runtimeBridge: RuntimeBridge = Capacitor.isNativePlatform()

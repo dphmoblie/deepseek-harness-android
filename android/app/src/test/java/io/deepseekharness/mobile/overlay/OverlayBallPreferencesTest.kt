@@ -86,4 +86,29 @@ class OverlayBallPreferencesTest {
         preferences.writeCollapsed(true)
         assertEquals(true, preferences.readCollapsed())
     }
+
+    @Test
+    fun defaultsAndRoundTripsOverlayAppearancePreferences() {
+        val storage = FakeStorage()
+        val preferences = OverlayBallPreferences(storage)
+        assertEquals(OverlayBallPolicy.OverlayEdgeStyle.WHALE_PEEK, preferences.readEdgeStyle())
+        assertEquals(OverlayBallPolicy.OverlayBallSize.STANDARD, preferences.readBallSize())
+        assertEquals(OverlayBallPolicy.OverlayCompletionMode.WHALE_LINE, preferences.readCompletionMode())
+
+        preferences.writeEdgeStyle(OverlayBallPolicy.OverlayEdgeStyle.MINI_TAB)
+        preferences.writeBallSize(OverlayBallPolicy.OverlayBallSize.COMPACT)
+        preferences.writeCompletionMode(OverlayBallPolicy.OverlayCompletionMode.AI_REPLY)
+
+        assertEquals(OverlayBallPolicy.OverlayEdgeStyle.MINI_TAB, preferences.readEdgeStyle())
+        assertEquals(OverlayBallPolicy.OverlayBallSize.COMPACT, preferences.readBallSize())
+        assertEquals(OverlayBallPolicy.OverlayCompletionMode.AI_REPLY, preferences.readCompletionMode())
+
+        // 损坏/未知整数码应安全回退默认值，不抛异常。
+        storage.values[OverlayBallPreferences.KEY_EDGE_STYLE] = 999
+        storage.values[OverlayBallPreferences.KEY_BALL_SIZE] = -7
+        storage.values[OverlayBallPreferences.KEY_COMPLETION_MODE] = 42
+        assertEquals(OverlayBallPolicy.OverlayEdgeStyle.WHALE_PEEK, preferences.readEdgeStyle())
+        assertEquals(OverlayBallPolicy.OverlayBallSize.STANDARD, preferences.readBallSize())
+        assertEquals(OverlayBallPolicy.OverlayCompletionMode.WHALE_LINE, preferences.readCompletionMode())
+    }
 }

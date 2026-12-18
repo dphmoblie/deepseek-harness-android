@@ -129,6 +129,7 @@ internal class HarnessVersions(private val context: Context, private val store: 
     /** 先记旧默认值再切换；进程意外退出时下一次启动先恢复旧值。 */
     fun beginSwitch(version: String) {
         if (version != BUNDLED) verify(version)
+        RuntimeModuleCache.invalidate(context)
         prepareDirectories(store)
         write(selection, JSONObject().put("active", version).put("previous", selectedOrBundled(store)).put("pending", true))
     }

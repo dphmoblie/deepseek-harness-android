@@ -1,0 +1,453 @@
+/* 初次使用引导卡与使用指南弹窗：与深海星辉 · Porcelain Studio 令牌完全对齐，严格兼容旧 WebView */
+
+.novice-guide-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: var(--radius-card);
+  background: var(--card-color, var(--surface));
+  border: 1px solid var(--blue-line);
+  box-shadow: var(--shadow-card), var(--card-specular);
+  backdrop-filter: blur(var(--card-blur, 0px));
+  overflow: hidden;
+}
+
+@supports (color: color-mix(in srgb, red, blue)) {
+  .novice-guide-card {
+    background: color-mix(in srgb, var(--card-color, var(--surface)) var(--card-opacity, 94%), transparent);
+    border: 1px solid color-mix(in srgb, var(--blue) 22%, var(--line));
+  }
+}
+
+.novice-guide-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.novice-guide-avatar {
+  flex: none;
+  padding-top: 2px;
+}
+
+.novice-guide-head-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.novice-guide-head-copy h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: var(--weight-bold);
+  line-height: 1.32;
+  color: var(--ink);
+}
+
+.novice-guide-head-copy p {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.novice-guide-dismiss {
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+
+.novice-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  padding: 3px 9px;
+  border-radius: var(--radius-chip);
+  font-size: 0.6875rem;
+  font-weight: var(--weight-bold);
+  letter-spacing: 0.02em;
+  color: var(--blue);
+  background: var(--blue-soft);
+  border: 1px solid var(--blue-line);
+}
+
+.novice-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.novice-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  transition: border-color var(--dur-base) var(--ease-standard), background-color var(--dur-base) var(--ease-standard);
+}
+
+.novice-step.is-next {
+  border-color: var(--blue-line);
+  background: var(--blue-soft);
+}
+
+@supports (color: color-mix(in srgb, red, blue)) {
+  .novice-step {
+    background: color-mix(in srgb, var(--surface-sunken) 84%, transparent);
+  }
+
+  .novice-step.is-next {
+    border-color: color-mix(in srgb, var(--blue) 36%, var(--line));
+    background: color-mix(in srgb, var(--blue) 7%, var(--surface-sunken));
+  }
+}
+
+.novice-step-index {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-chip);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.75rem;
+  font-weight: var(--weight-bold);
+  background: var(--blue-soft);
+  color: var(--blue);
+  margin-top: 1px;
+}
+
+.novice-step.is-done .novice-step-index {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.novice-step-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.novice-step-body strong {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.875rem;
+  font-weight: var(--weight-semibold);
+  line-height: 1.35;
+  color: var(--ink);
+}
+
+.novice-step-body p {
+  margin: 0;
+  font-size: 0.78125rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.novice-step-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-chip);
+  font-size: 0.6875rem;
+  font-weight: var(--weight-medium);
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.novice-step-tag.done {
+  color: var(--green);
+  background: var(--green-soft);
+}
+
+.novice-step-link {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-radius: var(--radius-inner);
+  border: 1px solid var(--blue-line);
+  background: var(--surface);
+  color: var(--blue);
+  font-size: 0.75rem;
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-spring), background-color var(--dur-fast) var(--ease-standard);
+}
+
+.novice-step-link:active {
+  transform: scale(0.95);
+}
+
+.novice-prompt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.novice-prompt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: var(--radius-chip);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.novice-guide-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.novice-footer-btn {
+  flex: 1 1 140px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--surface-sunken);
+  color: var(--ink);
+  font-size: 0.8125rem;
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-spring);
+}
+
+.novice-footer-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+
+.novice-footer-btn:active {
+  transform: scale(0.97);
+}
+
+.novice-reopen-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.novice-reopen-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--line);
+  background: var(--card-color, var(--surface));
+  color: var(--muted);
+  font-size: 0.78125rem;
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+}
+
+.novice-reopen-chip:hover {
+  color: var(--blue);
+  border-color: var(--blue-line);
+}
+
+@supports (color: color-mix(in srgb, red, blue)) {
+  .novice-reopen-chip {
+    background: color-mix(in srgb, var(--card-color, var(--surface)) var(--card-opacity, 92%), transparent);
+  }
+}
+
+/* 设置首页「初次使用与求助」轻卡片 */
+.settings-novice-banner {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 40px 13px 15px;
+  border-radius: var(--radius-card);
+  background: var(--card-color, var(--surface));
+  border: 1px solid var(--blue-line);
+  box-shadow: var(--shadow-card), var(--card-specular);
+  backdrop-filter: blur(var(--card-blur, 0px));
+}
+
+.settings-novice-banner-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: var(--radius-inner);
+}
+
+@supports (color: color-mix(in srgb, red, blue)) {
+  .settings-novice-banner {
+    background: color-mix(in srgb, var(--card-color, var(--surface)) var(--card-opacity, 94%), transparent);
+    border: 1px solid color-mix(in srgb, var(--blue) 22%, var(--line));
+  }
+}
+
+.settings-novice-banner-copy {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-novice-banner-copy strong {
+  font-size: 0.875rem;
+  font-weight: var(--weight-bold);
+  color: var(--ink);
+}
+
+.settings-novice-banner-copy small {
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.settings-novice-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.novice-help-dialog {
+  max-width: 490px;
+  width: calc(100% - 28px);
+}
+
+.novice-help-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding-right: 32px;
+}
+
+.novice-help-header h2 {
+  margin: 4px 0 0;
+  font-size: 1.03rem;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.novice-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  margin-bottom: 12px;
+}
+
+.novice-tab {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 4px;
+  border: 0;
+  border-radius: var(--radius-inner);
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78125rem;
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.novice-tab.is-active {
+  background: var(--surface);
+  color: var(--blue);
+  box-shadow: var(--shadow-segment);
+}
+
+.novice-help-body {
+  max-height: 52vh;
+  max-height: 52dvh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.novice-help-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.novice-tip-card,
+.novice-glossary-item {
+  padding: 11px 13px;
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.novice-tip-card strong,
+.novice-glossary-head strong {
+  font-size: 0.875rem;
+  color: var(--ink);
+}
+
+.novice-tip-card p,
+.novice-glossary-item p {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.52;
+  color: var(--muted);
+}
+
+.novice-glossary-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.novice-quiet-note {
+  margin: 2px 0 0;
+  font-size: 0.78125rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.novice-help-actions {
+  margin-top: 14px;
+}

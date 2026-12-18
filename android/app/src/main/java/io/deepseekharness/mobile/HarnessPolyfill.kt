@@ -3,6 +3,8 @@ package io.deepseekharness.mobile
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import org.json.JSONObject
+import java.io.IOException
 
 /**
  * 给系统 WebView 补上 Harness 页面用到的较新 API，只在缺失时才补。
@@ -477,13 +479,32 @@ internal object HarnessPolyfill {
 })();"""
 
     /**
+     * 页面布局补丁和纯 API 补丁彼此独立。只读 APK 固定资源，样式作为 JSON 字符串传给脚本，
+     * 不拼入任何页面数据。缓存不持有 WebView，旧运行时也能随启动器得到同一套手机布局。
+     */
+    @Volatile private var cachedPageScript: String? = null
+
+    private fun pageScript(webView: WebView): String {
+        cachedPageScript?.let { return it }
+        return try {
+            val assets = webView.context.assets
+            val layout = assets.open("support/harness-legacy-layout.js").bufferedReader().use { it.readText() }
+            val css = assets.open("support/harness-legacy-layout.css").bufferedReader().use { it.readText() }
+            "$SCRIPT\n$layout(${JSONObject.quote(css)});".also { cachedPageScript = it }
+        } catch (_: IOException) {
+            // 布局资源缺失也要保留模型列表、目录选择和设置复制所需的 API。
+            SCRIPT
+        }
+    }
+
+    /**
      * 在页面任何脚本执行之前注入，只对指定源生效。provider 不支持 document-start 时静默
      * 返回，由 [apply] 在 onPageFinished 兜底。调用方要保证同一组参数只装一次，避免重复。
      */
     fun installDocumentStart(webView: WebView, originRule: String) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         try {
-            WebViewCompat.addDocumentStartJavaScript(webView, SCRIPT, setOf(originRule))
+            WebViewCompat.addDocumentStartJavaScript(webView, pageScript(webView), setOf(originRule))
         } catch (_: Exception) {
             // provider 声称支持却注入失败：保留 onPageFinished 兜底，不打断页面加载。
         }
@@ -493,7 +514,7 @@ internal object HarnessPolyfill {
     fun apply(webView: WebView) {
         webView.post {
             try {
-                webView.evaluateJavascript(SCRIPT, null)
+                webView.evaluateJavascript(pageScript(webView), null)
             } catch (_: Exception) {
                 // 页面正在销毁：下一次加载会重新补上，不需要打断用户。
             }

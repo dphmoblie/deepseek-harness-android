@@ -10,6 +10,14 @@ const VERSION = /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(
 const CORE = /^@deepseek-ai\/dsh(?:-[a-z0-9-]+)?$/u
 const BRIDGE = '@deepseek-harness/dsh-mobile-shizuku'
 const BRIDGE_MANIFEST = path.join('node_modules', BRIDGE, 'package.json')
+// 与 MobileAuthPreload 的固定刷新表同序，入口及清单在依赖模块之后发布。
+const BRIDGE_FILES = [
+  'lib/turn-signal.js', 'lib/pty-guard.js', 'lib/session-error-reporter.js', 'lib/companion-handoff.mjs', 'lib/rpc.mjs',
+  'lib/sessions.mjs', 'lib/workspaces.mjs', 'lib/shell.mjs', 'lib/host.mjs',
+  'lib/companion-gateway.mjs', 'lib/companion-client.js', 'lib/index.js', 'package.json',
+].map(name => path.join('node_modules', BRIDGE, name))
+const BRIDGE_FILE_LIMIT = 256 * 1024
+const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
 // 0.2.2-rc.4 的 npm 安装树已有十万项、约 8 MiB 路径。只有清单使用单独的读写上限。
 const INVENTORY_LIMIT = 32 * 1024 * 1024
 /**
@@ -70,7 +78,7 @@ function directory(root, relative) {
   }
   return cursor
 }
-function fingerprint(directoryPath, inventory = null, { peerLib = false, replacement = null } = {}) {
+function fingerprint(directoryPath, inventory = null, { peerLib = false, replacement = null, replacements = null } = {}) {
   const hash = crypto.createHash('sha256')
   let bytes = 0
   let count = 0
@@ -80,17 +88,18 @@ function fingerprint(directoryPath, inventory = null, { peerLib = false, replace
       if (!peerLib && (relative === 'ready.json' || relative === 'inventory.json')) return
       if (++count > 250000 || !within(directoryPath, full)) fail('HARNESS_PACKAGE_TOO_LARGE')
       if (!inventory) files.push(relative)
-      const stat = fs.lstatSync(full)
+      const content = replacements?.get(relative) ?? (replacement?.relative === relative ? replacement.bytes : null)
+      const stat = fs.lstatSync(full, { throwIfNoEntry: !content })
       hash.update(relative + '\0')
-      if (stat.isSymbolicLink()) {
+      if (content && stat && !stat.isFile()) fail('HARNESS_PATH_INVALID')
+      if (stat?.isSymbolicLink()) {
         const target = fs.readlinkSync(full)
         if (!within(directoryPath, path.resolve(path.dirname(full), target))) fail('HARNESS_PATH_INVALID')
         hash.update('link\0' + target)
-      } else if (stat.isDirectory()) { hash.update('dir\0'); if (!inventory) walk(full) }
-      else if (stat.isFile()) {
-        const content = replacement?.relative === relative ? replacement.bytes : null
+      } else if (stat?.isDirectory()) { hash.update('dir\0'); if (!inventory) walk(full) }
+      else if (content || stat.isFile()) {
         bytes += content?.length ?? stat.size
-        if (bytes > 3 * 1024 ** 3 || stat.size > 256 * 1024 ** 2) fail('HARNESS_PACKAGE_TOO_LARGE')
+        if (bytes > 3 * 1024 ** 3 || (content?.length ?? stat.size) > 256 * 1024 ** 2) fail('HARNESS_PACKAGE_TOO_LARGE')
         hash.update('file\0'); hash.update(content ?? fs.readFileSync(full))
       } else fail('HARNESS_PATH_INVALID')
   }
@@ -277,14 +286,15 @@ function createManager(root, execute = spawnSync, report = () => {}) {
   }
   // 复制的设备桥固定了内置 dsh 的精确版本，即使两个 RC 的实现完全相同，上游也会跳过它。
   // 仅在原版与目标的包身份、入口和完整 lib 逐一匹配时，才调整独立副本的 dsh peer 声明。
-  function planBridgeUpdate(target, selected) {
+  function planBridgeUpdate(target, selected, candidate = null) {
     const modules = path.join(target, 'node_modules')
     const file = path.join(target, BRIDGE_MANIFEST)
     if (!fs.existsSync(file)) return false
     if (fs.realpathSync(file) !== file) fail('HARNESS_PATH_INVALID')
-    const bridge = read(file)
+    const bridge = candidate ?? read(file)
     const peers = Object.entries(bridge.peerDependencies ?? {})
-    if (bridge.name !== BRIDGE || !peers.some(([name, pin]) => CORE.test(name) && pin !== selected)) return false
+    if (bridge.name !== BRIDGE) return false
+    if (!peers.some(([name, pin]) => CORE.test(name) && pin !== selected)) return candidate ?? false
     // build-embedded-runtime.py 会裁掉调试映射，只在比较桥接依赖时忽略它们。
     const libHash = base => fingerprint(path.join(base, 'lib'), null, { peerLib: true }).sha256
     // 从桥的真实位置解析。旧 pnpm 在工作区插件下接链，不能随便选 .pnpm 中版本最高的副本。
@@ -331,6 +341,95 @@ function createManager(root, execute = spawnSync, report = () => {}) {
     ready.bytes = digest.bytes
     atomic(state, ready)
   }
+  function bridgeBytes(file) {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false })
+    if (!stat) return null
+    if (!stat.isFile()) fail('HARNESS_PATH_INVALID')
+    if (stat.size > BRIDGE_FILE_LIMIT) fail('HARNESS_PACKAGE_TOO_LARGE')
+    return fs.readFileSync(file)
+  }
+  // 内置包允许 pnpm 的工作区链接；独立副本及两端 lib 都只认各自真实目录。
+  function bridgeChanges(target, selected, inventory) {
+    const source = path.join(bundled, 'node_modules', BRIDGE)
+    if (!fs.existsSync(path.join(source, 'package.json'))) return null
+    const origin = fs.realpathSync(source)
+    if (!within(bundled, origin)) fail('HARNESS_PATH_INVALID')
+    const manifest = bridgeBytes(path.join(origin, 'package.json'))
+    const candidate = JSON.parse(manifest)
+    if (candidate?.name !== BRIDGE || candidate.dsh?.client?.platform !== 'web' ||
+        candidate.exports?.['./client'] !== './lib/companion-client.js') return null
+    const file = path.join(target, BRIDGE_MANIFEST)
+    if (fs.realpathSync(file) !== file) fail('HARNESS_PATH_INVALID')
+    const installed = read(file, BRIDGE_FILE_LIMIT)
+    if (installed.name !== BRIDGE || candidate.version !== installed.version) return null
+    const compatible = planBridgeUpdate(target, selected, candidate)
+    if (!compatible) return null
+    const lib = path.join(origin, 'lib')
+    if (fs.realpathSync(lib) !== lib) fail('HARNESS_PATH_INVALID')
+    const changes = []
+    for (const relative of BRIDGE_FILES) {
+      const input = relative === BRIDGE_MANIFEST ? encoded(compatible) : bridgeBytes(path.join(lib, path.basename(relative)))
+      // 旧内置运行时尚未收到整套资源时，保留独立版当前可用的副本。
+      if (!input?.length) return null
+      const output = path.join(target, relative)
+      if (fs.realpathSync(path.dirname(output)) !== path.dirname(output)) fail('HARNESS_PATH_INVALID')
+      const current = bridgeBytes(output)
+      const managed = inventory.includes(relative)
+      if (current && !managed && !input.equals(current)) fail('HARNESS_INTEGRITY_INVALID')
+      if (current && managed && input.equals(current)) continue
+      changes.push({ relative, previous: current && sha256(current), content: input.toString('base64') })
+    }
+    return changes
+  }
+  // 更新可能碰到多个已收录的模块。先暂存完整变更，再发布依赖与入口；APK 再次升级也能续完原事务。
+  function publishBridge(target, ready, inventory, changes = null) {
+    const state = path.join(target, 'ready.json')
+    const stage = path.join(home, `.dsh-bridge-${version(ready.version)}.json`)
+    const pending = ready.pendingBridge
+    if (pending) {
+      const stat = fs.lstatSync(stage)
+      if (!stat.isFile() || stat.size > 5 * 1024 * 1024) fail('HARNESS_PATH_INVALID')
+      const staged = fs.readFileSync(stage)
+      if (sha256(staged) !== pending.staged) fail('HARNESS_INTEGRITY_INVALID')
+      changes = JSON.parse(staged)
+    }
+    if (!Array.isArray(changes) || !changes.length || changes.length > BRIDGE_FILES.length) fail('HARNESS_PACKAGE_INVALID')
+    const replacements = new Map()
+    const files = inventory.slice()
+    let previousIndex = -1
+    for (const { relative, previous, content } of changes) {
+      const index = BRIDGE_FILES.indexOf(relative)
+      if (index <= previousIndex || typeof content !== 'string') fail('HARNESS_PATH_INVALID')
+      previousIndex = index
+      const output = path.join(target, relative)
+      if (fs.realpathSync(path.dirname(output)) !== path.dirname(output)) fail('HARNESS_PATH_INVALID')
+      const input = Buffer.from(content, 'base64')
+      if (!input.length || input.length > BRIDGE_FILE_LIMIT) fail('HARNESS_PACKAGE_INVALID')
+      const current = bridgeBytes(output)
+      // 中断时各模块只允许是原文件或已发布的新文件，不能用投影摘要掩盖被改动的旧文件。
+      if ((current && sha256(current)) !== previous && !current?.equals(input)) fail('HARNESS_INTEGRITY_INVALID')
+      replacements.set(relative, input)
+      if (!files.includes(relative)) files.push(relative)
+    }
+    const manifest = files.length === inventory.length ? null : encoded(files)
+    if (manifest && manifest.length > INVENTORY_LIMIT) fail('HARNESS_PACKAGE_TOO_LARGE')
+    const digest = fingerprint(target, files, { replacements })
+    if (pending) {
+      if (pending.sha256 !== digest.sha256) fail('HARNESS_INTEGRITY_INVALID')
+    } else {
+      const staged = encoded(changes)
+      atomicBytes(stage, staged)
+      atomic(state, { ...ready, pendingBridge: { staged: sha256(staged), sha256: digest.sha256 } })
+    }
+    for (const [relative, input] of replacements) atomicBytes(path.join(target, relative), input)
+    if (manifest) atomicBytes(path.join(target, 'inventory.json'), manifest)
+    delete ready.pendingBridge
+    ready.sha256 = digest.sha256
+    ready.bytes = digest.bytes
+    atomic(state, ready)
+    fs.unlinkSync(stage)
+    return files
+  }
   function verify(selected) {
     const target = path.join(versions, version(selected))
     if (!fs.lstatSync(target).isDirectory() || fs.lstatSync(target).isSymbolicLink()) fail('HARNESS_PATH_INVALID')
@@ -339,6 +438,7 @@ function createManager(root, execute = spawnSync, report = () => {}) {
     const manifest = path.join(target, 'inventory.json')
     let inventory = read(manifest, INVENTORY_LIMIT)
     if (!Array.isArray(inventory)) fail('HARNESS_PACKAGE_INVALID')
+    if (ready.pendingBridge) inventory = publishBridge(target, ready, inventory)
     let digest = fingerprint(target, inventory)
     const pending = ready.pendingAdaptation
     if (digest.sha256 !== ready.sha256 && digest.sha256 !== pending?.sha256) {
@@ -355,8 +455,14 @@ function createManager(root, execute = spawnSync, report = () => {}) {
       ready.bytes = digest.bytes
       atomic(path.join(target, 'ready.json'), ready)
     }
-    const bridge = inventory.includes(BRIDGE_MANIFEST) && planBridgeUpdate(target, selected)
-    if (bridge) adapt(target, ready, inventory, { relative: BRIDGE_MANIFEST, bytes: encoded(bridge) })
+    if (inventory.includes(BRIDGE_MANIFEST)) {
+      const changes = bridgeChanges(target, selected, inventory)
+      if (changes?.length) inventory = publishBridge(target, ready, inventory, changes)
+      if (!changes) {
+        const bridge = planBridgeUpdate(target, selected)
+        if (bridge) adapt(target, ready, inventory, { relative: BRIDGE_MANIFEST, bytes: encoded(bridge) })
+      }
+    }
     const frontend = prepareAdapters(target, inventory)
     if (frontend) adapt(target, ready, inventory, frontend)
     return ready
