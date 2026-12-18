@@ -336,15 +336,26 @@ function createManager(root, execute = spawnSync, report = () => {}) {
     ready.bytes = digest.bytes
     atomic(state, ready)
   }
-  function verify(selected) {
+  function compatiblePackage(selected) {
     const target = path.join(versions, version(selected))
     if (!fs.lstatSync(target).isDirectory() || fs.lstatSync(target).isSymbolicLink()) fail('HARNESS_PATH_INVALID')
-    const ready = read(path.join(target, 'ready.json'))
+    const record = path.join(target, 'ready.json')
+    if (!fs.lstatSync(record).isFile()) fail('HARNESS_PATH_INVALID')
+    const ready = read(record, 65536)
     if (ready.version !== selected || ready.arch !== process.arch || ready.abi !== process.versions.modules) fail('HARNESS_ABI_MISMATCH')
+    return { target, ready }
+  }
+  function verify(selected) {
+    const { target, ready } = compatiblePackage(selected)
     const manifest = path.join(target, 'inventory.json')
     let inventory = read(manifest, INVENTORY_LIMIT)
     if (!Array.isArray(inventory)) fail('HARNESS_PACKAGE_INVALID')
-    let digest = fingerprint(target, inventory)
+    let digest
+    try { digest = fingerprint(target, inventory) } catch (error) {
+      // 缺失已登记文件属于确定的包损坏。临时 I/O 故障仍交给宿主报告，不能因此丢掉默认选择。
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') fail('HARNESS_INTEGRITY_INVALID')
+      throw error
+    }
     const pending = ready.pendingAdaptation
     if (digest.sha256 !== ready.sha256 && digest.sha256 !== pending?.sha256) {
       // 入口已替换、清单还没提交：只在补齐路径后命中预先记录的摘要时才更新清单。
@@ -456,7 +467,7 @@ function createManager(root, execute = spawnSync, report = () => {}) {
       phase = 'record'
       report(phase, 96)
       // 补装 Android 适配层要在记录指纹之前完成，让 ready.json 覆盖最终安装树；
-      // 旧版本会在首次启动的 verify 里补装并刷新指纹（见 adapt）。
+      // 旧版本在显式复核或启动异常后的 verify 里补装并刷新指纹（见 adapt）。
       const bridgeUpdate = planBridgeUpdate(stage, selected)
       if (bridgeUpdate) atomic(path.join(stage, BRIDGE_MANIFEST), bridgeUpdate)
       const frontend = prepareAdapters(stage)
@@ -531,7 +542,12 @@ function createManager(root, execute = spawnSync, report = () => {}) {
       throw error
     }
   }
-  function prepare() {
+  function prepare(selected) {
+    // 复用接链进程比较 ABI，不再为一次正常切换重读整棵 npm 安装树。
+    if (selected !== undefined) {
+      const { ready } = compatiblePackage(selected)
+      if (ready.pendingAdaptation) fail('HARNESS_PACKAGE_INVALID')
+    }
     const modules = path.join(installed, 'node_modules')
     const packages = new Map()
     const queue = [installed]

@@ -104,31 +104,36 @@ internal class HarnessVersions(private val context: Context, private val store: 
         run("verify", version)
     }
 
-    private fun requireInstalledVersion(version: String) {
+    private fun requireInstalledVersion(version: String): JSONObject {
         HarnessPackageCatalog.requireVersion(version)
-        if (ready(File(versions, version)) == null) throw RuntimeFailure("HARNESS_PACKAGE_INVALID", "Harness 包缺失或未安装完成")
+        val directory = File(versions, version)
+        requirePlainPath(store.runtimeParent, directory)
+        return ready(directory) ?: throw RuntimeFailure("HARNESS_PACKAGE_INVALID", "Harness 包缺失或未安装完成")
     }
 
-    /** 返回 false 时由控制器回到内置版本。校验通过后，接链错误仍交给用户处理。 */
-    fun verifyAndPrepareForStart(version: String): Boolean {
+    /** 普通启动只读小清单和入口的文件属性；中断的适配必须先让原校验器完成或拒绝。 */
+    private fun requireLaunchable(version: String, cancelled: () -> Boolean) {
+        val metadata = requireInstalledVersion(version)
+        if (metadata.has("pendingAdaptation")) run("verify", version, cancelled = cancelled)
+        requireEntryFiles(File(versions, version))
+    }
+
+    fun prepareForStart(version: String, cancelled: () -> Boolean) {
+        requireLaunchable(version, cancelled)
+        // 切换时已经接好两个 profile。只有更换 rootfs、链接缺失等异常才需要重建。
+        if (needsProfileRepair(store.currentRoot)) prepareProfile(cancelled)
+    }
+
+    /** 直接启动失败后复核一次。准备阶段报错、取消和探测超时都不能当作安装包损坏。 */
+    fun verifyAfterFailure(version: String, cancelled: () -> Boolean) {
         val stages = StartupPackageStages()
-        return try {
-            requireInstalledVersion(version)
-            run("verifyAndPrepare", version, selected = true, stages = stages)
-            true
-        } catch (error: RuntimeFailure) {
-            if (error.code == RuntimeSupervisor.START_CANCELLED_CODE) throw error
-            if (stages.preparationDeadlineNanos != null) throw error
-            false
-        } catch (error: Exception) {
-            if (stages.preparationDeadlineNanos != null) throw error
-            false
-        }
+        requireInstalledVersion(version)
+        run("verifyAndPrepare", version, selected = true, stages = stages, cancelled = cancelled)
     }
 
     /** 先记旧默认值再切换；进程意外退出时下一次启动先恢复旧值。 */
-    fun beginSwitch(version: String) {
-        if (version != BUNDLED) verify(version)
+    fun beginSwitch(version: String, cancelled: () -> Boolean) {
+        if (version != BUNDLED) requireLaunchable(version, cancelled)
         prepareDirectories(store)
         write(selection, JSONObject().put("active", version).put("previous", selectedOrBundled(store)).put("pending", true))
     }
@@ -164,7 +169,10 @@ internal class HarnessVersions(private val context: Context, private val store: 
     }
 
     /** 重建 profile 对当前核心包的链接，用户插件实体和配置保留。 */
-    fun prepareProfile() { run("prepare", selected = true) }
+    fun prepareProfile(cancelled: () -> Boolean = { false }) {
+        val version = active(store).takeUnless { it == BUNDLED }
+        run("prepare", version, selected = true, cancelled = cancelled)
+    }
 
     private fun run(
         operation: String,
@@ -172,6 +180,7 @@ internal class HarnessVersions(private val context: Context, private val store: 
         integrity: String? = null,
         selected: Boolean = false,
         stages: StartupPackageStages? = null,
+        cancelled: () -> Boolean = { false },
         onProgress: (String, Int) -> Unit = { _, _ -> },
     ): JSONObject {
         if (store.installedManifest() == null) throw RuntimeFailure("RUNTIME_NOT_INSTALLED", "请先安装 Ubuntu 运行时")
@@ -197,11 +206,12 @@ internal class HarnessVersions(private val context: Context, private val store: 
         }
         val argv = listOf("/opt/node/bin/node", "/root/.dsh-mobile/harness-packages.cjs", operation) + listOfNotNull(version, integrity)
         val launcher = if (selected) RuntimeLaunchResolver(context, store, includeCredentials = false, harnessVersion = version) else resolver
-        val spec = launcher.launch(argv)
+        val spec = launcher.launch(argv, externalCancellation = cancelled)
         stages?.beginVerification()
         val result = ProcessProbe.run(
             spec = spec,
             workingDirectory = store.currentRoot,
+            externalCancellation = cancelled,
             // verify 在首次适配设备桥或前端时要为每次原子替换预计算新指纹，
             // 低端机上也别因为超时把可用版本判成不可用；安装本身的超时另有更长的上限。
             timeoutSeconds = when (operation) {
@@ -220,13 +230,18 @@ internal class HarnessVersions(private val context: Context, private val store: 
         }
         val payload = runCatching { JSONObject(result.output.trimEnd().lineSequence().lastOrNull().orEmpty()) }.getOrNull()
         if (!result.succeeded || payload == null || payload.has("error")) {
-            val code = payload?.optString("error").takeIf { it in ERRORS } ?: "HARNESS_PACKAGE_FAILED"
+            val code = packageFailureCode(
+                payload?.optString("error"), result.timedOut,
+                preparing = operation == "prepare" || stages?.preparationDeadlineNanos != null,
+            )
             val stage = payload?.optString("stage").orEmpty()
             val message = when (code) {
                 "HARNESS_ABI_MISMATCH" -> "该 Harness 版本与当前 Node.js 不兼容"
                 "HARNESS_DEPENDENCY_MISMATCH" -> "上游核心依赖版本不一致，未激活此版本"
                 "HARNESS_INTEGRITY_INVALID" -> "Harness 包完整性校验失败"
                 "HARNESS_PROFILE_CONFLICT" -> "会话配置目录存在独立核心包，请先修复插件依赖"
+                "HARNESS_PREPARE_FAILED" -> "Harness 依赖链接准备失败，请检查插件配置"
+                "HARNESS_PACKAGE_TIMEOUT" -> "Harness 包操作超时，原版本仍保留"
                 else -> "Harness 包操作失败，原版本仍保留；请查看运行时诊断后重试"
             }
             // 访客侧已把 npm 输出压成一行、抹掉 URL 与路径；带出来用户和诊断日志才看得到原因。
@@ -244,7 +259,7 @@ internal class HarnessVersions(private val context: Context, private val store: 
                     if (detail.isNotEmpty()) put("detail", detail)
                 },
             )
-            throw RuntimeFailure(if (result.timedOut) "HARNESS_PACKAGE_TIMEOUT" else code, text)
+            throw RuntimeFailure(code, text)
         }
         return payload
     }
@@ -271,7 +286,7 @@ internal class HarnessVersions(private val context: Context, private val store: 
         /**
          * 宽松读取：只给启动、代次指纹和列表用。选择文件损坏、或选中的包目录已被外部删除时退回内置，
          * 否则一个坏 JSON 会同时挡住 Harness 启动和「切回内置」的设置页入口。
-         * 切换时也先恢复旧选择；目标包仍由 [verify] 严格校验。
+         * 切换时也先恢复旧选择；目标包由 [requireLaunchable] 检查，启动异常再复核。
          */
         fun selectedOrBundled(store: RuntimeStore): String = selectedOrBundled(
             readActive = { active(store) },
@@ -343,9 +358,48 @@ internal class HarnessVersions(private val context: Context, private val store: 
             return result
         }
 
+        internal fun packageFailureCode(error: String?, timedOut: Boolean, preparing: Boolean): String = when {
+            timedOut -> "HARNESS_PACKAGE_TIMEOUT"
+            // prepare 还会读第三方 profile 的清单，不能因此把已经验证的安装包判坏。
+            preparing && error == "HARNESS_PACKAGE_INVALID" -> "HARNESS_PREPARE_FAILED"
+            error != null && error in ERRORS -> error
+            else -> "HARNESS_PACKAGE_FAILED"
+        }
+
+        // 宿主只核对固定路径，不读取 inventory 正文，也不跟随用户目录中的链接。
+        internal fun requireEntryFiles(directory: File) {
+            for (relative in listOf("inventory.json", "node_modules/@deepseek-ai/dsh/lib/bin.js")) {
+                val file = File(directory, relative)
+                requirePlainPath(directory, file, allowMissing = true)
+                if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) || file.length() !in 1L..(32L * 1024 * 1024)) {
+                    throw RuntimeFailure("HARNESS_PACKAGE_INVALID", "Harness 包缺失或未安装完成")
+                }
+            }
+        }
+
+        internal fun needsProfileRepair(root: File): Boolean {
+            // PRoot 中的绝对链接在 Android 上本来就无法解析；不要用 exists() 判悬空。
+            for (modules in listOf("root/.dsh/profiles/node_modules", "root/.dsh/profiles/web/node_modules")) {
+                val scope = File(root, "$modules/@deepseek-ai")
+                requirePlainPath(root, scope, allowMissing = true)
+                val link = File(scope, "dsh").toPath()
+                if (!Files.isSymbolicLink(link) ||
+                    Files.readSymbolicLink(link).toString() != "/opt/dsh/node_modules/@deepseek-ai/dsh") return true
+            }
+            // 官方插件页可在两次启动之间重新安装浅层依赖，仍由访客脚本按包清单判定能否接链。
+            val web = File(root, "root/.dsh/profiles/web/node_modules/@deepseek-ai")
+            return listOf("dsh-brand", "dsh-tool-subagent", "dsh-sdk-protocol").any {
+                Files.isDirectory(File(web, it).toPath(), LinkOption.NOFOLLOW_LINKS)
+            }
+        }
+
         private fun ready(directory: File): JSONObject? {
             if (Files.isSymbolicLink(directory.toPath())) return null
-            return read(File(directory, "ready.json"))?.takeIf { it.optString("version") == directory.name && it.optLong("bytes", -1) >= 0 }
+            return read(File(directory, "ready.json"))?.takeIf {
+                it.optString("version") == directory.name && it.optLong("bytes", -1) in 1L..(3L * 1024 * 1024 * 1024) &&
+                    it.optString("sha256").matches(Regex("[0-9a-f]{64}")) &&
+                    it.optString("abi").matches(Regex("[0-9]{1,6}")) && it.optString("arch") in setOf("arm64", "x64")
+            }
         }
 
         private fun read(file: File): JSONObject? {

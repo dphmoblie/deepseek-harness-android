@@ -479,7 +479,21 @@ test('完整性校验失败时不补装适配层', t => {
   assert.equal(fs.existsSync(path.join(dist, 'dsh-android.css')), false)
   assert.doesNotMatch(fs.readFileSync(index, 'utf8'), /dsh-official-frontend/u)
 })
-test('独立版启动在完整校验后才接链，宿主能区分准备失败与包损坏', t => {
+test('正常切换只比较版本与 ABI，异常复核仍检查每个已登记文件', t => {
+  const { manager, write, directory } = installedVersion(t)
+  const selected = '0.2.1-rc.2'
+  write('opt/dsh/package.json', { dependencies: {} })
+  const record = path.join(directory, 'ready.json')
+  const ready = JSON.parse(fs.readFileSync(record))
+  fs.unlinkSync(path.join(directory, 'node_modules/@deepseek-ai/dsh/package.json'))
+  assert.deepEqual(manager.prepare(selected), { ok: true })
+  assert.throws(() => manager.verifyAndPrepare(selected), /HARNESS_INTEGRITY_INVALID/u)
+  fs.writeFileSync(record, JSON.stringify({ ...ready, abi: '0' }))
+  assert.throws(() => manager.prepare(selected), /HARNESS_ABI_MISMATCH/u)
+  fs.writeFileSync(record, JSON.stringify({ ...ready, pendingAdaptation: { sha256: ready.sha256 } }))
+  assert.throws(() => manager.prepare(selected), /HARNESS_PACKAGE_INVALID/u)
+})
+test('异常复核在完整校验后才接链，宿主能区分准备失败与包损坏', t => {
   const { root, write, directory } = installedVersion(t)
   const selected = '0.2.1-rc.2'
   write('opt/dsh/package.json', { dependencies: { '@deepseek-ai/dsh': selected } })

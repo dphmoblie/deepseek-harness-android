@@ -121,31 +121,43 @@ class MobileRuntimeController(
         if (operation != "select" && supervisor.isRunning()) throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness，再安装或删除版本")
         if (operation == "select") {
             // 启动成功才提交默认版本；失败或进程中断均恢复旧选择。
+            val epoch = currentStartEpoch()
+            val cancelled = { closed.get() || currentStartEpoch() != epoch }
             val wasRunning = supervisor.isRunning()
             supervisor.stop()
             try {
                 plugins.checkpointBeforeUpdate()
-                harnessVersions.beginSwitch(target)
-                harnessVersions.prepareProfile()
+                HarnessLaunchRecovery.requireCurrent(cancelled)
+                harnessVersions.beginSwitch(target, cancelled)
+                harnessVersions.prepareProfile(cancelled)
                 plugins.recoverIfNeeded()
                 plugins.repairInstalledIfNeeded(explicit = true)
                 plugins.run("verify", null, null, null)
-                supervisor.startHarness()
+                val started = HarnessLaunchRecovery.launch(target, cancelled, {
+                    harnessVersions.verifyAfterFailure(target, cancelled)
+                }) { supervisor.startHarness(epoch) }
+                // 取消时 supervisor 可能正常返回空闲快照，不能据此提交新默认版本。
+                HarnessLaunchRecovery.requireCurrent(cancelled)
+                if (started.phase != RuntimePhase.RUNNING || !supervisor.isRunning()) {
+                    throw RuntimeFailure("HARNESS_EXITED", "Harness 在完成启动前已退出")
+                }
                 harnessVersions.commitSwitch()
             } catch (error: Exception) {
                 try {
                     supervisor.stop()
                     val rolledBack = harnessVersions.rollbackSwitch()
-                    // checkpoint 或目标包校验失败时还没有改变选择，重建旧链接反而可能掩盖原始错误。
+                    // 事务登记前的失败不需要重建旧链接，避免掩盖原始错误。
                     if (rolledBack) {
                         harnessVersions.prepareProfile()
                         plugins.repairInstalledIfNeeded(explicit = true)
                     }
-                    if (wasRunning) supervisor.startHarness()
+                    if (wasRunning && !cancelled()) supervisor.startHarness(epoch)
                     if (rolledBack) harnessVersions.commitSwitch()
                 } catch (rollbackError: Exception) {
-                    throw RuntimeFailure("HARNESS_ROLLBACK_FAILED", "切换失败，旧版本仍保留，但自动恢复未完成；请切回内置版本", rollbackError)
+                    val causeCode = (error as? RuntimeFailure)?.code ?: "HARNESS_SWITCH_FAILED"
+                    throw RuntimeFailure("HARNESS_ROLLBACK_FAILED", "切换失败（$causeCode），旧版本仍保留，但自动恢复未完成；请切回内置版本", rollbackError)
                 }
+                HarnessLaunchRecovery.requireCurrent(cancelled)
                 val reason = (error as? RuntimeFailure)?.message ?: "启动检查未通过"
                 throw RuntimeFailure("HARNESS_SWITCH_FAILED", "新版本未通过检查，已恢复旧默认版本：$reason", error)
             }
@@ -186,7 +198,13 @@ class MobileRuntimeController(
         val hasRuntime = store.installedManifest() != null
         if (!harnessVersions.rollbackSwitch()) return
         // 运行时尚未安装时没有 profile 可重建，直接提交旧选择；安装后启动流程会按当前选择补建。
-        if (hasRuntime) harnessVersions.prepareProfile()
+        if (hasRuntime) {
+            // 中断期间旧包也可能已丢失或不再兼容。避免每次进入版本页都被同一条 pending 挡住。
+            HarnessLaunchRecovery.checkOrFallback({ closed.get() }, {
+                HarnessVersions.fallBackToBundled(store)
+                harnessVersions.prepareProfile()
+            }) { harnessVersions.prepareProfile() }
+        }
         harnessVersions.commitSwitch()
     }
 
@@ -427,6 +445,9 @@ class MobileRuntimeController(
             throw RuntimeFailure(RuntimeSupervisor.START_CANCELLED_CODE, "Harness 启动已取消")
         }
         val coldStart = !supervisor.isRunning()
+        val epoch = expectedStartEpoch ?: currentStartEpoch()
+        val cancelled = { closed.get() || currentStartEpoch() != epoch }
+        var selectedHarness = HarnessVersions.BUNDLED
         if (coldStart) {
             prepareIdleRuntime()
             if (store.installedManifest() == null) {
@@ -435,20 +456,24 @@ class MobileRuntimeController(
         }
         // 应用语言可能在运行时创建 settings 之前就已选择。
         if (appLanguage != null) store.syncHarnessLocale(appLanguage)
+        fun useBundled() {
+            HarnessVersions.fallBackToBundled(store)
+            recoverPendingHarnessSwitch("start")
+            selectedHarness = HarnessVersions.BUNDLED
+        }
         if (coldStart) {
             // 选择文件损坏或包已失效时退回内置：一个坏包不能挡住 Harness 启动，
             // 也不能让设置页失去「切回内置」的入口。
             recoverPendingHarnessSwitch("start")
-            val selectedHarness = HarnessVersions.selectedOrBundled(store)
-            val usable = selectedHarness == HarnessVersions.BUNDLED || timings.measureStage(HarnessStartTimings.Stage.VERSION) {
-                harnessVersions.supportsIndependentFrontend() && harnessVersions.verifyAndPrepareForStart(selectedHarness)
-            }
-            if (!usable) {
-                HarnessVersions.fallBackToBundled(store)
-                recoverPendingHarnessSwitch("start")
+            selectedHarness = HarnessVersions.selectedOrBundled(store)
+            if (selectedHarness != HarnessVersions.BUNDLED) timings.measureStage(HarnessStartTimings.Stage.VERSION) {
+                if (!harnessVersions.supportsIndependentFrontend()) useBundled()
+                else HarnessLaunchRecovery.checkOrFallback(cancelled, ::useBundled) {
+                    harnessVersions.prepareForStart(selectedHarness, cancelled)
+                }
             }
             if (!terminals.hasRuntimeSessions()) {
-                if (selectedHarness == HarnessVersions.BUNDLED || !usable) {
+                if (selectedHarness == HarnessVersions.BUNDLED) {
                     // 可选优化：旧版、布局不符或无法替换时仍可用原包启动。
                     try {
                         MobileAuthPreload.installDshAppBootCompat(store.currentRoot) {
@@ -469,7 +494,20 @@ class MobileRuntimeController(
                 plugins.prepareForStart(BuildConfig.VERSION_CODE, selectedHarness)
             }
         }
-        val snapshot = supervisor.startHarness(expectedStartEpoch, timings)
+        val snapshot = HarnessLaunchRecovery.launch(
+            selectedHarness, cancelled,
+            verifyAndRepair = {
+                timings.measureStage(HarnessStartTimings.Stage.VERSION) {
+                    harnessVersions.verifyAfterFailure(selectedHarness, cancelled)
+                }
+            },
+            fallback = {
+                useBundled()
+                timings.measureStage(HarnessStartTimings.Stage.PLUGINS) {
+                    plugins.prepareForStart(BuildConfig.VERSION_CODE, selectedHarness)
+                }
+            },
+        ) { supervisor.startHarness(epoch, timings) }
         // 启动前取证：自愈按代次指纹只跑一次，探测则每次冷启动都跑 —— 它只读、只遍历固定候选根，
         // 而「装了新插件」不换代次，缓存会漏掉那个时机。
         // 结果只写计数（MODULE_GRAPH）。判读要分清方向：**count=1 是很强的否定结论**
@@ -480,7 +518,7 @@ class MobileRuntimeController(
         // 不再串行在启动关键路径上（那会多阻塞一次完整的 PRoot+Node 访客进程往返）。
         // 只读遍历与正在运行的 Harness 并发是安全的；启动失败时不调度——失败本身已有
         // HARNESS_START 诊断记录，模块图在该场景下没有判读价值。
-        if (coldStart) schedulePostStartModuleGraph()
+        if (coldStart && snapshot.phase == RuntimePhase.RUNNING) schedulePostStartModuleGraph()
         snapshot
     }
 

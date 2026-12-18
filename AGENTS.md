@@ -293,6 +293,23 @@ Harness 运行时本身只认 `zh`/`en`，`RuntimeStore.syncHarnessLocale` 集�
 - Codex 和 Claude Code 子智能体由用户按需下载。切换 Harness 时，只有 `SHARED_PLUGIN_DEPS` 列出且清单匹配的间接依赖可接到当前运行时。升级 Ubuntu 时，`RuntimeTerminalPluginBackup` 搬运包目录，但只恢复原来启用的组合包，不能把上百个普通依赖都写进 `bundles`。
 - 官方页重新启用时只更新 `dsh.profile.bundles`。启动器读取时以它为准，在保存快照时清理重复的停用项。下载缺少平台组件时参见[插件管理](docs/design/插件管理.md#官方插件下载后无法使用时的排查)。
 
+## 21. 独立 Harness 先直接启动，仅在出现问题时复核安装包
+
+- 不要在普通冷启动或切换前调用 `verify`、`verifyAndPrepare`，也不要常规遍历 `inventory.json` 逐文件算摘要。
+  小米 14 Pro 上独立 npm 版 `0.3.0-rc.4` 的旧启动器曾记录 `elapsed_ms=289079`。改为直接启动后，
+  同机两次启动的 `elapsed_ms` 为 35699、24357，`version_ms` 仅 8、2，`ready_ms` 仍有 31175、21584。
+  旧版没有分段，无法把全部差值归给校验。第 18 条内置包的数字不能用于估计独立版。
+- 仍要检查版本号、目录边界、`ready.json` 和入口文件属性。切换时复用接链进程比对 ABI，普通启动仅在
+  profile 核心链接异常或发现官方按需包的实体依赖时重新接链。安装下载来源、锁文件、完整性和原生模块冒烟保持原样。
+  `pendingAdaptation` 表示上次适配中断，必须先按预记摘要恢复。手动复核和安装操作也保留原校验。
+- `HarnessLaunchRecovery` 对独立包的自检失败、模块缺失、原生模块错误或进程异常退出最多复核一次、重试一次。
+  用户停止、宿主进程创建失败、端口冲突、鉴权入口缺失和超时不得追加全扫描。准备 profile 出错不能判为包损坏。
+  重试时各分段耗时累加，总耗时仍看 `HARNESS_START.elapsed_ms`。保留第 3、4 条的访客探测缓存和鉴权就绪判定。
+- 切换时保留插件快照、接链、插件修复与声明检查。只有启动代次未变、状态为 `RUNNING` 且进程存活才提交选择。
+  中断或失败按 `pending/previous` 恢复，事务登记前失败无需重建旧链接。恢复时旧包确实已失效才回内置，
+  链接恢复成功后才清除待恢复记录。回归见 `HarnessLaunchRecoveryTest.kt`、`HarnessSwitchRecoveryContractTest.kt`
+  和 `scripts/harness-packages.test.mjs`。
+
 ## 改动前先跑这些
 
 本机 pnpm 不可用时用 node 直调（PATH 前置 `node` 目录）：

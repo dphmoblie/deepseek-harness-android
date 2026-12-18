@@ -166,7 +166,7 @@ export function HarnessVersionsSection({ bridge, runtime, refreshRuntime, activi
         <div><h2 id="harness-versions-title">{t('Harness 上游版本')}</h2>
           <p>{t('安装官方 @deepseek-ai/dsh，独立于 Ubuntu 与会话')}</p></div>
       </div>
-      <p className="settings-note">{t('切换会自动重启并校验，启动失败自动回退旧版')}</p>
+      <p className="settings-note">{t('切换版本会重启 Harness。仅在启动异常时复核安装包，切换失败会自动回退到原版本。')}</p>
       {message && <p className="settings-note" role="status">{message}</p>}
       {runtimeBusy && activity === null && <p className="settings-note" role="status">
         <Loader2 size={16} className="spin" /> {t('其它运行环境操作仍在进行，请等待完成后再管理 Harness。')}

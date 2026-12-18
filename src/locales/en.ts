@@ -2447,7 +2447,7 @@ export const english: Readonly<Record<string, string>> = {
   "查看 Shizuku、根通道、无障碍与副屏可用状态": "Check Shizuku, root channel, accessibility, and sub-screen status",
   "状态变化时自动重测": "Auto-rechecks on status change",
   "安装官方 @deepseek-ai/dsh，独立于 Ubuntu 与会话": "Installs official @deepseek-ai/dsh separately from Ubuntu and chats",
-  "切换会自动重启并校验，启动失败自动回退旧版": "Switching restarts and verifies; auto-rolls back on failure",
+  "切换版本会重启 Harness。仅在启动异常时复核安装包，切换失败会自动回退到原版本。": "Switching versions restarts Harness. The package is rechecked only if startup encounters a problem. If the switch fails, Harness automatically reverts to the previous version.",
   "已安装版本可离线切换": "Installed versions can switch offline",
   "仅删除安装包，保留会话与插件数据": "Removes package only; keeps chats and plugin data",
   "无需启动 Harness 即可管理插件包与子插件": "Manage plugin packages and sub-plugins without starting Harness",

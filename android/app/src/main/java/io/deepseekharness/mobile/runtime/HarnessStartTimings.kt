@@ -14,7 +14,9 @@ class HarnessStartTimings internal constructor(private val elapsedMillis: () -> 
         try {
             return action()
         } finally {
-            durations[stage.key] = (elapsedMillis() - before).toString()
+            // 失败复核、重试会再次进入同一阶段，保留整个请求的耗时。
+            val previous = durations[stage.key]?.toLong() ?: 0L
+            durations[stage.key] = (previous + (elapsedMillis() - before)).toString()
         }
     }
 }
