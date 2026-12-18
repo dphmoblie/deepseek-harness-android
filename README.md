@@ -33,6 +33,7 @@
 
 ## 目录
 
+- [看板娘表情包](#看板娘表情包)
 - [界面预览](#界面预览)
 - [功能特性](#功能特性)
 - [工作原理](#工作原理)
@@ -47,6 +48,15 @@
 - [项目数据](#项目数据)
 - [许可证](#许可证)
 - [相关文档](#相关文档)
+
+## 看板娘表情包
+
+> 蓝鲸看板娘陪你在手机上跑起 Ubuntu 与 DeepSeek Harness ✨
+
+| 欢迎上手 | 终端搬砖 | 环境就绪 | 隐私守护 | 好奇提问 | 点 Star 欢呼 |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/images/stickers/welcome.png" width="112" alt="欢迎上手"> | <img src="docs/images/stickers/coding.png" width="112" alt="终端搬砖"> | <img src="docs/images/stickers/ready.png" width="112" alt="环境就绪"> | <img src="docs/images/stickers/shield.png" width="112" alt="隐私守护"> | <img src="docs/images/stickers/thinking.png" width="112" alt="好奇提问"> | <img src="docs/images/stickers/cheer.png" width="112" alt="点 Star 欢呼"> |
+| 免 Root 开箱即用 | `>_` Ubuntu 本地执行 | SHA-256 校验通过 | 高危权限默认关闭 | 有疑问看 FAQ | 欢迎来点个 Star |
 
 ## 界面预览
 

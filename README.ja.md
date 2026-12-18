@@ -31,6 +31,7 @@ Root 権限は不要です。通常の Android 端末上で [PRoot](https://gith
 
 ## 目次
 
+- [マスコットステッカー](#マスコットステッカー)
 - [スクリーンショット](#スクリーンショット)
 - [主な機能](#主な機能)
 - [動作の仕組み](#動作の仕組み)
@@ -44,6 +45,15 @@ Root 権限は不要です。通常の Android 端末上で [PRoot](https://gith
 - [プロジェクト指標](#プロジェクト指標)
 - [ライセンス](#ライセンス)
 - [関連ドキュメント](#関連ドキュメント)
+
+## マスコットステッカー
+
+> スマホで Ubuntu & DeepSeek Harness を動かすあなたを応援する看板娘ステッカー ✨
+
+| ようこそ | ターミナル作業 | 準備完了 | プライバシー保護 | 疑問・FAQ | Star 応援 |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/images/stickers/welcome.png" width="112" alt="ようこそ"> | <img src="docs/images/stickers/coding.png" width="112" alt="ターミナル作業"> | <img src="docs/images/stickers/ready.png" width="112" alt="準備完了"> | <img src="docs/images/stickers/shield.png" width="112" alt="プライバシー保護"> | <img src="docs/images/stickers/thinking.png" width="112" alt="疑問・FAQ"> | <img src="docs/images/stickers/cheer.png" width="112" alt="Star 応援"> |
+| Root 不要 | `>_` ローカル実行 | SHA-256 検証済み | 権限は手動許可 | FAQ をチェック | Star よろしくお願いします |
 
 ## スクリーンショット
 

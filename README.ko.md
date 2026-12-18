@@ -31,6 +31,7 @@
 
 ## 목차
 
+- [마스코트 스티커](#마스코트-스티커)
 - [화면 미리보기](#화면-미리보기)
 - [주요 기능](#주요-기능)
 - [동작 원리](#동작-원리)
@@ -44,6 +45,15 @@
 - [프로젝트 지표](#프로젝트-지표)
 - [라이선스](#라이선스)
 - [관련 문서](#관련-문서)
+
+## 마스코트 스티커
+
+> 스마트폰에서 Ubuntu & DeepSeek Harness를 실행하는 여정을 함께하는 마스코트 스티커 ✨
+
+| 반가워요 | 터미널 작업 | 준비 완료 | 보안 수호 | 궁금해요 FAQ | Star 응원 |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/images/stickers/welcome.png" width="112" alt="반가워요"> | <img src="docs/images/stickers/coding.png" width="112" alt="터미널 작업"> | <img src="docs/images/stickers/ready.png" width="112" alt="준비 완료"> | <img src="docs/images/stickers/shield.png" width="112" alt="보안 수호"> | <img src="docs/images/stickers/thinking.png" width="112" alt="궁금해요 FAQ"> | <img src="docs/images/stickers/cheer.png" width="112" alt="Star 응원"> |
+| 루팅 불필요 | `>_` 로컬 실행 | SHA-256 검증 완료 | 권한 기본 비활성화 | FAQ 확인하기 | Star 눌러주세요! |
 
 ## 화면 미리보기
 

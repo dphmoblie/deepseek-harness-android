@@ -31,6 +31,7 @@ No root access required. Ubuntu runs in userspace via [PRoot](https://github.com
 
 ## Contents
 
+- [Mascot Stickers](#mascot-stickers)
 - [Screenshots](#screenshots)
 - [Features](#features)
 - [How It Works](#how-it-works)
@@ -44,6 +45,15 @@ No root access required. Ubuntu runs in userspace via [PRoot](https://github.com
 - [Project Stats](#project-stats)
 - [License](#license)
 - [Related Documentation](#related-documentation)
+
+## Mascot Stickers
+
+> Our whale-maid mascot cheering you on as you run Ubuntu & DeepSeek Harness on Android ✨
+
+| Hello Android | Terminal Coding | Ready to Go | Privacy Shield | Curious FAQ | Star & Cheer |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/images/stickers/welcome.png" width="112" alt="Hello Android"> | <img src="docs/images/stickers/coding.png" width="112" alt="Terminal Coding"> | <img src="docs/images/stickers/ready.png" width="112" alt="Ready to Go"> | <img src="docs/images/stickers/shield.png" width="112" alt="Privacy Shield"> | <img src="docs/images/stickers/thinking.png" width="112" alt="Curious FAQ"> | <img src="docs/images/stickers/cheer.png" width="112" alt="Star & Cheer"> |
+| No Root Needed | `>_` Local Ubuntu | SHA-256 Verified | Opt-In Permissions | Ask Anything | Leave a Star! |
 
 ## Screenshots
 

@@ -31,6 +31,7 @@
 
 ## 目錄
 
+- [看板娘表情包](#看板娘表情包)
 - [介面預覽](#介面預覽)
 - [功能特色](#功能特色)
 - [運作原理](#運作原理)
@@ -44,6 +45,15 @@
 - [專案數據](#專案數據)
 - [授權條款](#授權條款)
 - [相關文件](#相關文件)
+
+## 看板娘表情包
+
+> 藍鯨看板娘陪你在手機上跑起 Ubuntu 與 DeepSeek Harness ✨
+
+| 歡迎上手 | 終端開發 | 環境就緒 | 隱私守護 | 好奇提問 | 點 Star 歡呼 |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/images/stickers/welcome.png" width="112" alt="歡迎上手"> | <img src="docs/images/stickers/coding.png" width="112" alt="終端開發"> | <img src="docs/images/stickers/ready.png" width="112" alt="環境就緒"> | <img src="docs/images/stickers/shield.png" width="112" alt="隱私守護"> | <img src="docs/images/stickers/thinking.png" width="112" alt="好奇提問"> | <img src="docs/images/stickers/cheer.png" width="112" alt="點 Star 歡呼"> |
+| 免 Root 開箱即用 | `>_` Ubuntu 本機執行 | SHA-256 驗證通過 | 高危權限預設關閉 | 有疑問看 FAQ | 歡迎點個 Star |
 
 ## 介面預覽
 
