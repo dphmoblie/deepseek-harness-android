@@ -15,6 +15,24 @@ class ExternalBrowsersTest {
     private fun browser(packageName: String, label: String) = ExternalBrowsers.Browser(packageName, label)
 
     @Test
+    fun supplementsFilteredBrowserListOnlyAfterExplicitHttpCheck() {
+        val queried = mutableListOf<String>()
+        val direct = browser("com.example.system", "系统浏览器")
+        val thirdParty = browser("org.example.browser", "其他浏览器")
+        val result = ExternalBrowsers.verifiedCandidates(
+            "com.example.self", listOf(direct),
+            listOf(direct, thirdParty, thirdParty, browser("com.example.https", "仅 HTTPS"),
+                browser("com.example.self", "本应用"), browser("invalid", "非法")),
+        ) { name ->
+            queried += name
+            name == thirdParty.packageName
+        }
+        assertEquals(setOf(direct, thirdParty), result.toSet())
+        assertEquals(2, queried.size)
+        assertEquals(setOf(thirdParty.packageName, "com.example.https"), queried.toSet())
+    }
+
+    @Test
     fun duplicateActivitiesCollapseToOneBrowser() {
         val result = ExternalBrowsers.normalize(
             "io.deepseekharness.mobile",
@@ -56,6 +74,7 @@ class ExternalBrowsersTest {
             null,
             "",
             "not a package",
+            "com." + "x".repeat(252),
             ".com.example",
             "com",
             "com.example; rm -rf /",

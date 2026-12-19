@@ -367,6 +367,21 @@ describe('诊断与日志', () => {
     await waitFor(() => expect(bridge.setExternalBrowser).toHaveBeenLastCalledWith(null))
   })
 
+  it('服务未启动时可从设置直接使用外部浏览器，不先打开应用内对话', async () => {
+    render(<App />)
+    await arriveAtSettingsHome()
+    await openSettingsPage('运行与网络', '网络与浏览方式')
+    const open = await screen.findByRole('button', { name: '用外部浏览器打开 Harness' })
+    fireEvent.click(open)
+    await waitFor(() => expect(bridge.openHarnessExternal).toHaveBeenCalledTimes(1))
+    expect(bridge.startHarness).toHaveBeenCalledTimes(1)
+    expect(bridge.openHarness).not.toHaveBeenCalled()
+    await waitFor(() => expect(open).toBeEnabled())
+    fireEvent.click(open)
+    await waitFor(() => expect(bridge.openHarnessExternal).toHaveBeenCalledTimes(2))
+    expect(bridge.startHarness).toHaveBeenCalledTimes(1)
+  })
+
   it('只进入运行与网络页时不查询系统浏览器清单，进入网络与浏览方式子页才读取', async () => {
     render(<App />)
     await arriveAtSettingsHome()
@@ -384,7 +399,7 @@ describe('诊断与日志', () => {
     await arriveAtSettingsHome()
 
     await openSettingsPage('运行与网络', '网络与浏览方式')
-    expect(await screen.findByText('用系统浏览器打开 Harness')).toBeTruthy()
+    expect(await screen.findByText('用外部浏览器打开 Harness')).toBeTruthy()
     expect(screen.queryByRole('combobox', { name: '默认打开方式' })).not.toBeInTheDocument()
   })
 })

@@ -793,12 +793,12 @@ class RuntimeStore(context: Context) {
             throw RuntimeFailure("RUNTIME_CONFIG_FAILED", "无法创建启动器配置目录")
         }
 
-        // `launcher-providers.patch.json` 经 `--patch`（命令行覆盖层）传给 dsh，只承载沙箱运行器配置；
+        // `launcher-providers.patch.json` 经 `--patch`（命令行覆盖层）传给 dsh，只承载沙箱与工作区默认目录；
         // `llm-pi-ai` 必须并写到 `profiles/web/cordis.patch.yml`，避免触发 dsh-config-editor 的
         // "Configuration for \"llm-pi-ai\" is overridden by a home patch or command-line overlay" 锁定。
-        val bytes = RuntimeSandboxRunner.overlay(null)
-            .toString()
-            .toByteArray(Charsets.UTF_8)
+        val overlay = RuntimeSandboxRunner.overlay(null)
+        syncProfileProvidersLocked(rootHome, enabled, customProviders)?.let { overlay.put(it) }
+        val bytes = overlay.toString().toByteArray(Charsets.UTF_8)
         writeGeneratedFileAtomically(
             directory = launcherConfigDirectory,
             target = providerPatchFile,
@@ -807,15 +807,15 @@ class RuntimeStore(context: Context) {
             chmodDir = true,
             failureMessage = "无法生成模型供应商启动配置",
         )
-        syncProfileProvidersLocked(rootHome, enabled, customProviders)
         return RuntimeCommand.PROVIDER_PATCH_GUEST_PATH
     }
 
+    /** 复用本次读取的两层配置，返回可安全追加到命令行的工作区默认项。 */
     private fun syncProfileProvidersLocked(
         rootHome: File,
         enabledBuiltIn: List<ModelProvider>,
         customProviders: List<CustomModelProvider>,
-    ) {
+    ): JSONObject? {
         val appProviders = HarnessProfilePatchDocument.buildAppProviders(enabledBuiltIn, customProviders)
         val previousDigests = syncedProviderDigestsLocked()
         val dshHome = File(rootHome, ".dsh")
@@ -837,7 +837,7 @@ class RuntimeStore(context: Context) {
             !homeNeedsMigration &&
             !RuntimeFiles.existsNoFollow(profilePatchFile)
         ) {
-            return
+            return HarnessProfilePatchDocument.defaultWorkspaceOverlay(null, homeText)
         }
 
         ensureRealDirectory(dshHome, "dsh 主目录无效")
@@ -906,6 +906,7 @@ class RuntimeStore(context: Context) {
         if (outcome.managedDigests != previousDigests) {
             saveSyncedProviderDigestsLocked(outcome.managedDigests)
         }
+        return HarnessProfilePatchDocument.defaultWorkspaceOverlay(existingText, homeText)
     }
 
     /**

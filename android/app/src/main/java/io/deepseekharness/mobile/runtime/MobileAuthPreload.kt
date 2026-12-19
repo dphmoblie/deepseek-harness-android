@@ -21,7 +21,7 @@ import java.nio.file.attribute.PosixFilePermissions
  * 预载原子替换到当前运行时，保证宿主侧修复不依赖用户先重装/升级运行环境。
  *
  * 同样刷新设备插件支持模块，使已安装 rootfs 可使用新版任务信号和协同面板。
- * 常规刷新限定在下列固定路径，启动兼容补丁仅处理精确匹配的旧版 dsh-app-boot。
+ * 常规刷新限定在下列固定路径，启动兼容补丁仅处理摘要精确匹配的旧版启动模块和预览说明客户端。
  * 运行时清单、摘要和 rootfs 链接由运行时管理器维护。
  * 目标必须是普通文件；临时文件与目标同目录，写入并 fsync 后再原子替换。
  */
@@ -91,6 +91,38 @@ internal object MobileAuthPreload {
         if (digest.digest().joinToString("") { "%02x".format(it) } != originalSha256) return
         val description = "dsh-app-boot 兼容补丁"
         replaceAtomically(target, readAssetBytes(description, openAsset), description)
+    }
+
+    const val WELCOME_SAVE_ASSET_PATH = "support/harness-welcome-save.js"
+
+    /** 只修补 0.4.9 内置客户端原件。不同版本、自定义内容、符号链接一律不改。 */
+    fun installWelcomeSaveCompat(
+        root: File,
+        originalBytes: Int = 321963,
+        originalSha256: String = "4eceaf56819e41aeae863138f2f74086d2f2515810bf815a1de2dc80ef5d8c6f",
+        openAsset: () -> InputStream,
+    ) {
+        val guest = "/opt/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib/client.js"
+        val target = checkedTarget(root, guest, "预览版说明")
+        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) || Files.size(target) != originalBytes.toLong()) return
+        val bytes = ByteArray(originalBytes)
+        Files.newInputStream(target, LinkOption.NOFOLLOW_LINKS).use { input ->
+            java.io.DataInputStream(input).readFully(bytes)
+            if (input.read() != -1) return
+        }
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        if (sha.joinToString("") { "%02x".format(it) } != originalSha256) return
+        val source = bytes.toString(Charsets.UTF_8)
+        val before = """try {
+        await this.scope.set(WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_VERSION);
+      } finally {
+        this.saving = false;
+      }""".replace("\r\n", "\n")
+        if (!source.contains(before) || source.indexOf(before) != source.lastIndexOf(before)) return
+        val helper = readAssetBytes("预览版说明", openAsset).toString(Charsets.UTF_8).trim()
+        require(helper.contains("async function dshSaveWelcomeNotice()"))
+        val updated = source.replaceFirst(before, "$helper\nif (!await dshSaveWelcomeNotice.call(this)) return false;")
+        replaceAtomically(target, updated.toByteArray(Charsets.UTF_8), "预览版说明")
     }
 
     private const val MAX_BYTES = 256 * 1024

@@ -14,6 +14,8 @@ export const WORKFLOW_STEP_ACTIONS = [
   'wait',
   'launch',
   'ocr_assert',
+  'do_nothing',
+  'stop_task',
 ] as const
 export type WorkflowStepAction = (typeof WORKFLOW_STEP_ACTIONS)[number]
 
@@ -23,6 +25,8 @@ export const WORKFLOW_LOCATE_MODES = [
   'ocr_only',
   'a11y_only',
   'coordinate',
+  'template_only',
+  'template_first',
 ] as const
 export type WorkflowLocateMode = (typeof WORKFLOW_LOCATE_MODES)[number]
 
@@ -44,6 +48,7 @@ export type WorkflowLastRunStatus = (typeof WORKFLOW_LAST_RUN_STATUSES)[number]
 export const WORKFLOW_LIVE_RUN_STATUSES = [
   'idle',
   'running',
+  'waiting_ai',
   'paused',
   'stopping',
   'completed',
@@ -125,7 +130,88 @@ export interface WorkflowStepRecordedMeta {
   recognizedBy: WorkflowRecognizedSource
 }
 
+export type WorkflowRect = [number, number, number, number]
+
+export interface WorkflowTemplateTarget {
+  templates: string[]
+  roi?: WorkflowRect | null
+  threshold?: number
+  greenMask?: boolean
+}
+
+export interface WorkflowTemplateImage {
+  templateName: string
+  width: number
+  height: number
+  greenMask: boolean
+}
+
+export interface WorkflowNextEdge {
+  stepId: string
+  jumpBack: boolean
+}
+
+export interface WorkflowNodePatch {
+  patchId: string
+  stepId: string
+  createdAtMs: number
+  summary: string
+  candidateTemplate?: WorkflowTemplateImage
+  candidateOcrText?: string
+  candidateRoi?: WorkflowRect
+}
+
+export interface AutomationWorkflowRevision {
+  revision: string
+  parentRevision: string | null
+  createdAtMs: number
+  author: 'user' | 'ai_patch' | 'ai_record'
+  summary: string
+  changedStepIds: string[]
+}
+
+export interface AutomationAppQueueConfig {
+  packageName: string
+  orderedWorkflowIds: string[]
+  selectedWorkflowIds: string[]
+  homingWorkflowId: string | null
+  onFailure: 'homing_and_continue' | 'pause_queue' | 'stop_queue'
+  harnessCallable: boolean
+}
+
+export interface VirtualScreenStaticFrame {
+  sessionId: string
+  packageName: string
+  width: number
+  height: number
+  imageDataUrl: string
+  timestampMs: number
+}
+
+export interface CropVirtualScreenTemplateOptions {
+  packageName?: string
+  imageDataUrl?: string
+  cropRect: WorkflowRect
+  /** 遮罩区域相对于裁剪后的小图。 */
+  greenMaskRects?: WorkflowRect[]
+  verifyMatch?: boolean
+}
+
+export interface VirtualScreenTemplateResult extends WorkflowTemplateImage {
+  previewDataUrl: string
+  verified: boolean
+}
+
 export interface WorkflowStep {
+  templateTarget?: WorkflowTemplateTarget | null
+  targetOffset?: { x: number; y: number } | null
+  nextSteps?: WorkflowNextEdge[]
+  maxHits?: number
+  onErrorStepId?: string | null
+  waitFreezesMs?: number
+  separateTarget?: boolean
+  aiRecoveryMode?: 'off' | 'manual' | 'auto' | null
+  aiMaxSteps?: number | null
   id: string
   title: string
   description: string
@@ -148,7 +234,18 @@ export interface WorkflowStep {
   recordedMeta: WorkflowStepRecordedMeta | null
 }
 
-export interface AutomationWorkflow {
+interface WorkflowFlags {
+  harnessCallable?: boolean
+  isWatchdog?: boolean
+  isHoming?: boolean
+  revision?: string
+}
+
+export interface AutomationWorkflow extends WorkflowFlags {
+  aiRecoveryMode?: 'off' | 'manual' | 'auto'
+  aiMaxSteps?: number
+  aiSavePatch?: boolean
+  pendingPatches?: WorkflowNodePatch[]
   schema: 1
   id: string
   name: string
@@ -167,7 +264,9 @@ export interface AutomationWorkflow {
   steps: WorkflowStep[]
 }
 
-export interface AutomationWorkflowSummary {
+export interface AutomationWorkflowSummary extends WorkflowFlags {
+  aiRecoveryMode?: AutomationWorkflow['aiRecoveryMode']
+  hasAiRecovery?: boolean
   id: string
   name: string
   description: string
@@ -239,6 +338,7 @@ export interface VirtualScreenRecordingStopResult extends VirtualScreenRecording
 }
 
 export interface RunAutomationWorkflowOptions {
+  recoverySessionId?: string
   workflowId: string
   showOverlay?: boolean
   startFromStepIndex?: number
@@ -256,6 +356,16 @@ export interface AutomationWorkflowStepRunOutcome {
 }
 
 export interface AutomationWorkflowRunState {
+  revision?: string | null
+  queueActive?: boolean
+  queuePackageName?: string | null
+  queueTotal?: number
+  queueCurrentIndex?: number
+  queueHomingActive?: boolean
+  waitingAi?: boolean
+  waitingAiStepId?: string | null
+  waitingAiAnchorIds?: string[]
+  aiStepsRemaining?: number
   active: boolean
   workflowId: string | null
   status: WorkflowLiveRunStatus
@@ -352,7 +462,7 @@ function nullableChoice<T extends string>(value: unknown, label: string, allowed
   return requireChoice(value, label, allowed)
 }
 
-function assertPackageName(value: unknown, label = '应用包名'): string {
+export function assertPackageName(value: unknown, label = '应用包名'): string {
   if (typeof value !== 'string' || value.length < 3 || value.length > 160 || !PACKAGE_NAME_PATTERN.test(value)) {
     throw new Error(`${label}无效`)
   }
@@ -477,7 +587,83 @@ function validateRecordedMeta(value: unknown, label: string): WorkflowStepRecord
   }
 }
 
-function validateWorkflowStep(value: unknown, index: number): WorkflowStep {
+export function assertWorkflowRevision(value: unknown): string {
+  if (typeof value !== 'string' || !/^r[1-9][0-9]{0,8}$/u.test(value)) throw new Error('工作流修订号无效')
+  return value
+}
+
+function flags(record: Record<string, unknown>): WorkflowFlags {
+  return {
+    harnessCallable: requireBool(record.harnessCallable ?? false, '外部调用授权'),
+    isWatchdog: requireBool(record.isWatchdog ?? false, '弹窗守护标记'),
+    isHoming: requireBool(record.isHoming ?? false, '归位标记'),
+    revision: assertWorkflowRevision(record.revision ?? 'r1'),
+  }
+}
+
+function boundedArray(value: unknown, max: number, label: string): unknown[] {
+  if (!Array.isArray(value) || value.length > max) throw new Error(`${label}数量无效`)
+  return value
+}
+
+function uniqueIds(value: unknown, max: number, label: string): string[] {
+  const ids = boundedArray(value, max, label).map(assertWorkflowId)
+  if (new Set(ids).size !== ids.length) throw new Error(`${label}包含重复项`)
+  return ids
+}
+
+function rectangle(value: unknown, max = 1): WorkflowRect {
+  const rect = boundedArray(value, 4, '区域').map(v => requireFinite(v, '区域边界', 0, max))
+  if (rect.length !== 4 || rect[0] >= rect[2] || rect[1] >= rect[3]) throw new Error('区域范围无效')
+  return [rect[0], rect[1], rect[2], rect[3]]
+}
+
+export function templateName(value: unknown) {
+  if (typeof value !== 'string' || !/^tpl_[0-9a-f]{12}\.png$/u.test(value)) throw new Error('模板名称无效')
+  return value
+}
+
+function templateImage(value: unknown): WorkflowTemplateImage {
+  const image = asObject(value, '模板图')
+  return {
+    templateName: templateName(image.templateName),
+    width: requireInt(image.width, '模板宽度', 1, 2048),
+    height: requireInt(image.height, '模板高度', 1, 2048),
+    greenMask: requireBool(image.greenMask ?? false, '绿幕遮罩'),
+  }
+}
+
+function templateTarget(value: unknown): WorkflowTemplateTarget | null {
+  if (value == null) return null
+  const target = asObject(value, '模板目标')
+  const templates = boundedArray(target.templates, 8, '模板').map(templateName)
+  if (!templates.length || templates.length !== new Set(templates).size) throw new Error('模板不能为空或重复')
+  return {
+    templates,
+    roi: target.roi == null ? null : rectangle(target.roi),
+    threshold: requireFinite(target.threshold ?? 0.82, '模板阈值', 0.5, 0.99),
+    greenMask: requireBool(target.greenMask ?? false, '绿幕遮罩'),
+  }
+}
+
+function nodePatch(value: unknown): WorkflowNodePatch {
+  const record = asObject(value, '候选补丁')
+  const patch: WorkflowNodePatch = {
+    patchId: assertWorkflowId(record.patchId), stepId: assertWorkflowId(record.stepId),
+    createdAtMs: requireInt(record.createdAtMs, '补丁时间', 0, Number.MAX_SAFE_INTEGER),
+    summary: requireText(record.summary, '补丁摘要', 1, 500),
+  }
+  if (record.candidateTemplate != null) patch.candidateTemplate = templateImage(record.candidateTemplate)
+  if (record.candidateRoi != null) patch.candidateRoi = rectangle(record.candidateRoi)
+  if (record.candidateOcrText != null) {
+    patch.candidateOcrText = requireText(record.candidateOcrText, '候选识别文字', 1, 200)
+    if (!patch.candidateOcrText.trim()) throw new Error('候选识别文字不能为空')
+  }
+  if (!patch.candidateTemplate && !patch.candidateOcrText && !patch.candidateRoi) throw new Error('候选补丁内容为空')
+  return patch
+}
+
+export function validateWorkflowStep(value: unknown, index = 0): WorkflowStep {
   const label = `工作流第 ${index + 1} 步`
   const record = asObject(value, label)
   const id = assertWorkflowId(record.id)
@@ -486,6 +672,14 @@ function validateWorkflowStep(value: unknown, index: number): WorkflowStep {
   const enabled = requireBool(record.enabled ?? true, `${label}启用状态`)
   const action = requireChoice(record.action, `${label}动作`, WORKFLOW_STEP_ACTIONS)
   const locateMode = requireChoice(record.locateMode ?? 'coordinate', `${label}定位方式`, WORKFLOW_LOCATE_MODES)
+  const template = templateTarget(record.templateTarget)
+  if (locateMode.startsWith('template_') && !template) throw new Error(`${label}缺少模板目标`)
+  const offset = record.targetOffset == null ? null : asObject(record.targetOffset, '目标偏移')
+  const nextSteps = boundedArray(record.nextSteps ?? [], 60, '后续节点').map(item => {
+    const edge = asObject(item, '后续节点')
+    return { stepId: assertWorkflowId(edge.stepId), jumpBack: requireBool(edge.jumpBack ?? false, '返回父节点') }
+  })
+  if (new Set(nextSteps.map(edge => edge.stepId)).size !== nextSteps.length) throw new Error('后续节点不能重复')
   const ocrTarget = record.ocrTarget === null || record.ocrTarget === undefined
     ? null
     : validateOcrTarget(record.ocrTarget, `${label} OCR 目标`)
@@ -569,6 +763,15 @@ function validateWorkflowStep(value: unknown, index: number): WorkflowStep {
     expectOcrText,
     expectOcrMatchMode,
     recordedMeta,
+    templateTarget: template,
+    targetOffset: offset && { x: requireInt(offset.x, '横向偏移', -16384, 16384), y: requireInt(offset.y, '纵向偏移', -16384, 16384) },
+    nextSteps,
+    maxHits: requireInt(record.maxHits ?? 1, '执行上限', 1, 99),
+    onErrorStepId: record.onErrorStepId == null ? null : assertWorkflowId(record.onErrorStepId),
+    separateTarget: requireBool(record.separateTarget ?? false, '独立点击位置'),
+    aiRecoveryMode: record.aiRecoveryMode == null ? null : requireChoice(record.aiRecoveryMode, '节点接手方式', ['off', 'manual', 'auto'] as const),
+    aiMaxSteps: record.aiMaxSteps == null ? null : requireInt(record.aiMaxSteps, '节点接手步数上限', 1, 10),
+    waitFreezesMs: requireInt(record.waitFreezesMs ?? 0, '画面稳定等待', 0, 5000),
   }
 }
 
@@ -602,7 +805,21 @@ export function assertAutomationWorkflowInput(value: unknown): AutomationWorkflo
   if (new Set(steps.map(step => step.id)).size !== steps.length) {
     throw new Error('工作流步骤标识不能重复')
   }
+  const ids = new Set(steps.map(step => step.id))
+  for (const step of steps) {
+    if (step.nextSteps?.some(edge => !ids.has(edge.stepId)) || (step.onErrorStepId && !ids.has(step.onErrorStepId))) {
+      throw new Error('工作流引用了不存在的节点')
+    }
+  }
+  const pendingPatches = boundedArray(record.pendingPatches ?? [], 60, '候选补丁').map(nodePatch)
+  if (pendingPatches.some(patch => !ids.has(patch.stepId)) ||
+      new Set(pendingPatches.map(patch => patch.patchId)).size !== pendingPatches.length) throw new Error('候选补丁标识或节点无效')
   return {
+    ...flags(record),
+    aiRecoveryMode: requireChoice(record.aiRecoveryMode ?? 'off', '接手方式', ['off', 'manual', 'auto'] as const),
+    aiMaxSteps: requireInt(record.aiMaxSteps ?? 3, '接手步数上限', 1, 10),
+    aiSavePatch: requireBool(record.aiSavePatch ?? false, '保存候选补丁'),
+    pendingPatches,
     schema,
     id,
     name,
@@ -640,6 +857,9 @@ function validateWorkflowSummary(value: unknown, index: number): AutomationWorkf
   const label = `工作流摘要第 ${index + 1} 项`
   const record = asObject(value, label)
   return {
+    ...flags(record),
+    aiRecoveryMode: requireChoice(record.aiRecoveryMode ?? 'off', '接手方式', ['off', 'manual', 'auto'] as const),
+    hasAiRecovery: requireBool(record.hasAiRecovery ?? (record.aiRecoveryMode != null && record.aiRecoveryMode !== 'off'), '节点接手状态'),
     id: assertWorkflowId(record.id),
     name: requireText(record.name, `${label}名称`, 1, AUTOMATION_WORKFLOW_LIMITS.maxNameChars),
     description: requireText(record.description ?? '', `${label}描述`, 0, AUTOMATION_WORKFLOW_LIMITS.maxDescriptionChars),
@@ -725,6 +945,16 @@ export function validateAutomationWorkflowRunState(value: unknown): AutomationWo
   const record = asObject(value, '工作流运行状态')
   if (!Array.isArray(record.steps)) throw new Error('工作流运行步骤格式无效')
   return {
+    revision: record.revision == null ? null : assertWorkflowRevision(record.revision),
+    queueActive: requireBool(record.queueActive ?? false, '队列运行状态'),
+    queuePackageName: record.queuePackageName == null ? null : assertPackageName(record.queuePackageName),
+    queueTotal: requireInt(record.queueTotal ?? 0, '队列任务数', 0, 100),
+    queueCurrentIndex: requireInt(record.queueCurrentIndex ?? 0, '当前队列序号', 0, 99),
+    queueHomingActive: requireBool(record.queueHomingActive ?? false, '队列归位状态'),
+    waitingAi: requireBool(record.waitingAi ?? false, '等待接手状态'),
+    waitingAiStepId: record.waitingAiStepId == null ? null : assertWorkflowId(record.waitingAiStepId),
+    waitingAiAnchorIds: uniqueIds(record.waitingAiAnchorIds ?? [], 60, '下游锚点'),
+    aiStepsRemaining: requireInt(record.aiStepsRemaining ?? 0, '剩余接手步数', 0, 10),
     active: requireBool(record.active, '工作流运行中状态'),
     workflowId: record.workflowId === null || record.workflowId === undefined
       ? null
@@ -796,6 +1026,7 @@ export function assertRunAutomationWorkflowOptions(
     workflowId: assertWorkflowId(record.workflowId),
   }
   if (record.showOverlay !== undefined) payload.showOverlay = requireBool(record.showOverlay, '执行时显示副屏悬浮窗')
+  if (record.recoverySessionId !== undefined) payload.recoverySessionId = workflowSessionId(record.recoverySessionId)
   if (record.startFromStepIndex !== undefined) {
     payload.startFromStepIndex = requireInt(
       record.startFromStepIndex,
@@ -816,6 +1047,7 @@ export function createWorkflowId(prefix = 'wf'): string {
 
 export function createBlankWorkflowStep(index: number): WorkflowStep {
   return {
+    templateTarget: null, targetOffset: null, nextSteps: [], maxHits: 1, onErrorStepId: null, waitFreezesMs: 0,
     id: createWorkflowId('step'),
     title: `步骤 ${index + 1}`,
     description: '',
@@ -856,6 +1088,8 @@ export function createBlankWorkflow(packageName: string): AutomationWorkflow {
   const now = Date.now()
   return {
     schema: 1,
+    harnessCallable: false, isWatchdog: false, isHoming: false, revision: 'r1',
+    aiRecoveryMode: 'off', aiMaxSteps: 3, aiSavePatch: false, pendingPatches: [],
     id: createWorkflowId('wf'),
     name: '新建工作流',
     description: '',
@@ -872,4 +1106,112 @@ export function createBlankWorkflow(packageName: string): AutomationWorkflow {
     lastRunAtMs: null,
     steps: [createBlankWorkflowStep(0)],
   }
+}
+
+export function validateWorkflowRevisions(value: unknown): { revisions: AutomationWorkflowRevision[] } {
+  const record = asObject(value, '工作流修订列表')
+  return { revisions: boundedArray(record.revisions, 20, '工作流修订').map(item => {
+    const row = asObject(item, '工作流修订')
+    return {
+      revision: assertWorkflowRevision(row.revision),
+      parentRevision: row.parentRevision == null ? null : assertWorkflowRevision(row.parentRevision),
+      createdAtMs: requireInt(row.createdAtMs, '修订时间', 0, Number.MAX_SAFE_INTEGER),
+      author: requireChoice(row.author, '修订来源', ['user', 'ai_patch', 'ai_record'] as const),
+      summary: requireText(row.summary, '修订摘要', 1, 500),
+      changedStepIds: uniqueIds(row.changedStepIds, 120, '变化节点'),
+    }
+  }) }
+}
+
+export function assertAppQueue(value: unknown): AutomationAppQueueConfig {
+  const record = asObject(value, '应用队列')
+  const orderedWorkflowIds = uniqueIds(record.orderedWorkflowIds, 100, '队列顺序')
+  const selectedWorkflowIds = uniqueIds(record.selectedWorkflowIds, 100, '已选工作流')
+  if (selectedWorkflowIds.some(id => !orderedWorkflowIds.includes(id))) throw new Error('选中项不在队列中')
+  return {
+    packageName: assertPackageName(record.packageName), orderedWorkflowIds, selectedWorkflowIds,
+    homingWorkflowId: record.homingWorkflowId == null ? null : assertWorkflowId(record.homingWorkflowId),
+    onFailure: requireChoice(record.onFailure ?? 'homing_and_continue', '队列失败策略', ['homing_and_continue', 'pause_queue', 'stop_queue'] as const),
+    harnessCallable: requireBool(record.harnessCallable ?? false, '队列外部调用授权'),
+  }
+}
+
+export function validateAppQueue(value: unknown) {
+  return { config: assertAppQueue(asObject(value, '应用队列结果').config) }
+}
+
+export function assertPatchAction(value: unknown) {
+  return requireChoice(value, '补丁操作', ['merge', 'discard'] as const)
+}
+
+export function optionalWorkflowFlag(value: unknown) {
+  return value === undefined ? undefined : requireBool(value, '工作流操作选项')
+}
+
+function pngUrl(value: unknown) {
+  if (typeof value !== 'string' || value.length > 24 * 1024 * 1024 || !/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/u.test(value)) {
+    throw new Error('静态帧图片格式无效')
+  }
+  return value
+}
+
+export function validateStaticFrame(value: unknown): VirtualScreenStaticFrame {
+  const record = asObject(value, '副屏静态帧')
+  return {
+    sessionId: assertWorkflowId(record.sessionId), packageName: assertPackageName(record.packageName),
+    width: requireInt(record.width, '画面宽度', 1, 8192), height: requireInt(record.height, '画面高度', 1, 8192),
+    imageDataUrl: pngUrl(record.imageDataUrl), timestampMs: requireInt(record.timestampMs, '采样时间', 0, Number.MAX_SAFE_INTEGER),
+  }
+}
+
+export function assertCropOptions(value: unknown): CropVirtualScreenTemplateOptions {
+  const record = asObject(value, '模板裁剪')
+  const result: CropVirtualScreenTemplateOptions = { cropRect: rectangle(record.cropRect, 8192) }
+  if (record.packageName !== undefined) result.packageName = assertPackageName(record.packageName)
+  if (record.imageDataUrl !== undefined) result.imageDataUrl = pngUrl(record.imageDataUrl)
+  if (!result.packageName && !result.imageDataUrl) throw new Error('需要指定应用或静态帧')
+  if (record.greenMaskRects !== undefined) {
+    result.greenMaskRects = boundedArray(record.greenMaskRects, 64, '遮罩区域').map(item => rectangle(item, 8192))
+  }
+  if (record.verifyMatch !== undefined) result.verifyMatch = requireBool(record.verifyMatch, '验证匹配')
+  return result
+}
+
+export function validateTemplateResult(value: unknown): VirtualScreenTemplateResult {
+  const record = asObject(value, '模板裁剪结果')
+  return { ...templateImage(record), previewDataUrl: pngUrl(record.previewDataUrl), verified: requireBool(record.verified, '匹配验证') }
+}
+
+export function validateCanvasStep(value: unknown, capture: boolean): VirtualScreenStaticFrame | { performed: true } {
+  if (capture) return validateStaticFrame(value)
+  if (asObject(value, '画布单步').performed !== true) throw new Error('画布动作未执行')
+  return { performed: true }
+}
+
+export type WorkflowDraftRequest =
+  | { op: 'start'; packageName: string; sessionId: string; screenId: string; goal: string; limit: number }
+  | { op: 'read' | 'finish' | 'cancel'; id: string }
+
+export function validateWorkflowDraft(value: unknown) {
+  const data = asObject(value, '代录草稿')
+  return {
+    id: assertWorkflowId(data.id),
+    status: requireChoice(data.status, '代录状态', ['pending', 'sending', 'accepted', 'failed'] as const),
+    steps: boundedArray(data.steps, AUTOMATION_WORKFLOW_LIMITS.maxStepsPerWorkflow, '代录步骤').map(validateWorkflowStep),
+  }
+}
+
+export function assertWorkflowDraftRequest(value: WorkflowDraftRequest): WorkflowDraftRequest {
+  if (value.op !== 'start') return { op: requireChoice(value.op, '代录操作', ['read', 'finish', 'cancel'] as const), id: assertWorkflowId(value.id) }
+  return { op: 'start', packageName: assertPackageName(value.packageName), sessionId: workflowSessionId(value.sessionId), screenId: assertWorkflowId(value.screenId),
+    goal: requireText(value.goal, '代录目标', 1, 500), limit: requireInt(value.limit, '代录步数', 1, 60) }
+}
+
+export function workflowSessionId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$/u.test(value)) throw new Error('自动化会话无效')
+  return value
+}
+
+export function validateWorkflowPreview(value: unknown): string {
+  return pngUrl(asObject(value, '模板预览').imageDataUrl)
 }

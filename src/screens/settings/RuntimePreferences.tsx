@@ -243,15 +243,7 @@ export function RuntimePreferences({
           <section className="settings-section" aria-labelledby="diagnostics-external">
             <div className="section-title">
               <span className="section-icon"><ExternalLink size={19} /></span>
-              <div><h2 id="diagnostics-external">{t("系统浏览器")}</h2><p>{t("若应用内 WebView 显示异常，可改用系统浏览器打开 Harness")}</p></div>
-            </div>
-            <p className="field-help">
-              {t("链接附带本次运行的临时访问令牌，停止运行环境后自动失效")}
-            </p>
-            <div className="settings-inline-actions">
-              <button className="button button-secondary" type="button" onClick={onOpenExternalHarness} disabled={busy !== null || settingsRestarting || runtime.phase !== 'running'}>
-                <ExternalLink size={18} />{t("用系统浏览器打开 Harness")}
-              </button>
+              <div><h2 id="diagnostics-external">{t("外部浏览器")}</h2><p>{t("可直接启动本机服务，无需先打开应用内对话。请选择可信的浏览器。")}</p></div>
             </div>
             {externalBrowsers !== null && externalBrowsers.browsers.length > 0 && (
               <>
@@ -273,6 +265,14 @@ export function RuntimePreferences({
                 </p>
               </>
             )}
+            <div className="settings-inline-actions">
+              <button className="button button-secondary" type="button" onClick={onOpenExternalHarness}
+                disabled={busy !== null || harnessVersionBusy || settingsRestarting || !['ready', 'running'].includes(runtime.phase)}>
+                {busy === 'launch' ? <Loader2 className="spin" size={18} /> : <ExternalLink size={18} />}
+                {busy === 'launch' ? t("正在进入对话") : t("用外部浏览器打开 Harness")}
+              </button>
+            </div>
+            <p className="field-help">{t("请允许本机网站使用 Cookie。服务重启后，请从这里重新打开，不要复制地址栏里的链接。")}</p>
           </section>
         </>
       )}

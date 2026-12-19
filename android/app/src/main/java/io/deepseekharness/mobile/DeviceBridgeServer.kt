@@ -19,6 +19,9 @@ import io.deepseekharness.mobile.shizuku.ShizukuRuntime
 import io.deepseekharness.mobile.runtime.audit.AuditEvent
 import io.deepseekharness.mobile.runtime.audit.AuditResult
 import io.deepseekharness.mobile.runtime.audit.PrivateAuditLog
+import io.deepseekharness.mobile.accessibility.AutomationWorkflowException
+import io.deepseekharness.mobile.accessibility.AutomationWorkflowRunner
+import io.deepseekharness.mobile.accessibility.WorkflowDeviceCommands
 import io.deepseekharness.mobile.accessibility.DeepSeekAccessibilityService
 import io.deepseekharness.mobile.accessibility.AccessibilityAutomationStore
 import io.deepseekharness.mobile.capability.DeviceCapabilityFacts
@@ -335,6 +338,12 @@ class DeviceBridgeServer(
                         return
                     }
                     // 自动化授权与设备能力都不经过 Shell；能力判定复用原生统一策略，不在 AI 插件里另算一套。
+                    if (commandName == "automationWorkflow") {
+                        val app = applicationContextOrNull() ?: throw RuntimeFailure("AUTOMATION_UNAVAILABLE", "暂时无法访问应用上下文")
+                        val reply = WorkflowDeviceCommands.execute(app, param)
+                        respondResult(output, DeviceCommandResult(true, 0, reply.toString(), false, null))
+                        return
+                    }
                     if (commandName == "automationPolicy") {
                         if (param.isNotEmpty()) throw RuntimeFailure("DEVICE_COMMAND_INVALID", "能力查询不接受参数")
                         respondResult(output, io.deepseekharness.mobile.shizuku.DeviceCommandResult(
@@ -399,7 +408,7 @@ class DeviceBridgeServer(
                         )
                     ) {
                         val service = DeepSeekAccessibilityService.current()
-                        val result = service?.execute(commandName, param)
+                        val result = workflowAction(commandName, param) { service?.execute(commandName, param) }
                             ?: io.deepseekharness.mobile.shizuku.DeviceCommandResult(
                                 ok = false,
                                 exitCode = 1,
@@ -419,7 +428,9 @@ class DeviceBridgeServer(
                     }
                     if (commandName in setOf("virtualScreenState", "virtualScreenCapture", "virtualScreenAction")) {
                         if (!shellEnabled()) throw RuntimeFailure("DEVICE_SHELL_DISABLED", "请在 Shizuku 设置中开启 AI Shell")
-                        respondResult(output, io.deepseekharness.mobile.virtualscreen.VirtualScreenCommands.execute(commandName, param))
+                        respondResult(output, workflowAction(commandName, param) {
+                            io.deepseekharness.mobile.virtualscreen.VirtualScreenCommands.execute(commandName, param)
+                        })
                         return
                     }
                     // 副屏直通 Shell：把会话副屏的 displayId 注入脚本环境后，走与通用命令**同一条**
@@ -614,7 +625,10 @@ class DeviceBridgeServer(
                     }
                     respondResult(output, runOneShot(command, param))
                 } catch (error: Throwable) {
-                    val failure = error as? RuntimeFailure
+                    val failure = when (error) {
+                        is AutomationWorkflowException -> RuntimeFailure(error.code, error.message ?: "工作流请求失败")
+                        else -> error as? RuntimeFailure
+                    }
                     val code = failure?.code ?: "BRIDGE_FAILED"
                     // 受控失败必须带回说明：只给 `DEVICE_SHELL_DISABLED` 这类码时，模型与用户
                     // 只能猜「是没装 Shizuku、没开 AI Shell，还是根通道没开」——真机上就表现为
@@ -636,6 +650,12 @@ class DeviceBridgeServer(
         } catch (_: Throwable) {
             // 连接异常：忽略
         }
+    }
+
+    private fun <T> workflowAction(command: String, param: String, action: () -> T): T {
+        if (command !in setOf("virtualScreenAction", "accessibilityAction", "tap", "inputText")) return action()
+        val recovery = AutomationWorkflowRunner.beginRecoveryAction(command, param)
+        return try { action() } finally { recovery?.endAction() }
     }
 
     private fun handleCompanionShell(request: CompanionShellRequest): DeviceCommandResult {

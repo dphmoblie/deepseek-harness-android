@@ -72,7 +72,7 @@ class HarnessWebAuthTest {
         val browserToken = "B".repeat(43)
         val launch = HarnessWebAuth.browserLaunchUrl(entry, browserToken)
         // 应用门的交接参数用 dshMobileToken；dsh 自己的启动令牌继续沿用 token 参数，
-        // 两者同时交给预载后由 302 去掉。不能只依赖 stdout 截获。
+        // 由预载和 dsh 分步兑换。不能只依赖 stdout 截获。
         assertEquals(
             "http://127.0.0.1:3080/?dshMobileToken=$browserToken&token=$token",
             launch?.toASCIIString(),

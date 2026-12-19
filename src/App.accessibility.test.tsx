@@ -560,18 +560,33 @@ describe('无障碍自动化控制台', () => {
 
   it('读不到运行记录时说明原因，不把空列表说成什么都没发生', async () => {
     await openConsole({ automationRuntime: 'off', serviceStatus: 'off' })
+    fireEvent.click(await screen.findByRole('button', { name: /会话运行记录与任务台账/ }))
 
     expect(await screen.findByTestId('automation-runs-disconnected')).toHaveTextContent('无障碍服务当前未连接，无法读取运行记录。')
+  })
+
+  it('运行记录按同一开机时钟的差值展示相对时间', async () => {
+    bridge.getAccessibilityAutomationRuns.mockResolvedValue({
+      connected: true, limit: 50, dropped: 0, blocked: [], nowElapsedMs: 3_605_000,
+      runs: [{ atMs: 3_600_000, ruleId: 'entry', action: 'click', code: 'AUTOMATION_ACTION_PERFORMED',
+        message: '已执行点击', ok: true, performed: true, degraded: false }],
+    })
+    await openConsole({ automationRuntime: 'running', serviceStatus: 'connected' })
+    fireEvent.click(await screen.findByRole('button', { name: /会话运行记录与任务台账/ }))
+    const runs = await screen.findByTestId('automation-run-list')
+    expect(runs).toHaveTextContent('5 秒前')
+    expect(runs).not.toHaveTextContent('1 小时')
   })
 
   it('有记录时列出动作与拦截原因，未登记的码显示原始码', async () => {
     bridge.getAccessibilityAutomationRuns.mockResolvedValue({
       connected: true,
       limit: 50,
+      nowElapsedMs: 70_000,
       dropped: 3,
       runs: [
-        { atMs: 65_000, ruleId: 'rule-1', action: 'click', code: 'AUTOMATION_ACTION_PERFORMED', message: '已执行点击', ok: true, performed: true, degraded: false },
-        { atMs: 5_000, ruleId: 'rule-2', action: 'click', code: 'NOT_A_CODE', message: null, ok: false, performed: false, degraded: false },
+        { atMs: 5_000, ruleId: 'rule-1', action: 'click', code: 'AUTOMATION_ACTION_PERFORMED', message: '已执行点击', ok: true, performed: true, degraded: false },
+        { atMs: 65_000, ruleId: 'rule-2', action: 'click', code: 'NOT_A_CODE', message: null, ok: false, performed: false, degraded: false },
       ],
       blocked: [
         { code: 'AUTOMATION_SENSITIVE_WINDOW', count: 2, message: '页面涉及密码、支付或验证码，已跳过' },
@@ -579,6 +594,7 @@ describe('无障碍自动化控制台', () => {
       ],
     })
     await openConsole({ automationRuntime: 'running', serviceStatus: 'connected' })
+    fireEvent.click(await screen.findByRole('button', { name: /会话运行记录与任务台账/ }))
 
     const runs = await screen.findByTestId('automation-run-list')
     expect(runs).toHaveTextContent('已执行点击')
@@ -639,6 +655,8 @@ describe('无障碍自动化规则卡片', () => {
     render(<App />)
   await arriveAtShell()
     await openSettingsPage('自动化', '运行控制与规则')
+    fireEvent.click(await screen.findByRole('button', { name: /新建 \/ 录制工作流/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /单步规则与应用参数/ }))
   }
 
   it('进页面自动读白名单里第一个应用的规则，切换应用时按包名重读', async () => {
@@ -964,6 +982,8 @@ describe(`每应用自动化参数`, () => {
     render(<App />)
   await arriveAtShell()
     await openSettingsPage('自动化', '运行控制与规则')
+    fireEvent.click(await screen.findByRole('button', { name: /新建 \/ 录制工作流/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /单步规则与应用参数/ }))
   }
 
   it('快速换应用时迟到的旧规则与参数读数不会覆盖当前应用', async () => {
@@ -1186,10 +1206,16 @@ describe('自动化前端加载回归', () => {
     render(<App />)
     await arriveAtShell()
     await openSettingsPage('自动化', '运行控制与规则')
+    fireEvent.click(await screen.findByRole('button', { name: /新建 \/ 录制工作流/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /单步规则与应用参数/ }))
 
     await waitFor(() => expect(bridge.getAccessibilityAutomationRules).toHaveBeenCalledWith('com.example.recorded'))
     expect(await screen.findByText('规则读取失败，请稍后重试')).toBeInTheDocument()
     expect(screen.getByTestId('automation-rules-read-error')).toHaveTextContent('原生存储读取超时')
+    fireEvent.click(screen.getByRole('button', { name: '返回上一级' }))
+    await screen.findByRole('heading', { name: '新建 / 录制工作流' })
+    fireEvent.click(screen.getByRole('button', { name: '返回上一级' }))
+    await screen.findByTestId('automation-runtime-chip')
     // 同步状态时不得丢弃 automationRuntime / serviceStatus（即使 enabled / allowedPackages 未变化）
     expect(screen.getByTestId('automation-runtime-chip')).toHaveTextContent('自动化运行中')
     expect(screen.getByTestId('automation-service-status')).toHaveTextContent('服务已连接')

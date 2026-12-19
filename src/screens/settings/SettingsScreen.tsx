@@ -1,7 +1,7 @@
 import { SystemAssistantSettings } from '../../components/SystemAssistantSettings'
 import { t } from '../../i18n'
 import { VirtualScreenSettings } from '../../components/VirtualScreenSettings'
-import { SETTINGS_PAGE_META, isSupportPage } from '../../settingsDirectory'
+import { settingsPath, isWorkflowPage, isSupportPage } from '../../settingsDirectory'
 import type { ReactNode } from 'react'
 import { Accessibility, Bot, Loader2, SlidersHorizontal, Smartphone } from 'lucide-react'
 import { runtimeBridge } from '../../platform/native'
@@ -78,7 +78,7 @@ export function SettingsScreen(props: SettingsScreenProps) {
     settings: draft.settings,
     setDraft: next => onDraftChange(current => ({ ...current, settings: next })),
   }
-  switch (SETTINGS_PAGE_META[page].parent ?? page) {
+  switch (settingsPath(page)[0]) {
     case 'models':
       return frame(
         <ModelSettings
@@ -154,9 +154,10 @@ export function SettingsScreen(props: SettingsScreenProps) {
           />
         )
       }
-      if (page === 'automation-params') {
+      if (isWorkflowPage(page)) {
         return frame(
           <AutomationParameters
+            page={page} onOpenSubpage={onOpenSubpage}
             busy={busy}
             accessibility={props.accessibility}
             onOpenAccessibilitySettings={props.onOpenAccessibilitySettings}

@@ -137,7 +137,21 @@ internal class AutomationControlPreferences(private val storage: Storage) {
 
 /** 服务与桥接共用的入口：读当前状态、按一次用户操作推进状态。 */
 internal object AutomationControlStore {
-    fun runtime(context: Context): AutomationRuntime = AutomationControlPreferences.from(context).read()
+    private const val DISCLAIMER_VERSION = 1
+    private const val DISCLAIMER_KEY = "disclaimerVersion"
+
+    // 旧版单独存下的运行态不能替代首次确认。仅应用内桥可在用户确认后写入版本。
+    fun acknowledge(context: Context, version: Any?) {
+        if (version != DISCLAIMER_VERSION) workflowInvalid("请先确认自动化说明")
+        val prefs = context.applicationContext.getSharedPreferences(AutomationControlPreferences.FILE_NAME, Context.MODE_PRIVATE)
+        if (!prefs.edit().putInt(DISCLAIMER_KEY, DISCLAIMER_VERSION).commit()) workflowInvalid("无法保存自动化确认")
+    }
+
+    fun runtime(context: Context): AutomationRuntime {
+        val prefs = context.applicationContext.getSharedPreferences(AutomationControlPreferences.FILE_NAME, Context.MODE_PRIVATE)
+        if (prefs.all[DISCLAIMER_KEY] != DISCLAIMER_VERSION) return AutomationRuntime.OFF
+        return AutomationControlPreferences.from(context).read()
+    }
 
     /**
      * 应用一次用户操作并落盘，返回**落盘后**的状态。

@@ -2,6 +2,12 @@ import type { Language } from '../i18n'
 import type { SelfCheckOperation, SelfCheckReport } from '../runtimeSelfCheck'
 import type { HarnessProgress, HarnessReleaseList, HarnessVersionOperation, HarnessVersionsState } from './harnessVersions'
 import type {
+  WorkflowDraftRequest, validateWorkflowDraft,
+  AutomationAppQueueConfig,
+  AutomationWorkflowRevision,
+  CropVirtualScreenTemplateOptions,
+  VirtualScreenStaticFrame,
+  VirtualScreenTemplateResult,
   AccessibilityAutomationPackages,
   AutomationWorkflow,
   AutomationWorkflowDeleteResult,
@@ -10,6 +16,7 @@ import type {
   AutomationWorkflowRunState,
   AutomationWorkflowSaveResult,
   AutomationWorkflowWriteMode,
+  WorkflowStep,
   RunAutomationWorkflowOptions,
   StartVirtualScreenRecordingOptions,
   StopVirtualScreenRecordingOptions,
@@ -18,6 +25,11 @@ import type {
 } from './workflows'
 
 export type {
+  AutomationAppQueueConfig,
+  AutomationWorkflowRevision,
+  CropVirtualScreenTemplateOptions,
+  VirtualScreenStaticFrame,
+  VirtualScreenTemplateResult,
   AccessibilityAutomationPackages,
   AutomationWorkflow,
   AutomationWorkflowDeleteResult,
@@ -33,6 +45,11 @@ export type {
   StopVirtualScreenRecordingOptions,
   VirtualScreenRecordingState,
   VirtualScreenRecordingStopResult,
+  WorkflowNextEdge,
+  WorkflowNodePatch,
+  WorkflowRect,
+  WorkflowTemplateImage,
+  WorkflowTemplateTarget,
   WorkflowCoordinates,
   WorkflowLastRunStatus,
   WorkflowLiveRunStatus,
@@ -1122,6 +1139,8 @@ export interface AccessibilityAutomationBlocked {
  * `dropped` 是本会话内因超出容量被丢弃的记录数。
  */
 export interface AccessibilityAutomationRuns {
+  /** 与每条记录的 atMs 使用同一开机时钟，旧宿主可省略。 */
+  nowElapsedMs?: number
   connected: boolean
   limit: number
   dropped: number
@@ -2224,6 +2243,20 @@ export interface RuntimeBridge {
   }) => Promise<AutomationWorkflowSaveResult>
   /** 删除单个自动化工作流。 */
   deleteAutomationWorkflow: (options: { workflowId: string }) => Promise<AutomationWorkflowDeleteResult>
+  /** 仅限应用内操作；校验工作流标识、修订号和候选补丁，列表只返回摘要。 */
+  listAutomationWorkflowRevisions: (options: { workflowId: string }) => Promise<{ revisions: AutomationWorkflowRevision[] }>
+  rollbackAutomationWorkflowRevision: (options: { workflowId: string; targetRevision: string }) => Promise<AutomationWorkflowSaveResult>
+  resolveAutomationWorkflowPatch: (options: { workflowId: string; patchId: string; action: 'merge' | 'discard' }) => Promise<AutomationWorkflowSaveResult>
+  revertAutomationWorkflowPatch: (options: { workflowId: string; revision: string }) => Promise<AutomationWorkflowSaveResult>
+  getAutomationAppQueue: (options: { packageName: string }) => Promise<{ config: AutomationAppQueueConfig }>
+  saveAutomationAppQueue: (options: { config: AutomationAppQueueConfig }) => Promise<{ config: AutomationAppQueueConfig }>
+  runAutomationAppQueue: (options: { packageName: string; showOverlay?: boolean; recoverySessionId?: string }) => Promise<AutomationWorkflowRunState>
+  skipAutomationQueueCurrent: () => Promise<AutomationWorkflowRunState>
+  previewWorkflowTemplate: (options: { workflowId: string; templateName: string }) => Promise<string>
+  automationWorkflowDraft: (options: WorkflowDraftRequest) => Promise<ReturnType<typeof validateWorkflowDraft>>
+  captureVirtualScreenStaticFrame: (options: { packageName: string; startIfNeeded?: boolean }) => Promise<VirtualScreenStaticFrame>
+  cropVirtualScreenTemplate: (options: CropVirtualScreenTemplateOptions) => Promise<VirtualScreenTemplateResult>
+  stepVirtualScreenCanvasAction: (options: { packageName: string; sessionId: string; step: WorkflowStep; captureNextFrame?: boolean }) => Promise<VirtualScreenStaticFrame | { performed: true }>
   /** 启动副屏操作录制（可选自动启动副屏、展示悬浮窗或打开原生预览页）。 */
   startVirtualScreenRecording: (options?: StartVirtualScreenRecordingOptions) => Promise<VirtualScreenRecordingState>
   /** 停止副屏录制，可选自动保存为工作流或放弃。 */

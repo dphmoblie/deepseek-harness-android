@@ -474,6 +474,14 @@ class MobileRuntimeController(
             }
             if (!terminals.hasRuntimeSessions()) {
                 if (selectedHarness == HarnessVersions.BUNDLED) {
+                    // 与启动优化分开处理：客户端不匹配或不可写不能影响其余启动准备。
+                    try {
+                        MobileAuthPreload.installWelcomeSaveCompat(store.currentRoot) {
+                            appContext.assets.open(MobileAuthPreload.WELCOME_SAVE_ASSET_PATH)
+                        }
+                    } catch (_: Exception) {
+                        // 保留原有客户端，下次启动再检查。
+                    }
                     // 可选优化：旧版、布局不符或无法替换时仍可用原包启动。
                     try {
                         MobileAuthPreload.installDshAppBootCompat(store.currentRoot) {

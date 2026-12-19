@@ -47,13 +47,23 @@ data class AutomationWorkflow(
     val enabled: Boolean = true, val surface: String = "virtual_screen", val autoLoadOnStart: Boolean = true,
     val screenWidth: Int = 0, val screenHeight: Int = 0, val createdAtMs: Long = 0, val updatedAtMs: Long = 0,
     val lastRunStatus: String? = null, val lastRunAtMs: Long? = null,
+    val harnessCallable: Boolean = false, val isWatchdog: Boolean = false, val isHoming: Boolean = false,
+    val aiRecoveryMode: String = "off", val aiMaxSteps: Int = 3, val aiSavePatch: Boolean = false,
+    val revision: String = "r1", val pendingPatches: List<WorkflowNodePatch> = emptyList(),
 ) {
     fun toJson() = workflowJson(
         "schema" to schema, "id" to id, "name" to name, "description" to description, "packageName" to packageName,
         "componentName" to componentName, "enabled" to enabled, "surface" to surface, "autoLoadOnStart" to autoLoadOnStart,
         "screenWidth" to screenWidth, "screenHeight" to screenHeight, "createdAtMs" to createdAtMs, "updatedAtMs" to updatedAtMs,
         "lastRunStatus" to lastRunStatus, "lastRunAtMs" to lastRunAtMs, "steps" to JSONArray(steps.map(WorkflowStep::toJson)),
+        "harnessCallable" to harnessCallable, "isWatchdog" to isWatchdog, "isHoming" to isHoming,
+        "aiRecoveryMode" to aiRecoveryMode, "aiMaxSteps" to aiMaxSteps, "aiSavePatch" to aiSavePatch,
+        "revision" to revision, "pendingPatches" to JSONArray(pendingPatches.map(WorkflowNodePatch::toJson)),
     )
+
+    // 空值继承工作流设置；关闭运行期授权时必须同时清掉节点覆盖，守护与试执行也不能越权。
+    fun hasAiRecovery() = steps.any { it.enabled && (it.aiRecoveryMode ?: aiRecoveryMode) != "off" }
+    fun withoutAiRecovery() = copy(aiRecoveryMode = "off", steps = steps.map { it.copy(aiRecoveryMode = null) })
 
     fun validated(): AutomationWorkflow {
         try {
@@ -76,6 +86,10 @@ data class WorkflowStep(
     val timeoutMs: Int = 8000, val settleAfterMs: Int = 500, val retries: Int = 1,
     val optional: Boolean = false, val onFailure: String = "stop", val expectOcrText: String? = null,
     val expectOcrMatchMode: String = "contains", val recordedMeta: WorkflowStepRecordedMeta? = null,
+    val templateTarget: WorkflowTemplateTarget? = null, val targetOffset: WorkflowTargetOffset? = null,
+    val nextSteps: List<WorkflowNextEdge> = emptyList(), val maxHits: Int = 1, val onErrorStepId: String? = null,
+    val waitFreezesMs: Int = 0, val separateTarget: Boolean = false,
+    val aiRecoveryMode: String? = null, val aiMaxSteps: Int? = null,
 ) {
     fun toJson() = workflowJson(
         "id" to id, "title" to title, "action" to action, "locateMode" to locateMode, "description" to description,
@@ -84,6 +98,10 @@ data class WorkflowStep(
         "waitBeforeMs" to waitBeforeMs, "timeoutMs" to timeoutMs, "settleAfterMs" to settleAfterMs, "retries" to retries,
         "optional" to optional, "onFailure" to onFailure, "expectOcrText" to expectOcrText,
         "expectOcrMatchMode" to expectOcrMatchMode, "recordedMeta" to recordedMeta?.toJson(),
+        "templateTarget" to templateTarget?.toJson(), "targetOffset" to targetOffset?.toJson(),
+        "nextSteps" to JSONArray(nextSteps.map(WorkflowNextEdge::toJson)), "maxHits" to maxHits,
+        "onErrorStepId" to onErrorStepId, "waitFreezesMs" to waitFreezesMs, "separateTarget" to separateTarget,
+        "aiRecoveryMode" to aiRecoveryMode, "aiMaxSteps" to aiMaxSteps,
     )
 }
 
@@ -113,7 +131,7 @@ private fun WorkflowOcrTarget.toJson() = workflowJson(
     "contextAnchors" to JSONArray(contextAnchors),
 )
 
-private class WorkflowFields(private val json: JSONObject, private val scope: String, vararg keys: String) {
+internal class WorkflowFields(private val json: JSONObject, private val scope: String, vararg keys: String) {
     init {
         val allowed = keys.toSet()
         if (json.keys().asSequence().any { it !in allowed }) workflowInvalid("$scope（未知字段）")
@@ -153,12 +171,17 @@ private class WorkflowFields(private val json: JSONObject, private val scope: St
     fun optionalChoice(key: String, choices: Set<String>): String? = stringOrNull(key, 1, 32)?.let {
         it.takeIf { value -> value in choices } ?: fail(key)
     }
-    fun id() = string("id", 1, 64).takeIf(workflowIdPattern::matches) ?: fail("id")
+    fun identifier(key: String) = string(key, 1, 64).takeIf(workflowIdPattern::matches) ?: fail(key)
+    fun id() = identifier("id")
+    fun <T> objects(key: String, max: Int, decode: (JSONObject) -> T): List<T> {
+        val entries = array(key, 0..max, json.has(key)) ?: return emptyList()
+        return List(entries.length()) { decode(entries.optJSONObject(it) ?: fail(key)) }
+    }
 }
 
-private object AutomationWorkflowCodec {
-    private val modes = setOf("ocr_first", "a11y_first", "ocr_only", "a11y_only", "coordinate")
-    private val actions = setOf("tap", "long_press", "swipe", "set_text", "back", "wait", "launch", "ocr_assert")
+internal object AutomationWorkflowCodec {
+    private val modes = setOf("ocr_first", "a11y_first", "ocr_only", "a11y_only", "coordinate", "template_only", "template_first")
+    private val actions = setOf("tap", "long_press", "swipe", "set_text", "back", "wait", "launch", "ocr_assert", "do_nothing", "stop_task")
     private val matches = setOf("exact", "contains", "regex")
     private val componentClass = Regex("\\.?[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)*")
 
@@ -166,7 +189,8 @@ private object AutomationWorkflowCodec {
         if (json.toString().toByteArray(Charsets.UTF_8).size > MAX_WORKFLOW_JSON_BYTES) workflowInvalid("JSON 大小")
         val fields = WorkflowFields(json, "workflow", "schema", "id", "name", "description", "packageName", "componentName",
             "enabled", "surface", "autoLoadOnStart", "screenWidth", "screenHeight", "createdAtMs", "updatedAtMs", "lastRunStatus",
-            "lastRunAtMs", "steps")
+            "lastRunAtMs", "steps", "harnessCallable", "isWatchdog", "isHoming", "aiRecoveryMode", "aiMaxSteps", "aiSavePatch",
+            "revision", "pendingPatches")
         val packageName = fields.string("packageName", 1, 255)
         if (!AccessibilityAutomationPolicy.validPackage(packageName)) fields.fail("packageName")
         val component = fields.stringOrNull("componentName", 1, 512)
@@ -176,23 +200,40 @@ private object AutomationWorkflowCodec {
         val entries = checkNotNull(fields.array("steps", 1..MAX_STEPS_PER_WORKFLOW, required = true))
         val steps = List(entries.length()) { index -> step(entries.opt(index) as? JSONObject ?: fields.fail("steps")) }
         if (steps.map(WorkflowStep::id).toSet().size != steps.size) fields.fail("steps.id")
+        val ids = steps.map { it.id }.toSet()
+        if (steps.any { step -> step.nextSteps.any { it.stepId !in ids } || step.onErrorStepId?.let { it !in ids } == true }) {
+            fields.fail("步骤引用")
+        }
+        val patches = fields.objects("pendingPatches", 60, WorkflowNodePatch::fromJson)
+        if (patches.any { it.stepId !in ids } || patches.distinctBy { it.patchId }.size != patches.size) fields.fail("pendingPatches")
         AutomationWorkflow(fields.id(), fields.string("name", 1, MAX_NAME_CHARS), packageName, steps,
             fields.int("schema", SCHEMA..SCHEMA), fields.string("description", 0, MAX_DESCRIPTION_CHARS, ""), component,
             fields.boolean("enabled", true), fields.choice("surface", setOf("virtual_screen", "main_screen"), "virtual_screen"),
             fields.boolean("autoLoadOnStart", true), fields.int("screenWidth", 0..Int.MAX_VALUE, 0),
             fields.int("screenHeight", 0..Int.MAX_VALUE, 0), fields.long("createdAtMs", 0), fields.long("updatedAtMs", 0),
-            fields.optionalChoice("lastRunStatus", workflowRunStatuses), fields.longOrNull("lastRunAtMs"))
+            fields.optionalChoice("lastRunStatus", workflowRunStatuses), fields.longOrNull("lastRunAtMs"),
+            fields.boolean("harnessCallable", false), fields.boolean("isWatchdog", false), fields.boolean("isHoming", false),
+            fields.choice("aiRecoveryMode", setOf("off", "manual", "auto"), "off"), fields.int("aiMaxSteps", 1..10, 3),
+            fields.boolean("aiSavePatch", false), workflowRevision(fields.string("revision", 2, 10, "r1")), patches)
     }
 
-    private fun step(json: JSONObject): WorkflowStep = with(AutomationWorkflowLimits) {
+    fun step(json: JSONObject): WorkflowStep = with(AutomationWorkflowLimits) {
         val fields = WorkflowFields(json, "step", "id", "title", "description", "enabled", "action", "locateMode", "ocrTarget",
             "selector", "coordinates", "textInput", "submitInput", "waitBeforeMs", "timeoutMs", "settleAfterMs", "retries",
-            "optional", "onFailure", "expectOcrText", "expectOcrMatchMode", "recordedMeta")
+            "optional", "onFailure", "expectOcrText", "expectOcrMatchMode", "recordedMeta", "templateTarget", "targetOffset",
+            "nextSteps", "maxHits", "onErrorStepId", "waitFreezesMs", "separateTarget", "aiRecoveryMode", "aiMaxSteps")
         val action = fields.choice("action", actions)
         val mode = fields.choice("locateMode", modes)
         val target = fields.obj("ocrTarget")?.let(::target)
         val selector = fields.obj("selector")?.let(::selector)
         val coordinates = fields.obj("coordinates")?.let(::coordinates)
+        val template = fields.obj("templateTarget")?.let(WorkflowTemplateTarget::fromJson)
+        if (mode.startsWith("template_") && template == null) fields.fail("templateTarget")
+        val edges = fields.objects("nextSteps", MAX_STEPS_PER_WORKFLOW) {
+            val edge = WorkflowFields(it, "后续节点", "stepId", "jumpBack")
+            WorkflowNextEdge(edge.identifier("stepId"), edge.boolean("jumpBack", false))
+        }
+        if (edges.distinctBy { it.stepId }.size != edges.size) fields.fail("nextSteps")
         val input = fields.stringOrNull("textInput", 0, MAX_TEXT_INPUT_CHARS)
         val expected = fields.stringOrNull("expectOcrText", 0, MAX_OCR_TEXT_CHARS)
         val expectedMode = fields.choice("expectOcrMatchMode", matches, "contains")
@@ -209,7 +250,14 @@ private object AutomationWorkflowCodec {
             input, fields.boolean("submitInput", false), fields.int("waitBeforeMs", MIN_WAIT_BEFORE_MS..MAX_WAIT_BEFORE_MS, 0),
             fields.int("timeoutMs", MIN_TIMEOUT_MS..MAX_TIMEOUT_MS, 8000), fields.int("settleAfterMs", MIN_SETTLE_AFTER_MS..MAX_SETTLE_AFTER_MS, 500),
             fields.int("retries", MIN_RETRIES..MAX_RETRIES, 1), fields.boolean("optional", false),
-            fields.choice("onFailure", setOf("stop", "skip", "pause"), "stop"), expected, expectedMode, fields.obj("recordedMeta")?.let(::meta))
+            fields.choice("onFailure", setOf("stop", "skip", "pause"), "stop"), expected, expectedMode, fields.obj("recordedMeta")?.let(::meta),
+            template, fields.obj("targetOffset")?.let {
+                val offset = WorkflowFields(it, "点击偏移", "x", "y")
+                WorkflowTargetOffset(offset.int("x", -16384..16384), offset.int("y", -16384..16384))
+            }, edges, fields.int("maxHits", 1..99, 1), fields.stringOrNull("onErrorStepId", 1, 64)?.also {
+                if (!workflowIdPattern.matches(it)) fields.fail("onErrorStepId")
+            }, fields.int("waitFreezesMs", 0..5000, 0), fields.boolean("separateTarget", false),
+            fields.optionalChoice("aiRecoveryMode", setOf("off", "manual", "auto")), fields.intOrNull("aiMaxSteps", 1..10))
     }
 
     private fun target(json: JSONObject): WorkflowOcrTarget = with(AutomationWorkflowLimits) {

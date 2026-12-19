@@ -135,6 +135,19 @@ export const bridge = {
   getAutomationWorkflow: vi.fn(),
   saveAutomationWorkflow: vi.fn(),
   deleteAutomationWorkflow: vi.fn(),
+  listAutomationWorkflowRevisions: vi.fn(),
+  rollbackAutomationWorkflowRevision: vi.fn(),
+  resolveAutomationWorkflowPatch: vi.fn(),
+  revertAutomationWorkflowPatch: vi.fn(),
+  getAutomationAppQueue: vi.fn(),
+  saveAutomationAppQueue: vi.fn(),
+  runAutomationAppQueue: vi.fn(),
+  skipAutomationQueueCurrent: vi.fn(),
+  previewWorkflowTemplate: vi.fn(),
+  automationWorkflowDraft: vi.fn(),
+  captureVirtualScreenStaticFrame: vi.fn(),
+  cropVirtualScreenTemplate: vi.fn(),
+  stepVirtualScreenCanvasAction: vi.fn(),
   startVirtualScreenRecording: vi.fn(),
   stopVirtualScreenRecording: vi.fn(),
   getVirtualScreenRecordingState: vi.fn(),
@@ -501,7 +514,7 @@ export function beforeEachAppTest(): void {
       : action === 'pause' ? 'paused' : 'off',
   }))
   // 运行记录默认「服务没连上、什么都没读到」：界面必须能在这个状态下如实说明，而不是显示成空列表。
-  bridge.getAccessibilityAutomationRuns.mockResolvedValue({ connected: false, limit: 50, dropped: 0, runs: [], blocked: [] })
+  bridge.getAccessibilityAutomationRuns.mockResolvedValue({ nowElapsedMs: 100_000, connected: false, limit: 50, dropped: 0, runs: [], blocked: [] })
   // 自动化候选包清单与工作流默认空态：与真机首次打开「运行控制与规则」一致。
   bridge.listAccessibilityAutomationPackages.mockResolvedValue({
     packages: [],
@@ -544,6 +557,22 @@ export function beforeEachAppTest(): void {
     lastErrorMessage: null,
     steps: [],
   }
+  bridge.listAutomationWorkflowRevisions.mockResolvedValue({ revisions: [] })
+  bridge.rollbackAutomationWorkflowRevision.mockRejectedValue(new Error('没有可回退的修订'))
+  bridge.resolveAutomationWorkflowPatch.mockRejectedValue(new Error('没有待审阅的补丁'))
+  bridge.revertAutomationWorkflowPatch.mockRejectedValue(new Error('没有可撤回的补丁'))
+  bridge.getAutomationAppQueue.mockImplementation(({ packageName }: { packageName: string }) => Promise.resolve({ config: {
+    packageName, orderedWorkflowIds: [], selectedWorkflowIds: [], homingWorkflowId: null,
+    onFailure: 'homing_and_continue', harnessCallable: false,
+  } }))
+  bridge.saveAutomationAppQueue.mockImplementation(({ config }: { config: unknown }) => Promise.resolve({ config }))
+  bridge.runAutomationAppQueue.mockResolvedValue({ ...idleRunState, active: true, queueActive: true, status: 'running' })
+  bridge.skipAutomationQueueCurrent.mockResolvedValue({ ...idleRunState })
+  bridge.previewWorkflowTemplate.mockRejectedValue(new Error('模板不可用'))
+  bridge.automationWorkflowDraft.mockRejectedValue(new Error('代录服务不可用'))
+  bridge.captureVirtualScreenStaticFrame.mockRejectedValue(new Error('副屏尚未启动'))
+  bridge.cropVirtualScreenTemplate.mockRejectedValue(new Error('没有可裁剪的画面'))
+  bridge.stepVirtualScreenCanvasAction.mockRejectedValue(new Error('副屏尚未启动'))
   bridge.getAutomationWorkflowRunState.mockResolvedValue({ ...idleRunState })
   bridge.runAutomationWorkflow.mockResolvedValue({ ...idleRunState, active: true, status: 'running' as const })
   bridge.pauseAutomationWorkflow.mockResolvedValue({ ...idleRunState, active: true, status: 'paused' as const })

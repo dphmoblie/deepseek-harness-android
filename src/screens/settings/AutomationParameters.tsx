@@ -36,13 +36,14 @@ function accessibilityServiceLabel(status: AccessibilityServiceStatus): string {
 }
 
 /**
- * 把「相对开机时刻的毫秒数」显示成人能读的时长。
+ * 以取样时的开机时钟减去记录时刻；旧宿主缺少取样时钟时不推算。
  *
  * 运行记录里的时间是原生侧的 `SystemClock.elapsedRealtime()`，**不是**墙上时钟，
  * 所以这里绝不把它渲染成一个日期时间——那会显示成一个 1970 年附近的假时间点。
  */
-function formatElapsedSinceBoot(atMs: number): string {
-  const totalSeconds = Math.max(0, Math.floor(atMs / 1000))
+function formatElapsedSinceBoot(atMs: number, nowElapsedMs?: number): string {
+  if (nowElapsedMs === undefined) return t('时间未知')
+  const totalSeconds = Math.max(0, Math.floor((nowElapsedMs - atMs) / 1000))
   const hours = Math.floor(totalSeconds / 3600)
   const minutes = Math.floor((totalSeconds % 3600) / 60)
   const seconds = totalSeconds % 60
@@ -77,12 +78,17 @@ interface AutomationRuleDraftState {
 
 type AutomationParametersProps = Pick<SettingsScreenProps,
   | 'busy' | 'accessibility' | 'onOpenAccessibilitySettings' | 'onSetAccessibilityRuntime'
-  | 'onSetAutomationRuleEnabled'
+  | 'onSetAutomationRuleEnabled' | 'page' | 'onOpenSubpage'
 >
 
 export function AutomationParameters({
-  busy, accessibility, onOpenAccessibilitySettings, onSetAccessibilityRuntime, onSetAutomationRuleEnabled,
+  page, onOpenSubpage, busy, accessibility, onOpenAccessibilitySettings, onSetAccessibilityRuntime, onSetAutomationRuleEnabled,
 }: AutomationParametersProps) {
+  const hub = page === 'automation-params'
+  const rulesPage = page === 'automation-rules'
+  const logs = page === 'automation-logs'
+  const [appPackage, setAppPackage] = useState('')
+  const detail = page === 'automation-app' && appPackage !== ''
   /** 总开关的一次操作还在路上：按钮在这期间全部禁用，避免连点出两次动作。 */
   const [automationPending, setAutomationPending] = useState(false)
 
@@ -154,7 +160,7 @@ export function AutomationParameters({
   /**
    * 读取运行记录。
    *
-   * 只在「自动参数」这一页读，并且**读取失败要如实显示**：返回 `connected=false` 时列表必然为空，
+   * 只在运行记录页读，并且**读取失败要如实显示**：返回 `connected=false` 时列表必然为空，
    * 那个空列表不能当「什么都没发生」渲染（服务被回收后记录会从空开始，这是刻意的设计）。
    */
   const loadAutomationRuns = useCallback((packageName?: string) => {
@@ -172,9 +178,8 @@ export function AutomationParameters({
       })
   }, [])
   useEffect(() => {
-    // 总开关一变就重读：刚按下「开始」时最该看到的就是它是否真的连上了服务。
-    loadAutomationRuns()
-  }, [accessibility.automationRuntime, accessibility.serviceStatus, loadAutomationRuns])
+    if (logs) loadAutomationRuns()
+  }, [logs, accessibility.automationRuntime, accessibility.serviceStatus, loadAutomationRuns])
 
   /** 真的把动作交给桥：在途期间按钮禁用，失败提示由 App 的统一 notify 负责。 */
   const applyAutomationRuntime = (action: AccessibilityAutomationAction): void => {
@@ -222,8 +227,8 @@ export function AutomationParameters({
       })
   }, [])
   useEffect(() => {
-    loadAutomationPackages()
-  }, [accessibility.allowedPackages, accessibility.whitelistEnabled, loadAutomationPackages])
+    if (rulesPage || page === 'automation-library' || page === 'automation-create') loadAutomationPackages()
+  }, [page, rulesPage, accessibility.allowedPackages, accessibility.whitelistEnabled, loadAutomationPackages])
 
   const automationCandidatePackages = useMemo(() => {
     const selfSet = new Set(accessibility.alwaysAllowedPackages)
@@ -313,11 +318,26 @@ export function AutomationParameters({
     loadAutomationAppConfig(packageName, generation)
   }, [loadAutomationAppConfig, loadAutomationRules])
   useEffect(() => {
-    // 刚进「自动参数」且已有候选目标应用（白名单 / 已存规则 / 已存工作流 / 当前副屏）时，自动选中第一个。
-    if (rulesPackage !== '' || automationReadPackage.current !== '') return
-    const first = automationCandidatePackages[0]
-    if (first !== undefined) selectRulesPackage(first)
-  }, [automationCandidatePackages, rulesPackage, selectRulesPackage])
+    if (!detail && !rulesPage) return
+    if (detail) {
+      if (appPackage && automationReadPackage.current !== appPackage) selectRulesPackage(appPackage)
+    } else {
+      const target = appPackage || automationCandidatePackages[0]
+      if (target && !automationReadPackage.current) selectRulesPackage(target)
+    }
+  }, [appPackage, detail, rulesPage, automationCandidatePackages, selectRulesPackage])
+  useEffect(() => {
+    if (rulesPage || detail) return
+    // 切页后不再接受上一应用的读数，下一次进入详情重新读取参数与规则。
+    automationReadGeneration.current++
+    automationReadPackage.current = ''
+    setRulesPackage('')
+    setAutomationRules(null)
+    setAutomationAppConfig(null)
+    setAutomationRuleDraft(null)
+    setAutomationRuleConfirmDelete(null)
+    setAutomationRuleError(null)
+  }, [rulesPage, detail])
 
   /** 开/关一条规则：在途只禁用这一条，其余仍可操作；写完重读整包读数（不做乐观更新）。 */
   const toggleAutomationRule = (ruleId: string, enabled: boolean): void => {
@@ -483,6 +503,7 @@ export function AutomationParameters({
 
   return (
     <>
+      {hub && <>
       {pendingAction !== null && (
         <AutomationDisclaimer
           mode="confirm"
@@ -490,7 +511,7 @@ export function AutomationParameters({
           onCancel={() => setPendingAction(null)}
         />
       )}
-      <div className="settings-subsection" aria-labelledby="accessibility-automation-console">
+      <div className="settings-subsection workflow-master" aria-labelledby="accessibility-automation-console">
         <div className="section-title section-title-action">
           <span className="section-icon"><Play size={19} /></span>
           <div><h3 id="accessibility-automation-console">{t("自动化总开关")}</h3><p>{t("暂停后需手动重新开启")}</p></div>
@@ -498,9 +519,6 @@ export function AutomationParameters({
             {automationRuntimeLabel(accessibility.automationRuntime)}
           </span>
         </div>
-        <p className="settings-note">
-            {t("仅「运行中」状态允许执行规则；暂停不会关闭无障碍服务，也不会清空规则")}
-        </p>
         <div className="button-row">
           <button className="button button-primary" type="button" disabled={busy !== null || automationPending || accessibility.automationRuntime === 'running'}
             onClick={() => changeAutomationRuntime('start')}>
@@ -530,15 +548,9 @@ export function AutomationParameters({
             <ExternalLink size={18} />{t("打开系统无障碍设置")}
           </button>
         )}
-        {/*
-          回看入口不在这里：免责说明在这一页末尾只占一条（见页面底部），
-          免得同一条说明有两个入口。
-        */}
       </div>
-      {/*
-        任务台账：显示 AI 当前执行的任务，也可以随时停止任务。
-        位置就是阅读顺序：现在能不能动（总开关）→ 正在动什么（本卡）→ 刚才动过什么（运行记录）。
-      */}
+      </>}
+      {logs && <>
       <AutomationTaskCard />
       <div className="settings-subsection" aria-labelledby="accessibility-automation-runs">
         <div className="section-title section-title-action">
@@ -581,7 +593,7 @@ export function AutomationParameters({
           <ul className="settings-note" data-testid="automation-run-list">
             {automationRuns.runs.slice(0, 20).map((run, index) => (
               <li key={`${run.atMs}-${run.ruleId}-${run.code}-${index}`}>
-                <span>{formatElapsedSinceBoot(run.atMs)}</span>
+                <span>{formatElapsedSinceBoot(run.atMs, automationRuns.nowElapsedMs)}</span>
                 <span>{run.ruleId}</span>
                 <span>{automationRunLabel(run)}</span>
                 <span>{run.performed ? t("已执行") : t("未执行")}</span>
@@ -595,36 +607,43 @@ export function AutomationParameters({
           <p className="settings-note">{t("只显示最近 20 条，共 {0} 条。", automationRuns.runs.length)}</p>
         )}
       </div>
+      </>}
       <AutomationWorkflowPanel
+        page={page} onOpen={onOpenSubpage} onSelectApp={setAppPackage}
+        rulePackages={automationPackages.rulePackages}
+        running={accessibility.automationRuntime === 'running'}
+        paused={automationAppConfig?.packageName !== appPackage || automationAppConfig.config.paused}
         bridge={runtimeBridge}
         candidatePackages={automationCandidatePackages}
         activeVirtualScreenPackage={automationPackages.activeVirtualScreenPackage}
-        selectedPackage={rulesPackage}
+        selectedPackage={appPackage}
         whitelistEnabled={accessibility.whitelistEnabled ?? true}
         allowedPackages={accessibility.allowedPackages}
         onPackagesChanged={loadAutomationPackages}
       />
+      {(rulesPage || detail) && <>
       <div className="settings-subsection" aria-labelledby="accessibility-automation-rules">
         <div className="section-title section-title-action">
           <span className="section-icon"><ListChecks size={19} /></span>
           <div><h3 id="accessibility-automation-rules">{t("自动化规则")}</h3><p>{t("按应用查看，逐条启用或停用")}</p></div>
           {rulesPackage !== '' && (
-            <button className="button button-secondary" type="button"
-              onClick={() => selectRulesPackage(rulesPackage)} disabled={automationRuleLocked || automationRulesStatus === 'loading'}>
-              {automationRulesStatus === 'loading' ? <Loader2 className="spin" size={18} /> : <RefreshCw size={18} />}{t("刷新")}
-            </button>
-          )}
-          {/* 新建入口不依赖「已经有没有规则」：一条规则都没有时它才是最该看到的按钮。 */}
-          {rulesPackage !== '' && (
-            <button className="button button-secondary" type="button" data-testid="automation-rule-create"
-              onClick={startCreateRule} disabled={automationRuleLocked || automationRulesStatus === 'loading'}>
-              <Plus size={18} />{t("新建规则")}
-            </button>
+            <div className="settings-inline-actions">
+              <button className="button button-secondary" type="button"
+                onClick={() => selectRulesPackage(rulesPackage)} disabled={automationRuleLocked || automationRulesStatus === 'loading'}>
+                {automationRulesStatus === 'loading' ? <Loader2 className="spin" size={18} /> : <RefreshCw size={18} />}{t("刷新")}
+              </button>
+              {/* 新建入口不依赖「已经有没有规则」：一条规则都没有时它才是最该看到的按钮。 */}
+              <button className="button button-secondary" type="button" data-testid="automation-rule-create"
+                onClick={startCreateRule} disabled={automationRuleLocked || automationRulesStatus === 'loading'}>
+                <Plus size={18} />{t("新建规则")}
+              </button>
+            </div>
           )}
         </div>
         <p className="settings-note">
-          {t("保存前需确认，停用不删除规则")}
+          {t("停用不删除规则，删除前需确认")}
         </p>
+        {rulesPage && <>
         {automationCandidatePackages.length === 0 ? (
           <p className="settings-note" role="status" data-testid="automation-rules-no-packages">
             {accessibility.whitelistEnabled === false
@@ -653,6 +672,7 @@ export function AutomationParameters({
             }}
           />
         )}
+        </>}
         {automationRulesStatus === 'failed' && (
           <>
             <p className="settings-note" role="alert">{t("规则读取失败，请稍后重试")}</p>
@@ -791,6 +811,7 @@ export function AutomationParameters({
           />
         )}
       </div>
+      </>}
     </>
   )
 }

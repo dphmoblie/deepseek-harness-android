@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { lstat, readFile, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -125,30 +126,28 @@ export function adaptUploadWorker(source) {
           scope.postMessage(update);`)
 }
 
-/** 确认写入抛错时还原可重试状态，成功仍交给原有逻辑回读确认版本。 */
+const welcomeSave = readFileSync(new URL(
+  '../android/app/src/main/assets/support/harness-welcome-save.js', import.meta.url,
+), 'utf8').trim()
+
+/** 仅替换确认写入；成功仍交给原有逻辑回读确认版本。兼容已转换过语法的旧客户端。 */
 export function adaptWelcomeNotice(source) {
-  // 只匹配这一处写入和它的清理逻辑。上游改变流程时停止构建，避免误改其他设置。
-  const before = /try\s*\{\s*await this\.scope\.set\(WELCOME_NOTICE_ACK_FIELD,\s*WELCOME_NOTICE_VERSION\);?\s*\}\s*finally\s*\{\s*this\.saving\s*=\s*false;?\s*\}/gu
+  if (source.includes('dshSaveWelcomeNotice.call(this)')) return source
+  const save = /try\s*\{\s*await this\.scope\.set\(WELCOME_NOTICE_ACK_FIELD,\s*WELCOME_NOTICE_VERSION\);?\s*\}\s*/u
+  // 上一版转换已处理抛错但没有超时，仅兼容其明确的错误分支，不吞掉上游新增逻辑。
+  const previousCatch = /catch\s*\(error\)\s*\{\s*this\.store\.update\(\(?state\)?\s*=>\s*\{\s*state\.status\s*=\s*"error";\s*state\.error\s*=\s*"welcome_save_failed";\s*\}\);\s*return false;\s*\}\s*/u
+  const cleanup = /finally\s*\{\s*this\.saving\s*=\s*false;?\s*\}/u
+  const before = new RegExp(`${save.source}(?:${previousCatch.source})?${cleanup.source}`, 'gu')
   if ([...source.matchAll(before)].length !== 1) {
     throw new Error('Harness 预览版确认流程已变更，需重新核对兼容转换')
   }
-  return source.replace(before, `try {
-    await this.scope.set(WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_VERSION);
-  } catch (error) {
-    this.store.update(state => {
-      state.status = "error";
-      state.error = "welcome_save_failed";
-    });
-    return false;
-  } finally {
-    this.saving = false;
-  }`)
+  return source.replace(before, () => `${welcomeSave}\nif (!await dshSaveWelcomeNotice.call(this)) return false;`)
 }
 
 async function lowerClient(source, path, packageName) {
   if (source.startsWith(CLASSIC_WRAPPER)) {
     // 已转换过语法的旧产物也要补一次，重复构建不再改写。
-    if (packageName === SETTINGS_MODELS && !source.includes('"welcome_save_failed"')) {
+    if (packageName === SETTINGS_MODELS) {
       source = adaptWelcomeNotice(source)
     }
     new Script(source, { filename: path })

@@ -18,6 +18,31 @@ class MobileAuthPreloadTest {
     val temporaryFolder = TemporaryFolder()
 
     @Test
+    fun welcomeSaveOnlyPatchesTheKnownClientOnce() {
+        val root = runtimeRoot()
+        val dir = Files.createDirectories(root.resolve("opt/dsh/node_modules/@deepseek-ai/dsh-client-ui-settings-models/lib"))
+        val target = dir.resolve("client.js")
+        val source = "try {\n        await this.scope.set(WELCOME_NOTICE_ACK_FIELD, WELCOME_NOTICE_VERSION);" +
+            "\n      } finally {\n        this.saving = false;\n      }\nthis.derive();"
+        val bytes = source.toByteArray()
+        val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val asset = java.io.File("src/main/assets", MobileAuthPreload.WELCOME_SAVE_ASSET_PATH)
+        var reads = 0
+        fun patch() = MobileAuthPreload.installWelcomeSaveCompat(root.toFile(), bytes.size, sha) {
+            reads++
+            asset.inputStream()
+        }
+        Files.write(target, source.replace("scope", "other").toByteArray())
+        patch()
+        assertEquals(0, reads)
+        Files.write(target, bytes)
+        patch()
+        patch()
+        assertEquals(1, reads)
+        assertTrue(target.toFile().readText().endsWith("if (!await dshSaveWelcomeNotice.call(this)) return false;\nthis.derive();"))
+    }
+
+    @Test
     fun installsAndReplacesTheInstalledRuntimePreload() {
         val root = runtimeRoot()
         val target = root.resolve("usr/local/lib/dsh-mobile-auth.cjs")

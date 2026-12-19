@@ -10,7 +10,7 @@ import org.json.JSONObject
 /**
  * 「用外部浏览器打开 Harness」时可选的浏览器清单。
  *
- * 只向系统查询能处理 http(s) 浏览的 Activity，按包名去重并排除本应用；
+ * 只列出能处理本机 HTTP 浏览的 Activity，按包名去重并排除本应用；
  * 不读取浏览历史、不申请额外权限，也不保存用户在其他应用里的任何数据。
  * 用户的选择只保存包名，打开前仍会按当前已安装清单复核一次。
  */
@@ -26,21 +26,44 @@ internal object ExternalBrowsers {
     data class Browser(val packageName: String, val label: String)
 
     fun list(context: Context): List<Browser> {
-        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://127.0.0.1/"))
+        // 与真正启动时用同一种 HTTP 地址，不把只接收 HTTPS 的应用误当成可用浏览器。
+        // 探测只带本机占位地址，禁止把实际交接令牌交给包管理查询。
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("http://127.0.0.1:3080/"))
             .addCategory(Intent.CATEGORY_BROWSABLE)
-        val resolved = try {
-            context.packageManager.queryIntentActivities(probe, PackageManager.MATCH_ALL)
-        } catch (_: Exception) {
-            emptyList()
+        val manager = context.packageManager
+        fun query(intent: Intent, flags: Int): List<Browser> {
+            val resolved = try {
+                manager.queryIntentActivities(intent, flags)
+            } catch (_: Exception) {
+                return emptyList()
+            }
+            return resolved.mapNotNull { entry ->
+                val info = entry.activityInfo ?: return@mapNotNull null
+                if (!info.exported || !info.enabled || !info.applicationInfo.enabled) return@mapNotNull null
+                val label = runCatching { manager.getApplicationLabel(info.applicationInfo).toString() }.getOrNull()
+                Browser(info.packageName, label.orEmpty())
+            }
         }
-        val candidates = resolved.mapNotNull { entry ->
-            val info = entry.activityInfo ?: return@mapNotNull null
-            val label = runCatching {
-                context.packageManager.getApplicationLabel(info.applicationInfo).toString()
-            }.getOrNull().orEmpty()
-            Browser(info.packageName, label)
+        // 某些系统只把默认浏览器交给隐式网页查询。补查浏览器类别和 HTTPS 候选，
+        // 仅在指定包名后仍能接收本机 HTTP 的应用才可被用户选中。
+        val flags = PackageManager.MATCH_ALL or PackageManager.MATCH_DEFAULT_ONLY
+        val direct = query(probe, flags)
+        val additional = query(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER), PackageManager.MATCH_ALL) +
+            query(Intent(probe).setData(Uri.parse("https://127.0.0.1/")), flags)
+        return verifiedCandidates(context.packageName, direct, additional) { name ->
+            query(Intent(probe).setPackage(name), flags).any { it.packageName == name }
         }
-        return normalize(context.packageName, candidates)
+    }
+
+    internal fun verifiedCandidates(
+        self: String,
+        direct: List<Browser>,
+        additional: List<Browser>,
+        acceptsHttp: (String) -> Boolean,
+    ): List<Browser> {
+        val known = direct.mapTo(HashSet()) { it.packageName }
+        val extra = normalize(self, additional).filter { it.packageName !in known && acceptsHttp(it.packageName) }
+        return normalize(self, direct + extra)
     }
 
     /**
@@ -52,7 +75,7 @@ internal object ExternalBrowsers {
         val result = ArrayList<Browser>()
         for (candidate in candidates) {
             val packageName = candidate.packageName
-            if (packageName == selfPackage || !PACKAGE.matches(packageName) || !seen.add(packageName)) continue
+            if (packageName == selfPackage || !isSelectable(packageName) || !seen.add(packageName)) continue
             val label = candidate.label
                 .map { if (it.isISOControl()) ' ' else it }
                 .joinToString("")
@@ -71,7 +94,7 @@ internal object ExternalBrowsers {
      * 钉住：这个值最终会进显式 Intent 的 `setPackage`，不能等到打开时才失败。
      */
     internal fun isSelectable(packageName: String?): Boolean =
-        packageName != null && PACKAGE.matches(packageName)
+        packageName != null && packageName.length <= 255 && PACKAGE.matches(packageName)
 
     /** 已保存的包名必须在当前清单里；卸载或禁用后返回 null，打开时退回系统选择器。 */
     fun select(context: Context, packageName: String?): Browser? {

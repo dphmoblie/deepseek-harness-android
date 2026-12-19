@@ -410,8 +410,19 @@ test('预览版确认同步抛错或异步失败后可重试，只有回读确�
       return this.store.getSnapshot().acknowledged;
     }
   `
-  for (const input of [source, source.replace(envelope, `try {\n  ${save};\n} finally { this.saving = false; }`)]) {
-    const acknowledge = runInNewContext(adaptWelcomeNotice(input) + '\nacknowledge')
+  const previous = `try { ${save}; } catch (error) {
+    this.store.update((state) => { state.status = "error"; state.error = "welcome_save_failed"; });
+    return false;
+  } finally { this.saving = false; }`
+  for (const input of [source, source.replace(envelope, `try {\n  ${save};\n} finally { this.saving = false; }`),
+    source.replace(envelope, previous)]) {
+    const adapted = adaptWelcomeNotice(input)
+    assert.equal(adaptWelcomeNotice(adapted), adapted)
+    let deadline
+    const acknowledge = runInNewContext(adapted + '\nacknowledge', {
+      setTimeout(fn, delay) { assert.equal(delay, 15000); deadline = fn; return 1 },
+      clearTimeout() { deadline = undefined },
+    })
     const state = { acknowledged: false }
     let saved = false
     const target = {
@@ -427,6 +438,14 @@ test('预览版确认同步抛错或异步失败后可重试，只有回读确�
       assert.equal(state.error, 'welcome_save_failed')
       assert.equal(state.acknowledged, false)
     }
+    target.scope.set = () => new Promise(() => {})
+    const pending = acknowledge.call(target)
+    assert.equal(state.status, 'saving')
+    deadline()
+    assert.equal(await pending, false)
+    assert.equal(target.saving, false)
+    assert.equal(state.status, 'error')
+    assert.equal(deadline, undefined)
     target.scope.set = () => true
     assert.equal(await acknowledge.call(target), false)
     target.scope.set = (key, value) => { saved = key === 'welcomeNoticeVersion' && value === 'v1' }

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { createBrowserBridge } from './browser'
+import { validateAccessibilityAutomationRuns } from './validation'
 import {
+  assertAppQueue,
+  assertCropOptions,
+  validateWorkflowRevisions,
+  validateTemplateResult,
+  validateStaticFrame,
   assertAutomationWorkflowInput,
   assertRunAutomationWorkflowOptions,
   assertStartVirtualScreenRecordingOptions,
@@ -143,5 +149,71 @@ describe('automation workflow validators and browser bridge', () => {
       .rejects.toThrow('副屏操作录制需要 Android 10 以上设备与 Shizuku')
     await expect(bridge.runAutomationWorkflow({ workflowId: 'wf-1' }))
       .rejects.toThrow('浏览器预览不支持执行自动化工作流')
+  })
+})
+
+describe('工作流图、修订、队列与画布协议', () => {
+  const packageName = 'com.example.reader'
+  const templateName = 'tpl_123456abcdef.png'
+  const step = { id: 'entry', title: '首页入口', action: 'do_nothing', locateMode: 'template_only',
+    templateTarget: { templates: [templateName], greenMask: true }, nextSteps: [{ stepId: 'done', jumpBack: false }] }
+  const done = { id: 'done', title: '返回首页', action: 'stop_task' }
+  const flow = { schema: 1, id: 'read', name: '返回首页归位流', packageName, steps: [step, done] }
+
+  it('旧结构自动补齐安全默认值，图和候选补丁可以往返', () => {
+    const old = assertAutomationWorkflowInput({ ...flow, steps: [{ id: 'wait', title: '等待', action: 'wait' }] })
+    expect(old).toMatchObject({ revision: 'r1', harnessCallable: false, isWatchdog: false, isHoming: false,
+      aiRecoveryMode: 'off', aiMaxSteps: 3, aiSavePatch: false, pendingPatches: [] })
+    expect(old.steps[0]).toMatchObject({ nextSteps: [], maxHits: 1, waitFreezesMs: 0, templateTarget: null, onErrorStepId: null })
+    const candidate = { patchId: 'patch', stepId: 'entry', summary: '更新首页入口', createdAtMs: 100,
+      candidateTemplate: { templateName, width: 8, height: 10, greenMask: true }, candidateRoi: [0, 0, 1, 1] }
+    const normalized = assertAutomationWorkflowInput({ ...flow, pendingPatches: [candidate], aiRecoveryMode: 'manual' })
+    expect(normalized.steps[0].templateTarget).toEqual({ ...step.templateTarget, roi: null, threshold: 0.82 })
+    expect(assertAutomationWorkflowInput(normalized)).toEqual(normalized)
+    expect(normalized.pendingPatches).toEqual([candidate])
+  })
+
+  it('拒收悬空节点、异常模板名、空区域和越界参数', () => {
+    for (const override of [{ maxHits: 100 }, { waitFreezesMs: -1 }, { onErrorStepId: 'missing' },
+      { nextSteps: [{ stepId: 'unknown', jumpBack: true }] }, { templateTarget: { templates: ['../image.png'] } },
+      { templateTarget: { templates: [] } }, { templateTarget: { ...step.templateTarget, roi: [0, 0, 0, 1] } },
+      { templateTarget: { ...step.templateTarget, threshold: 1 } }]) {
+      expect(() => assertAutomationWorkflowInput({ ...flow, steps: [{ ...step, ...override }, done] })).toThrow()
+    }
+    for (const override of [{ revision: 'r0' }, { aiMaxSteps: 11 }, { aiRecoveryMode: 'unknown' }, { harnessCallable: 'true' }]) {
+      expect(() => assertAutomationWorkflowInput({ ...flow, ...override })).toThrow()
+    }
+  })
+
+  it('队列只接收有序列表中的唯一项，保留修订来源及下游锚点', () => {
+    const queue = { packageName, orderedWorkflowIds: ['read', 'home'], selectedWorkflowIds: ['home'] }
+    expect(assertAppQueue(queue)).toMatchObject({ harnessCallable: false, onFailure: 'homing_and_continue' })
+    expect(() => assertAppQueue({ ...queue, selectedWorkflowIds: ['other'] })).toThrow()
+    expect(() => assertAppQueue({ ...queue, selectedWorkflowIds: ['read', 'read'] })).toThrow()
+    const revisions = [{ revision: 'r2', parentRevision: 'r1', createdAtMs: 200, author: 'ai_patch', summary: '更新入口', changedStepIds: ['entry'] }]
+    expect(validateWorkflowRevisions({ revisions })).toEqual({ revisions })
+    const state = { active: true, status: 'waiting_ai', revision: 'r2', workflowId: 'read', steps: [], waitingAi: true,
+      waitingAiStepId: 'entry', waitingAiAnchorIds: ['done'], queueActive: true, queuePackageName: packageName, queueCurrentIndex: 1, queueTotal: 2 }
+    expect(validateAutomationWorkflowRunState(state)).toMatchObject(state)
+  })
+
+  it('画布支持归一化与像素区域，拒绝非图片数据及无来源裁剪', async () => {
+    const imageDataUrl = 'data:image/png;base64,iVBORw0KGgo='
+    const request = { imageDataUrl, cropRect: [5, 4, 30, 20], greenMaskRects: [[0, 0, 0.5, 0.5]], verifyMatch: true }
+    expect(assertCropOptions(request)).toEqual(request)
+    expect(() => assertCropOptions({ ...request, imageDataUrl: 'data:text/plain;base64,QQ==' })).toThrow()
+    expect(() => assertCropOptions({ cropRect: [0, 0, 1, 1] })).toThrow()
+    expect(validateStaticFrame({ sessionId: 'preview', packageName, imageDataUrl, width: 40, height: 60, timestampMs: 20 }).width).toBe(40)
+    expect(validateTemplateResult({ templateName, width: 25, height: 16, previewDataUrl: imageDataUrl, verified: true }).verified).toBe(true)
+    const bridge = createBrowserBridge()
+    await expect(bridge.getAutomationAppQueue({ packageName })).rejects.toThrow('浏览器预览不支持')
+    await expect(bridge.captureVirtualScreenStaticFrame({ packageName })).rejects.toThrow('浏览器预览不支持')
+  })
+
+  it('开机时钟可缺省，禁止负数和分数时间', () => {
+    const old = { connected: true, runs: [], blocked: [], dropped: 0, limit: 20 }
+    expect(validateAccessibilityAutomationRuns(old)).toEqual(old)
+    expect(validateAccessibilityAutomationRuns({ ...old, nowElapsedMs: 123 }).nowElapsedMs).toBe(123)
+    for (const nowElapsedMs of [-1, 1.5, null]) expect(() => validateAccessibilityAutomationRuns({ ...old, nowElapsedMs })).toThrow()
   })
 })

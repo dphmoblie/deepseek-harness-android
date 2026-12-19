@@ -193,30 +193,55 @@ function hasValidBrowserCookie(request) {
   return false
 }
 
-/**
- * 外置浏览器交接：查询串里的令牌 → HttpOnly Cookie → 302 去掉令牌。
- *
- * 为什么用查询串：片段不会发给服务器，服务器就没法直接兑换。查询串 + 302 只多一次往返，
- * 重定向会替换浏览器历史里的当前条目，所以历史里最终留下的是 `/`，令牌不落历史。
- *
- * 只认根路径与 `/__dsh/browser`：避免把 dsh 自己带 `token=` 的接口请求误当成交接。
- */
+// 外部应用唤起后先落在同站文档上，再发起 DSH 登录。这样不依赖跨站重定向链携带
+// DSH 的 SameSite=Strict 会话，也不放宽其属性。脚本固定，不把地址或令牌插入 HTML。
+const BROWSER_CONTINUE = '/__dsh/browser/continue'
+const CONTINUE_SCRIPT = "location.replace('/' + location.search + location.hash)"
+const CONTINUE_HASH = crypto.createHash('sha256').update(CONTINUE_SCRIPT).digest('base64')
+function continueBrowserLogin(request, response, query) {
+  if (!hasValidBrowserCookie(request) || !/^token=[A-Za-z0-9_-]{43}$/u.test(query)) {
+    browserNotice(response, 403, '未收到本次浏览器会话。请允许本机网站使用 Cookie，再回到应用的“网络与浏览方式”重新打开。')
+    return
+  }
+  const body = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DeepSeek Harness</title><script>${CONTINUE_SCRIPT}</script><noscript>请启用 JavaScript 后重新打开 Harness。</noscript>`
+  response.writeHead(200, {
+    'Cache-Control': 'no-store',
+    'Content-Type': 'text/html; charset=utf-8',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': `default-src 'none'; script-src 'sha256-${CONTINUE_HASH}'; base-uri 'none'; frame-ancestors 'none'`,
+    'Content-Length': Buffer.byteLength(body),
+  })
+  response.end(body)
+}
+
+/** 交接只接受回环监听端口上的指定入口，普通 DSH 登录、API 与 WebView 不经过中间页。 */
 function browserHandoff(request, response) {
   if (request.method !== 'GET' || typeof request.url !== 'string') return false
   const queryStart = request.url.indexOf('?')
   if (queryStart < 0) return false
   const pathname = request.url.slice(0, queryStart)
-  if (pathname !== '/' && pathname !== '/__dsh/browser') return false
-  const params = new URLSearchParams(request.url.slice(queryStart + 1))
+  if (pathname !== '/' && pathname !== '/__dsh/browser' && pathname !== BROWSER_CONTINUE) return false
+  const query = request.url.slice(queryStart + 1)
+  const params = new URLSearchParams(query)
   // 参数名必须与 dsh 自己的 ?token= 区分开：dsh web 启动时也会打开带 ?token= 的地址，
   // 抢同一个名字会把它的正常引导当成我们的交接，令牌不匹配就 403（实测「端口打不开/令牌无效」）。
-  if (!params.has(MOBILE_TOKEN_PARAM)) return false
+  if (pathname !== BROWSER_CONTINUE && !params.has(MOBILE_TOKEN_PARAM)) return false
+  const host = `127.0.0.1:${request.socket.localPort}`
+  if (request.headers.host !== host || query.length > 256) {
+    browserNotice(response, 403, '浏览器入口无效，请回到应用重新打开。')
+    return true
+  }
+  if (pathname === BROWSER_CONTINUE) {
+    continueBrowserLogin(request, response, query)
+    return true
+  }
   const supplied = params.get(MOBILE_TOKEN_PARAM) ?? ''
   const actual = Buffer.from(supplied, 'ascii')
-  const accepted = expectedBrowserToken !== null && actual.length === expectedBrowserToken.length &&
+  const accepted = params.getAll(MOBILE_TOKEN_PARAM).length === 1 && TOKEN_PATTERN.test(supplied) &&
+    expectedBrowserToken !== null && actual.length === expectedBrowserToken.length &&
     crypto.timingSafeEqual(actual, expectedBrowserToken)
   if (!accepted) {
-    browserNotice(response, 403, '令牌已失效（运行环境重启过，或这个地址是上一次打开留下的）。请回到应用：设置 → 诊断与日志 → 用外部浏览器打开 Harness，重新获取一个地址。')
+    browserNotice(response, 403, '令牌已失效（运行环境重启过，或这个地址是上一次打开留下的）。请回到应用：设置 → 运行与网络 → 网络与浏览方式 → 用外部浏览器打开 Harness，重新获取一个地址。')
     return true
   }
   const suppliedDshTokens = params.getAll(DSH_LAUNCH_TOKEN_PARAM)
@@ -238,20 +263,8 @@ function browserHandoff(request, response) {
     browserNotice(response, 503, 'Harness 鉴权入口尚未就绪。请回到应用后重新打开外置浏览器。')
     return true
   }
-  params.delete(MOBILE_TOKEN_PARAM)
-  params.delete(DSH_LAUNCH_TOKEN_PARAM)
-  const rest = params.toString()
-  /*
-   * Location 用**绝对地址**：部分浏览器（尤其国产内核）对相对 Location 的解析不一致，
-   * 实测表现为「地址栏已跳到 127.0.0.1，但页面不加载」。Host 头就是浏览器自己请求的
-   * 主机名，直接沿用即可；缺失时退回相对路径。
-   */
-  const host = typeof request.headers.host === 'string' ? request.headers.host : ''
-  const params2 = new URLSearchParams(rest)
-  params2.set(DSH_LAUNCH_TOKEN_PARAM, redirectDshToken)
-  const query = params2.toString()
-  const target = query === '' ? '/' : `/?${query}`
-  const location = /^[A-Za-z0-9.:\[\]-]{1,255}$/.test(host) ? `http://${host}${target}` : target
+  // 绝对地址只使用本机实际端口，不反射 Host、额外查询参数或外部跳转目标。
+  const location = `http://${host}${BROWSER_CONTINUE}?token=${redirectDshToken}`
   response.writeHead(302, {
     'Cache-Control': 'no-store',
     // 两枚令牌都在原始地址里；跳转链不应把它们带进 Referer。
@@ -274,6 +287,7 @@ function browserNotice(response, status, message) {
   response.writeHead(status, {
     'Cache-Control': 'no-store',
     'Content-Type': 'text/html; charset=utf-8',
+    'Referrer-Policy': 'no-referrer',
     'Content-Length': Buffer.byteLength(body),
   })
   response.end(body)

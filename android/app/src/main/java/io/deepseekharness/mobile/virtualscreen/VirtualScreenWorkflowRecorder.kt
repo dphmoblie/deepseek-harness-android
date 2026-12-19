@@ -91,6 +91,7 @@ internal object VirtualScreenWorkflowRecorder {
     private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     @Volatile private var active: Recording? = null
     private var preparing = false
+    private var generation = 0L
     private var stopping: Recording? = null
     private var lastFinishedWorkflowId: String? = null
 
@@ -110,11 +111,23 @@ internal object VirtualScreenWorkflowRecorder {
     fun isBusy() = synchronized(workflowActivityLock) { preparing || active != null || stopping != null }
     fun stepCount() = synchronized(workflowActivityLock) { active?.steps?.size ?: stopping?.steps?.size ?: 0 }
 
+    /** 紧急停止不等待图像识别，也不能让准备中或正在收尾的旧会话随后落盘。 */
+    fun discardCurrent() = synchronized(workflowActivityLock) {
+        generation++
+        if (isBusy()) {
+            preparing = false
+            active = null
+            stopping = null
+            refreshOverlay()
+        }
+    }
+
     fun startCurrent(context: Context, workflowName: String? = null, requestedPackage: String? = null,
                      startIfNeeded: Boolean = false, showOverlay: Boolean = false): JSONObject {
-        synchronized(workflowActivityLock) {
+        val ticket = synchronized(workflowActivityLock) {
             if (isBusy() || AutomationWorkflowRunner.isRunning()) workflowBusy()
             preparing = true
+            generation
         }
         try {
             val state = VirtualScreenService.current?.state()
@@ -126,11 +139,12 @@ internal object VirtualScreenWorkflowRecorder {
                 if (!started.ok) workflowInvalid("无法启动目标副屏")
             } else if (showOverlay) main.post { runCatching { VirtualScreenService.current?.showOverlay() } }
             return synchronized(workflowActivityLock) {
+                if (ticket != generation) workflowInvalid("录制已取消")
                 preparing = false
                 startCurrentSession(context, workflowName, requestedPackage)
             }
         } finally {
-            synchronized(workflowActivityLock) { preparing = false }
+            synchronized(workflowActivityLock) { if (ticket == generation) preparing = false }
         }
     }
 
@@ -252,13 +266,15 @@ internal object VirtualScreenWorkflowRecorder {
             val workflow = AutomationWorkflow(recording.id, workflowName ?: recording.name, recording.target, steps,
                 componentName = recording.component, screenWidth = recording.width, screenHeight = recording.height,
                 createdAtMs = recording.startedAt, updatedAtMs = System.currentTimeMillis(), description = description.orEmpty()).validated()
-            if (save) {
+            synchronized(workflowActivityLock) {
+                if (stopping !== recording) return null
+                if (!save) return workflow
                 AutomationWorkflowStore.save(AutomationWorkflowPreferences.from(context), AutomationWorkflowStore.MODE_CREATE, workflow)
-                synchronized(workflowActivityLock) { lastFinishedWorkflowId = workflow.id }
+                lastFinishedWorkflowId = workflow.id
             }
             return workflow
         } finally {
-            synchronized(workflowActivityLock) { stopping = null; refreshOverlay() }
+            synchronized(workflowActivityLock) { if (stopping === recording) stopping = null; refreshOverlay() }
         }
     }
 

@@ -528,6 +528,19 @@ export function createBrowserBridge(): RuntimeBridge {
       assertWorkflowId(workflowId)
       throw new Error('浏览器预览不支持删除自动化工作流')
     }),
+    listAutomationWorkflowRevisions: () => Promise.reject(new Error('浏览器预览不支持工作流修订操作')),
+    rollbackAutomationWorkflowRevision: () => Promise.reject(new Error('浏览器预览不支持工作流修订操作')),
+    resolveAutomationWorkflowPatch: () => Promise.reject(new Error('浏览器预览不支持工作流修订操作')),
+    revertAutomationWorkflowPatch: () => Promise.reject(new Error('浏览器预览不支持工作流修订操作')),
+    getAutomationAppQueue: () => Promise.reject(new Error('浏览器预览不支持应用自动化队列操作')),
+    saveAutomationAppQueue: () => Promise.reject(new Error('浏览器预览不支持应用自动化队列操作')),
+    runAutomationAppQueue: () => Promise.reject(new Error('浏览器预览不支持应用自动化队列操作')),
+    skipAutomationQueueCurrent: () => Promise.reject(new Error('浏览器预览不支持应用自动化队列操作')),
+    previewWorkflowTemplate: () => Promise.reject(new Error('浏览器预览没有工作流模板')),
+    automationWorkflowDraft: () => Promise.reject(new Error('浏览器预览不支持副屏代录')),
+    captureVirtualScreenStaticFrame: () => Promise.reject(new Error('浏览器预览不支持副屏画布操作')),
+    cropVirtualScreenTemplate: () => Promise.reject(new Error('浏览器预览不支持副屏画布操作')),
+    stepVirtualScreenCanvasAction: () => Promise.reject(new Error('浏览器预览不支持副屏画布操作')),
     startVirtualScreenRecording: options => Promise.resolve().then(() => {
       assertStartVirtualScreenRecordingOptions(options)
       throw new Error('副屏操作录制需要 Android 10 以上设备与 Shizuku')

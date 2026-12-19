@@ -13,7 +13,7 @@ import type { DiagnosticRead } from './ui/logs'
 import { FilesScreen } from './screens/FilesScreen'
 import {
   ROOT_VIEW, viewFromHistoryState, prevViewFromHistoryState, viewFromHash, pushViewEntry,
-  replaceViewEntry, type NavDirection, navDirectionOf,
+  replaceViewEntry, type NavDirection, navDirectionOf, settingsParent,
 } from './viewHistory'
 import { PermissionGuideDialog, RepairDialog, ResetDialog, UpdateDialog } from './screens/Dialogs'
 import {
@@ -22,7 +22,7 @@ import {
 import { RuntimeVersionsScreen, VersionsPage } from './screens/RuntimeVersionsScreen'
 import {
   SETTINGS_PAGE_META, VERSION_DETAIL_PAGES, VERSION_PAGE_ICONS, isSettingsView, isSupportPage,
-  settingsPageOf, type AppView, type SettingsPage, isPluginView,
+  settingsPageOf, isWorkflowPage, type AppView, type SettingsPage, isPluginView,
 } from './settingsDirectory'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DeepSeaAtmosphere, WhaleBootStage } from './components/WhaleMascot'
@@ -679,7 +679,8 @@ export function App() {
     let tracking = false
 
     const handleTouchStart = (event: TouchEvent) => {
-      if (event.touches.length !== 1) return
+      tracking = false
+      if (event.touches.length !== 1 || (event.target instanceof Element && event.target.closest('[data-workflow-gesture]'))) return
       const touch = event.touches[0]
       if (touch.clientX <= 30) {
         startX = touch.clientX
@@ -706,7 +707,7 @@ export function App() {
           backToView(previousViewRef.current ?? 'settings-device-shizuku')
         } else {
           const currentPage = settingsPageOf(activeView)
-          const parentPage = currentPage === null ? undefined : SETTINGS_PAGE_META[currentPage].parent
+          const parentPage = currentPage === null ? undefined : settingsParent(currentPage, previousViewRef.current)
           backToView(parentPage === undefined ? 'settings' : SETTINGS_PAGE_META[parentPage].view)
         }
       }
@@ -1453,7 +1454,7 @@ export function App() {
    *
    * 用户跳过填写模型 API 与 API Key 时不再拦截，允许直接进入 Harness 后再登录账号或配置模型供应商。
    */
-  const openHarness = useCallback((sessionId?: string) => {
+  const openHarness = useCallback((sessionId?: string, destination: 'internal' | 'external' = 'internal') => {
     if (busyRef.current !== null || settingsRestartTimer.current !== null) {
       recordBusyBlocked('open_harness', busyRef.current ?? 'settings_restarting')
       return
@@ -1512,11 +1513,15 @@ export function App() {
           launchRuntime = nextRuntime
           setRuntime(nextRuntime)
         }
-        // HarnessActivity 覆盖在 MainActivity 之上；把设置留在底页，原生"管理"按钮
-        // 就能回到正确的管理界面，而不是覆盖 HarnessActivity。
-        setActiveView('settings')
-        await withBridgeTimeout(runtimeBridge.openHarness(targetSessionId), ACTION_WATCHDOG_MS)
-        markFirstUseCompleted()
+        if (destination === 'external') {
+          // 外部浏览器复用同一启动事务，但不经过应用内对话页。取消选择后仍留在浏览器设置。
+          await withBridgeTimeout(runtimeBridge.openHarnessExternal(), ACTION_WATCHDOG_MS)
+        } else {
+          // 应用内对话覆盖在管理页上，原生“管理”按钮才能回到正确位置。
+          setActiveView('settings')
+          await withBridgeTimeout(runtimeBridge.openHarness(targetSessionId), ACTION_WATCHDOG_MS)
+          markFirstUseCompleted()
+        }
         // 先打开页面，再刷新可选状态，避免它抢占原生运行时锁。
         const openedKeepAliveRevision = ++keepAliveReadRevision.current
         void runtimeBridge.getKeepAliveState()
@@ -1642,17 +1647,12 @@ export function App() {
     })
   }, [notify, run])
 
-  const openExternalHarness = useCallback(() => {
-    if (settingsRestartTimer.current !== null) return
-    void run('harness-external-browser', async () => {
-      await runtimeBridge.openHarnessExternal()
-    }, t("已在系统浏览器中打开"))
-  }, [run])
+  const openExternalHarness = useCallback(() => openHarness(undefined, 'external'), [openHarness])
 
   /**
    * 系统浏览器清单只在进入该页面时读取。
    *
-   * 这是一次包管理查询，管理首页不需要它；读失败时隐藏选择器即可，
+   * 浏览器候选需要按包名复核，管理首页不需要它；读失败时隐藏选择器即可，
    * 「用系统浏览器打开」仍会按系统选择器工作，不阻断入口。
    */
   useEffect(() => {
@@ -2367,11 +2367,11 @@ export function App() {
         const page = settingsPageOf(activeView)
         if (page === null) return null
         /** 三级页的返回键回它的二级页；二级页照旧回设置首页。 */
-        const parentPage = SETTINGS_PAGE_META[page].parent
+        const parentPage = settingsParent(page, previousViewRef.current)
         const backTarget: AppView = parentPage === undefined ? 'settings' : SETTINGS_PAGE_META[parentPage].view
         return (
           <SettingsScreen
-            key={isSupportPage(page) || page === 'runtime-assistant' ? page : `${page}-${settingsReadStatus}`}
+            key={isWorkflowPage(page) ? 'automation-workspace' : isSupportPage(page) || page === 'runtime-assistant' ? page : `${page}-${settingsReadStatus}`}
             appLanguage={language ?? 'zh-CN'}
             currentSettings={settings}
             loadAppVersion={loadAppVersionForFeedback}
@@ -2419,7 +2419,24 @@ export function App() {
             onOpenRootEngine={() => openSettings('device-root')}
             onOpenShizuku={openShizuku}
             onOpenDeviceShell={() => openSettings('device-shizuku')}
-            onOpenSubpage={target => setActiveView(SETTINGS_PAGE_META[target].view)}
+            onOpenSubpage={target => {
+              const next = SETTINGS_PAGE_META[target].view
+              const fromCanvas = page === 'automation-recorder' && target === 'automation-editor'
+              const leavingEditor = page === 'automation-editor' && (target === 'automation-app' || target === 'automation-create')
+              if (!fromCanvas && !leavingEditor) return setActiveView(next)
+              // 已完成的画布和已关闭的编排页不应留在历史栈中，否则返回会打开空草稿。
+              if (previousViewRef.current === next) return backToView(next)
+              if (leavingEditor && target === 'automation-app') {
+                replaceViewEntry('settings-automation-library', previousViewRef.current)
+                activeViewRef.current = 'settings-automation-library'
+                setActiveView(next)
+              } else {
+                recordNavigation(activeViewRef.current, next)
+                activeViewRef.current = next
+                replaceViewEntry(next, previousViewRef.current)
+                setNavState({ view: next, dir: 'forward' })
+              }
+            }}
             onOpenShellView={() => setActiveView('terminal')}
             onReloadSettings={() => openSettings(page)}
             onRequestNotificationPermission={requestNotificationPermission}
@@ -2488,7 +2505,7 @@ export function App() {
         {/* 插件列表与导入页共享目录和筛选状态，由插件页自行管理视图切换。 */}
         <main
           className="app-main"
-          key={isPluginView(activeView) ? 'plugins' : activeView}
+          key={isPluginView(activeView) ? 'plugins' : isWorkflowPage(settingsPageOf(activeView)) ? 'automation-workspace' : activeView}
           data-nav-dir={navDir}
         >
           {screen}

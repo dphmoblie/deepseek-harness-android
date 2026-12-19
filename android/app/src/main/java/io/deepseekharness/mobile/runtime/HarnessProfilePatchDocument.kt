@@ -36,7 +36,7 @@ import java.security.MessageDigest
  * `Configuration for "llm-pi-ai" is overridden by a home patch or command-line overlay` 并拒绝保存。
  *
  * 迁到 `profiles/web/cordis.patch.yml` 后：
- * - `--patch`（`launcher-providers.patch.json`）只保留 `sandbox` 运行器覆盖；
+ * - `--patch`（`launcher-providers.patch.json`）保留沙箱运行器和未自定义时的工作区目录，不写模型配置；
  * - `~/.dsh/cordis.patch.yml` 若遗留了 `llm-pi-ai.config`（手动编写、AI 代写或桌面迁移），启动前会先
  *   无损迁入 `profiles/web/cordis.patch.yml`，再从 home 补丁仅剥离 `llm-pi-ai` 的 `config` 键（保留其它条目、
  *   `disabled` 开关与 `!!js` 标签）；
@@ -410,6 +410,17 @@ internal object HarnessProfilePatchDocument {
         val updatedEntries = upsertLlmPiAiConfig(existingEntries, mergedConfig)
         val rendered = renderEntries(updatedEntries)
         return PreservedMergeOutcome(yamlText = rendered, changed = rendered != (existingText ?: ""))
+    }
+
+    /** 访客没有桌面文档目录查询工具。只给未配置的控制器提供默认值，避免整段覆盖用户配置。 */
+    fun defaultWorkspaceOverlay(profile: String?, home: String?): JSONObject? {
+        for (text in listOf(profile, home)) {
+            val entries = parseEntries(text) ?: return null
+            if (entries.any { it["id"] == "workspace-controller" && it.containsKey("config") }) return null
+        }
+        return JSONObject().put("id", "workspace-controller").put(
+            "config", JSONObject().put("documentsDirectory", "/${RuntimePreservePolicy.DEFAULT_WORKSPACE_ROOT}"),
+        )
     }
 
     private fun parseEntries(text: String?): List<Map<*, *>>? {

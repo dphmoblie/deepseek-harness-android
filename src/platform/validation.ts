@@ -1717,7 +1717,11 @@ export function validateAccessibilityAutomationRuns(value: unknown): Accessibili
   if (!Array.isArray(state.runs) || !Array.isArray(state.blocked)) throw new Error('自动化运行记录格式无效')
   if (!Number.isSafeInteger(state.limit) || (state.limit as number) < 0) throw new Error('自动化运行记录上限无效')
   if (!Number.isSafeInteger(state.dropped) || (state.dropped as number) < 0) throw new Error('自动化运行记录丢弃计数无效')
+  if (state.nowElapsedMs !== undefined && (!Number.isSafeInteger(state.nowElapsedMs) || (state.nowElapsedMs as number) < 0)) {
+    throw new Error('自动化运行记录时钟无效')
+  }
   return {
+    ...(state.nowElapsedMs === undefined ? {} : { nowElapsedMs: state.nowElapsedMs as number }),
     connected: state.connected,
     limit: state.limit as number,
     dropped: state.dropped as number,

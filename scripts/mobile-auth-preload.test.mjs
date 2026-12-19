@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { runInNewContext } from 'node:vm'
 import { spawn } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
@@ -204,8 +206,8 @@ describe('mobile Harness authentication preload', () => {
     const handoff = await request(port, undefined, `/?dshMobileToken=${BROWSER_TOKEN}`)
     assert.equal(handoff.status, 302)
     // 绝对地址：部分浏览器不认相对 Location（实测「地址栏跳了、页面不加载」）。
-    assert.equal(handoff.headers.location, `http://127.0.0.1:${port}/?token=${DSH_TOKEN}`)
-    // 原始地址里的两枚交接参数都必须删除，且不能经 Referer 外泄。
+    assert.equal(handoff.headers.location, `http://127.0.0.1:${port}/__dsh/browser/continue?token=${DSH_TOKEN}`)
+    // 应用交接参数必须删除，且不能经 Referer 外泄。
     assert.doesNotMatch(handoff.headers.location, /dshMobileToken/u)
     assert.equal(handoff.headers['referrer-policy'], 'no-referrer')
     // 只种浏览器专用那一枚，而且不带分钟数：有效性由令牌本身（每次启动重生成）决定。
@@ -231,9 +233,35 @@ describe('mobile Harness authentication preload', () => {
       `/?dshMobileToken=${BROWSER_TOKEN}&token=${NATIVE_DSH_TOKEN}`,
     )
     assert.equal(handoff.status, 302)
-    assert.equal(handoff.headers.location, `http://127.0.0.1:${port}/?token=${NATIVE_DSH_TOKEN}`)
+    assert.equal(handoff.headers.location, `http://127.0.0.1:${port}/__dsh/browser/continue?token=${NATIVE_DSH_TOKEN}`)
     assert.doesNotMatch(handoff.headers.location, /dshMobileToken/u)
     assert.equal((handoff.headers.location.match(/[?&]token=/gu) ?? []).length, 1)
+  })
+
+  it('同站中间页保留会话片段，拒绝无凭据、重复参数和任意跳转', async () => {
+    const first = await request(port, undefined, `/?dshMobileToken=${BROWSER_TOKEN}&token=${NATIVE_DSH_TOKEN}&next=bad`)
+    const next = new URL(first.headers.location)
+    const path = next.pathname + next.search
+    const cookie = first.headers['set-cookie'][0].split(';')[0]
+    assert.equal((await request(port, undefined, `/?dshMobileToken=${BROWSER_TOKEN}&dshMobileToken=${BROWSER_TOKEN}`)).status, 403)
+    const denied = await request(port, undefined, path)
+    assert.equal(denied.status, 403)
+    assert.match(denied.body, /Cookie/u)
+    assert.equal(denied.headers['www-authenticate'], undefined)
+    assert.equal((await request(port, undefined, path, 'GET', `dsh_browser_session=${TOKEN}`)).status, 403)
+    assert.equal((await request(port, undefined, path + '&next=bad', 'GET', cookie)).status, 403)
+    const page = await request(port, undefined, path, 'GET', cookie)
+    assert.equal(page.status, 200)
+    assert.equal(page.headers['referrer-policy'], 'no-referrer')
+    assert.equal(page.headers['cache-control'], 'no-store')
+    for (const secret of [BROWSER_TOKEN, NATIVE_DSH_TOKEN]) assert.ok(!page.body.includes(secret))
+    const script = /<script>([^<]+)<\/script>/u.exec(page.body)[1]
+    const hash = createHash('sha256').update(script).digest('base64')
+    assert.ok(page.headers['content-security-policy'].includes(`'sha256-${hash}'`))
+    let target
+    const hashPart = '#dshMobileSession=session-test'
+    runInNewContext(script, { location: { search: next.search, hash: hashPart, replace: url => { target = url } } })
+    assert.equal(target, `/?token=${NATIVE_DSH_TOKEN}${hashPart}`)
   })
 
   it('rejects malformed or duplicate dsh handoff tokens with an actionable page', async () => {

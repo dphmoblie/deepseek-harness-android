@@ -108,7 +108,8 @@ test('buildSandboxOverlayPatch 与原生 RuntimeSandboxRunner 的插件 id 和�
     'utf8',
   )
   const patch = buildSandboxOverlayPatch()
-  assert.equal(patch.length, 1)
+  assert.equal(patch.length, 2)
+  assert.deepEqual(patch[1], { id: 'workspace-controller', config: { documentsDirectory: '/root/1' } })
   assert.equal(patch[0].id, 'sandbox')
   assert.match(kotlin, /const val PLUGIN_ID = "sandbox"/u)
   assert.deepEqual(patch[0].config.runnerCommand, ['/bin/sh', '/root/.dsh-mobile/sandbox-runner.sh'])

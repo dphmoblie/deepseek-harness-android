@@ -1,11 +1,12 @@
 import { t } from '../../i18n'
-import { SETTINGS_PAGE_META, type SettingsPage } from '../../settingsDirectory'
+import { prevViewFromHistoryState, settingsParent } from '../../viewHistory'
+import { SETTINGS_PAGE_META, isWorkflowPage, type SettingsPage } from '../../settingsDirectory'
 import type { ReactNode } from 'react'
 import { ArrowLeft, ChevronRight, Loader2 } from 'lucide-react'
 import type { SettingsScreenProps } from './settingsTypes'
 
 /**
- * 二级页里的三级页入口行。
+ * 设置目录下一级页面的入口行。
  *
  * 与设置首页共用 `management-row` 这一套行样式与文案：标题、说明直接取
  * `SETTINGS_PAGE_META`，所以入口上写的字和点进去那页的标题永远是同一句。
@@ -26,7 +27,7 @@ export function SettingsPageRow({ icon, page, onOpen }: { icon: ReactNode; page:
 }
 
 export function SettingsPageFrame({ page, busy, onBack, children }: Pick<SettingsScreenProps, 'page' | 'busy' | 'onBack'> & { children: ReactNode }) {
-  const parentPage = SETTINGS_PAGE_META[page].parent
+  const parentPage = settingsParent(page, prevViewFromHistoryState(window.history.state))
   const headingEyebrow = parentPage === undefined
     ? t("设置")
     : `${t("设置")} / ${t(SETTINGS_PAGE_META[parentPage].title)}`
@@ -57,7 +58,7 @@ export function SettingsPageFrame({ page, busy, onBack, children }: Pick<Setting
         * 看起来就像一直在报错）。回车留给输入法收候选；页面上也没有保存按钮，
         * 写盘只发生在离开这一页或切到后台时。
         */}
-      <form className="settings-form" onKeyDown={event => {
+      <form className={isWorkflowPage(page) ? 'settings-form workflow-settings' : 'settings-form'} onKeyDown={event => {
         if (event.key !== 'Enter') return
         const target = event.target as HTMLElement
         if (target.tagName === 'TEXTAREA' || target.tagName === 'BUTTON') return

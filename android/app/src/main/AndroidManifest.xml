@@ -64,7 +64,11 @@
         <intent>
             <action android:name="android.settings.MANAGE_DEFAULT_APPS_SETTINGS" />
         </intent>
-        <!-- 「用外部浏览器打开 Harness」需要列出可用浏览器；只查询能处理网页的 Activity。 -->
+        <!-- 「用外部浏览器打开 Harness」需要列出可用浏览器；只查询浏览器类别和网页处理入口。 -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_BROWSER" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.BROWSABLE" />

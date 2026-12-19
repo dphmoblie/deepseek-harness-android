@@ -156,3 +156,126 @@
   background: var(--surface-muted);
   font-size: 13px;
 }
+/* 工作台共享外层滚动区，避免在宽屏分成两列或在卡片内部再次滚动。 */
+.settings-form.workflow-settings {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  max-width: 860px;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+.settings-form.workflow-settings > .settings-subsection {
+  max-height: none;
+  overflow: visible;
+}
+.workflow-panel, .workflow-panel fieldset, .workflow-panel .field,
+.workflow-panel select, .workflow-panel input, .workflow-panel textarea,
+.workflow-panel .button, .workflow-panel .workflow-chip {
+  min-width: 0;
+  max-width: 100%;
+}
+.workflow-panel fieldset { margin: 0; }
+.workflow-panel .field textarea {
+  width: 100%;
+  min-height: 68px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+  color: var(--ink);
+  font: inherit;
+  font-size: 1rem;
+  resize: vertical;
+}
+.workflow-panel .field textarea:focus { border-color: var(--blue); background: var(--surface); }
+.workflow-panel .workflow-canvas button.workflow-chip { min-height: 38px; min-width: 44px; }
+.workflow-mask { overflow: hidden; }
+.workflow-panel .button, .workflow-panel .workflow-chip { white-space: normal; overflow-wrap: anywhere; }
+.workflow-panel input[type='checkbox'] { accent-color: var(--blue); flex: none; }
+.workflow-panel label:not(.field) { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; }
+.workflow-panel [role='alert'], .workflow-panel [aria-invalid='true'] { color: var(--red-text); border-color: var(--danger-line); }
+.workflow-master .button-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.workflow-master .button-row .button { min-width: 0; padding: 8px 6px; }
+.workflow-master .button-row .button:last-child {
+  grid-column: 1 / -1;
+  background: var(--red-soft);
+  color: var(--red-text);
+  border-color: var(--danger-line);
+}
+.workflow-entries { display: flex; flex-direction: column; gap: 10px; }
+.workflow-panel .management-row {
+  padding: 15px 14px;
+  min-height: 80px;
+  background: var(--card-color, var(--surface-sunken));
+  color: var(--card-ink, var(--ink));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+  .workflow-panel .management-row {
+    background: color-mix(in srgb, var(--card-color, var(--surface-sunken)) var(--card-opacity, 86%), transparent);
+  }
+}
+.workflow-entries .management-row:last-child { min-height: 62px; }
+.workflow-entries .management-row:first-of-type .management-icon { background: var(--blue); color: var(--on-blue, var(--on-accent)); }
+.workflow-entries .management-row .management-copy strong { font-size: 0.95rem; }
+.workflow-panel .management-row:active { background: var(--surface-hover); }
+.workflow-settings [data-testid='automation-run-list'] li,
+.workflow-settings [data-testid='automation-blocked-reasons'] li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  padding: 10px 0;
+  line-height: 1.5;
+  border-bottom: 1px solid var(--line);
+}
+.workflow-settings [data-testid='automation-run-list'] li > :first-child { font-variant-numeric: tabular-nums; color: var(--blue); }
+.workflow-options { border-top: 1px solid var(--line); }
+.workflow-options > summary { cursor: pointer; color: var(--blue); padding: 12px 0; font-size: 14px; }
+.workflow-options > :not(summary) { margin: 0 0 10px; }
+.workflow-queue-item { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px; }
+.workflow-queue-item > label { min-height: 42px; }
+.workflow-review { display: flex; flex-direction: column; gap: 12px; text-align: left; overscroll-behavior: contain; }
+.workflow-review h2 { padding-right: 28px; font-size: 18px; }
+.workflow-review .workflow-item-card { flex-shrink: 0; }
+.workflow-review .dialog-close { z-index: 1; }
+.workflow-review .workflow-actions-row { min-height: 0; flex-shrink: 0; }
+.workflow-canvas .workflow-chip[aria-pressed='true'], .workflow-panel button[aria-pressed='true'] { border-color: var(--blue); color: var(--blue); }
+.workflow-viewport { overflow: auto; max-height: 58vh; padding: 32px; border-radius: var(--radius-control); background: var(--terminal-bg); overscroll-behavior: contain; }
+.workflow-frame { position: relative; isolation: isolate; margin: 0 auto; touch-action: none; user-select: none; }
+.workflow-frame > img { width: 100%; display: block; pointer-events: none; }
+.workflow-rect { position: absolute; border: 2px solid #66e5ed; outline: 1px solid #122638; cursor: move; }
+.workflow-handle { position: absolute; width: 32px; height: 32px; border: 0; padding: 0; background: transparent; touch-action: none; }
+.workflow-handle::after { content: ''; display: block; width: 15px; height: 15px; margin: auto; border-radius: 5px; background: #66e5ed; box-shadow: 0 0 0 2px #142435; }
+.workflow-handle[aria-pressed='true']::after { background: #ffd379; }
+.workflow-handle.nw, .workflow-handle.ne { bottom: 100%; }
+.workflow-handle.sw, .workflow-handle.se { top: 100%; }
+.workflow-handle.nw, .workflow-handle.sw { right: 100%; }
+.workflow-handle.ne, .workflow-handle.se { left: 100%; }
+.workflow-crosshair { position: absolute; pointer-events: none; transform: translate(-50%, -50%); color: #ffd379; filter: drop-shadow(0 1px 1px #142435); }
+.workflow-mask { display: block; width: 100%; height: auto; margin-inline: auto; background: var(--surface-sunken); touch-action: none; user-select: none; cursor: crosshair; }
+.workflow-patch-preview {
+  margin: 0;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+}
+.workflow-patch-preview figcaption { font-size: 11px; color: var(--card-muted, var(--muted)); }
+.workflow-patch-preview img { max-width: 100%; max-height: 120px; object-fit: contain; display: block; }
+@media (max-width: 640px) {
+  .workflow-settings .section-title-action > .settings-inline-actions { grid-column: 2; justify-self: start; margin-top: 8px; }
+}
+@media (min-width: 720px) {
+  .workflow-entries { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workflow-entries > :last-child, .workflow-entries > .workflow-notice-banner { grid-column: 1 / -1; }
+  .workflow-viewport { width: 100%; max-width: 460px; margin: 0 auto; }
+  .workflow-master .button-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .workflow-master .button-row .button:last-child { grid-column: auto; }
+}

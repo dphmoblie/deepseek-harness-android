@@ -69,5 +69,7 @@ describe('外壳视图历史', () => {
     expect(navDirectionOf('plugins-import', 'versions')).toBe('forward')
     expect(navDirectionOf('versions', 'versions-runtime')).toBe('forward')
     expect(navDirectionOf('versions-runtime', 'versions')).toBe('back')
+    expect(navDirectionOf('settings-automation-app', 'settings-automation-editor')).toBe('forward')
+    expect(navDirectionOf('settings-automation-editor', 'settings-automation-app')).toBe('back')
   })
 })

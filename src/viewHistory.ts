@@ -1,4 +1,4 @@
-import { APP_VIEWS, SETTINGS_PAGE_META, settingsPageOf, type AppView } from './settingsDirectory'
+import { APP_VIEWS, SETTINGS_PAGE_META, settingsPageOf, settingsPath, type AppView, type SettingsPage } from './settingsDirectory'
 
 /** 仅用于恢复有未保存输入的页面；旧版或来源不明的历史记录可能没有位置。 */
 export function historyIndex(state: unknown): number | null {
@@ -87,13 +87,20 @@ export function replaceViewEntry(view: AppView, prev: AppView | null = null): vo
   window.history.replaceState(viewEntry(view, prev, index), '', viewAddress(view))
 }
 
+/** 重新框选与新建编排是跨分支入口；返回时只允许回到这两种已知来源。 */
+export function settingsParent(page: SettingsPage, previous: AppView | null): SettingsPage | undefined {
+  if (page === 'automation-recorder' && previous === 'settings-automation-editor') return 'automation-editor'
+  if (page === 'automation-editor' && previous === 'settings-automation-create') return 'automation-create'
+  return SETTINGS_PAGE_META[page].parent
+}
+
 export type NavDirection = 'none' | 'tab' | 'forward' | 'back'
 
 function viewDepth(view: AppView): number {
   if (view === 'conversation' || view === 'plugins' || view === 'settings') return 0
   if (view === 'environment') return 2
   const page = settingsPageOf(view)
-  if (page !== null) return SETTINGS_PAGE_META[page].parent === undefined ? 1 : 2
+  if (page !== null) return settingsPath(page).length
   return 1
 }
 

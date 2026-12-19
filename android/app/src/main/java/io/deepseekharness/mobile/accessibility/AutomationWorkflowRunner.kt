@@ -35,71 +35,250 @@ internal val workflowActivityLock = Any()
 
 internal fun workflowBusy(): Nothing = throw AutomationWorkflowException("AUTOMATION_WORKFLOW_BUSY", "已有工作流正在录制或回放")
 
+internal fun requireWorkflowMaster(app: Context) {
+    val runtime = DeepSeekAccessibilityService.current()?.currentAutomationRuntime() ?: AutomationControlStore.runtime(app)
+    checkWorkflowMaster(runtime)
+}
+
+internal fun checkWorkflowMaster(runtime: AutomationRuntime) {
+    if (runtime != AutomationRuntime.RUNNING) {
+        throw AutomationWorkflowException("AUTOMATION_MASTER_DISABLED", "自动化总开关未处于运行中")
+    }
+}
+
+internal fun requireWorkflowAccess(app: Context, packageName: String) {
+    requireWorkflowMaster(app)
+    checkWorkflowPackage(AccessibilityAppConfigStore.isPaused(app, packageName)) {
+        packageName != app.packageName && AccessibilityAutomationStore.packageAllowed(app, packageName)
+    }
+}
+
+internal fun checkWorkflowPackage(paused: Boolean, allowed: () -> Boolean) {
+    if (paused) {
+        throw AutomationWorkflowException("AUTOMATION_APP_PAUSED", "该应用的自动化已暂停")
+    }
+    if (!allowed()) {
+        throw AutomationWorkflowException("AUTOMATION_APP_NOT_ALLOWED", "目标应用不在自动化授权范围内")
+    }
+}
+
 internal object AutomationWorkflowRunner {
-    private class Run(val id: String, val startedAtMs: Long, val startFromStepIndex: Int) {
+    private class Run(val app: Context, val plan: WorkflowQueuePlan, val startFromStepIndex: Int, val recoverySessionId: String?) {
+        var notifiedRecovery: String? = null
+        val runId = java.util.UUID.randomUUID().toString()
+        val startedAtMs = System.currentTimeMillis()
         val control = WorkflowExecutionControl()
         val outcomes = linkedMapOf<Int, WorkflowStepOutcome>()
+        var item = plan.first
+        var index = 0
+        var homing = false
+        var session: SurfaceSession? = null
         var result: WorkflowExecutionResult? = null
         var finishedAtMs: Long? = null
+        val recovered = mutableMapOf<Pair<String, String>, String>()
     }
 
     private val worker = Executors.newSingleThreadExecutor()
     private var current: Run? = null
+    private var canvas: WorkflowExecutionControl? = null
 
-    fun isRunning() = synchronized(workflowActivityLock) { current?.let { it.result == null } == true }
+    fun isRunning() = synchronized(workflowActivityLock) { WorkflowDraftRelay.isBusy() || canvas != null || current?.let { it.result == null } == true }
 
-    fun start(context: Context, workflowId: String, showOverlay: Boolean = false, startFromStepIndex: Int = 0): JSONObject {
-        val app = context.applicationContext
-        val store = AutomationWorkflowPreferences.from(app)
-        val workflow = AutomationWorkflowStore.get(store, workflowId) ?: AutomationWorkflowStore.missing()
-        if (!workflow.enabled || startFromStepIndex !in workflow.steps.indices) workflowInvalid("运行起点或启用状态")
+    fun start(context: Context, workflowId: String, showOverlay: Boolean = false, startFromStepIndex: Int = 0,
+              external: Boolean = false, recoverySessionId: String? = null) =
+        begin(context, workflowId, null, showOverlay, startFromStepIndex, external, recoverySessionId)
+
+    fun startQueue(context: Context, packageName: String, showOverlay: Boolean = false, external: Boolean = false, recoverySessionId: String? = null) =
+        begin(context, null, packageName, showOverlay, 0, external, recoverySessionId)
+
+    private fun begin(context: Context, id: String?, pkg: String?, overlay: Boolean, start: Int, external: Boolean, recoverySessionId: String?): JSONObject =
         synchronized(workflowActivityLock) {
             if (isRunning() || VirtualScreenWorkflowRecorder.isBusy()) workflowBusy()
-            val run = Run(workflowId, System.currentTimeMillis(), startFromStepIndex)
-            current = run
-            worker.execute {
-                val result = WorkflowExecutionEngine(AndroidWorkflowHost(app, showOverlay, run.control)).run(workflow, run.control, startFromStepIndex) {
-                    synchronized(workflowActivityLock) { run.outcomes[it.stepIndex] = it }
-                }
-                val finishedAt = System.currentTimeMillis()
-                val saved = runCatching { AutomationWorkflowStore.updateRunOutcome(store, workflowId, result.status, finishedAt) }
-                runCatching {
-                    PrivateAuditLog(app).record(AuditEvent.AUTOMATION_WORKFLOW_RUN, when (result.status) {
-                        "completed" -> AuditResult.SUCCEEDED
-                        "cancelled" -> AuditResult.CANCELLED
-                        else -> AuditResult.FAILED
-                    }, "AUTOMATION_WORKFLOW_RUN_${result.status.uppercase(java.util.Locale.ROOT)}")
-                }
-                synchronized(workflowActivityLock) {
-                    run.finishedAtMs = finishedAt
-                    run.result = if (saved.getOrDefault(false).not() && result.errorCode == null) result.copy(
-                        errorCode = "AUTOMATION_WORKFLOW_STORAGE_FAILED", errorMessage = "无法保存工作流运行结果",
-                    ) else result
-                }
+            val app = context.applicationContext
+            val store = AutomationWorkflowPreferences.from(app)
+            val plan = synchronized(AutomationWorkflowStore.lock) {
+                val snapshot = WorkflowQueuePlan.load(store, id, pkg, external)
+                if (start !in snapshot.first.steps.indices) workflowInvalid("运行起点")
+                requireWorkflowAccess(app, snapshot.first.packageName)
+                WorkflowFiles.pinned.addAll(snapshot.all.flatMap { it.imageNames() })
+                snapshot
             }
-            return snapshotJson()
+            // 应用内运行不猜测收件会话。没有本次授权时仍可纯本地运行，不进入无人接收的等待。
+            fun local(flow: AutomationWorkflow) = if (flow.harnessCallable && (external || recoverySessionId != null) &&
+                plan.config?.harnessCallable != false) flow else flow.withoutAiRecovery()
+            val run = Run(app, plan.copy(items = plan.items.map(::local), homing = plan.homing?.let(::local)), start, recoverySessionId)
+            current = run
+            run.control.onRecovered = { step ->
+                synchronized(workflowActivityLock) { run.recovered[run.item.id to step] = run.item.revision }
+            }
+            worker.execute { execute(run, store, overlay) }
+            if (external) externalState() else snapshotJson()
+        }
+
+    private fun execute(run: Run, store: AutomationWorkflowStorage, overlay: Boolean) {
+        val host = AndroidWorkflowHost(run.app, overlay, run.control)
+        var saved = true
+        val result = try {
+            WorkflowQueueExecutor(host, run.control).execute(run.plan, run.startFromStepIndex,
+                entered = { index, flow, home, session ->
+                    synchronized(workflowActivityLock) {
+                        run.item = flow
+                        run.session = session
+                        run.index = index
+                        run.homing = home
+                        run.outcomes.clear()
+                    }
+                }, outcome = { step ->
+                    synchronized(workflowActivityLock) {
+                        run.outcomes.remove(step.stepIndex)
+                        run.outcomes[step.stepIndex] = step
+                    }
+                }, finished = { flow, status ->
+                    if (!runCatching { AutomationWorkflowStore.updateRunOutcome(store, flow.id, status.status, System.currentTimeMillis()) }
+                            .getOrDefault(false)) saved = false
+                })
+        } catch (_: WorkflowCancelled) {
+            WorkflowExecutionResult("cancelled")
+        } catch (failure: AutomationWorkflowException) {
+            WorkflowExecutionResult("failed", failure.code, failure.message)
+        } catch (_: Exception) {
+            WorkflowExecutionResult("failed", "AUTOMATION_WORKFLOW_ACTION_FAILED", "工作流动作执行失败")
+        }
+        runCatching {
+            PrivateAuditLog(run.app).record(AuditEvent.AUTOMATION_WORKFLOW_RUN, when (result.status) {
+                "completed" -> AuditResult.SUCCEEDED
+                "cancelled" -> AuditResult.CANCELLED
+                else -> AuditResult.FAILED
+            }, "AUTOMATION_WORKFLOW_RUN_${result.status.uppercase(java.util.Locale.ROOT)}")
+        }
+        synchronized(AutomationWorkflowStore.lock) { WorkflowFiles.pinned.clear() }
+        synchronized(workflowActivityLock) {
+            run.finishedAtMs = System.currentTimeMillis()
+            run.result = if (!saved && result.errorCode == null) result.copy(
+                errorCode = "AUTOMATION_WORKFLOW_STORAGE_FAILED", errorMessage = "无法保存工作流运行结果",
+            ) else result
         }
     }
 
-    fun pause() = change(WorkflowExecutionControl::pause)
-    fun resume() = change(WorkflowExecutionControl::resume)
-    fun stop() = change(WorkflowExecutionControl::stop)
+    fun <T> canvasAction(app: Context, pkg: String, action: (WorkflowExecutionControl) -> T): T {
+        val control = synchronized(workflowActivityLock) {
+            if (isRunning() || VirtualScreenWorkflowRecorder.isBusy()) workflowBusy()
+            requireWorkflowAccess(app, pkg)
+            WorkflowExecutionControl().also { canvas = it }
+        }
+        return try { action(control) } finally { synchronized(workflowActivityLock) { canvas = null } }
+    }
+
+    fun pause() = synchronized(workflowActivityLock) {
+        // 画布没有单独的恢复句柄；暂停时取消单步，不能让其永久占住运行闸门。
+        canvas?.stop()
+        current?.takeIf { it.result == null }?.control?.pause()
+        snapshotJson()
+    }
+    fun resume() = change {
+        current?.takeIf { run -> run.result == null }?.let { run -> requireWorkflowAccess(run.app, run.item.packageName) }
+        it.resume()
+    }
+    fun stop() = change { it.stop() }
+    fun skipCurrentWorkflowInQueue(): JSONObject = synchronized(workflowActivityLock) {
+        val run = current?.takeIf { it.result == null && it.plan.config != null && !it.control.cancelled } ?: workflowInvalid("当前队列")
+        requireWorkflowAccess(run.app, run.item.packageName)
+        run.control.skip()
+        snapshotJson()
+    }
     private fun change(operation: (WorkflowExecutionControl) -> Unit): JSONObject = synchronized(workflowActivityLock) {
         current?.takeIf { it.result == null }?.let { operation(it.control) }
+        canvas?.let(operation)
         snapshotJson()
+    }
+
+    // 接手动作复用原有设备桥及其权限检查，每一步都要等本地扫描确认后再放行下一步。
+    fun beginRecoveryAction(command: String, param: String): WorkflowRecovery? = synchronized(workflowActivityLock) {
+        val run = current?.takeIf { it.result == null } ?: return@synchronized null
+        val virtual = command == "virtualScreenAction"
+        val request = runCatching { JSONObject(param) }.getOrNull()
+        if (virtual && request?.optString("action") in setOf("tree", "state", "observe")) return@synchronized null
+        val flow = run.item
+        val recovery = run.control.recovery ?: run {
+            if (flow.hasAiRecovery() && virtual == (flow.surface == "virtual_screen")) workflowBusy()
+            return@synchronized null
+        }
+        requireWorkflowAccess(run.app, flow.packageName)
+        val validTarget = if (virtual) flow.surface == "virtual_screen" && request?.optString("sessionId") == run.session?.sessionId &&
+            request?.optString("action") in setOf("tap", "long_press", "swipe", "text", "back", "node_click", "node_long_click", "node_scroll")
+        else flow.surface == "main_screen" && command == "accessibilityAction" && request?.optString("packageName") == flow.packageName
+        if (!validTarget || !externallyAllowed(run) || run.control.paused || run.control.cancelled ||
+            virtual && VirtualScreenService.current?.state()?.let { state ->
+                state.optString("sessionId") == run.session?.sessionId &&
+                    state.optString("targetPackage", state.optString("packageName")) == flow.packageName
+            } != true) {
+            throw AutomationWorkflowException("AUTOMATION_RECOVERY_DENIED", "当前工作流未授权此接手动作")
+        }
+        recovery.beginAction()
+        recovery
+    }
+
+    fun patchRevision(flow: AutomationWorkflow, step: String): String = synchronized(workflowActivityLock) {
+        val run = current?.takeIf { it.item.packageName == flow.packageName && !it.control.cancelled }
+            ?: workflowInvalid("接手记录")
+        run.recovered[flow.id to step] ?: workflowInvalid("尚未命中接手后的下游锚点")
+    }
+
+    private fun externallyAllowed(run: Run): Boolean {
+        val store = AutomationWorkflowPreferences.from(run.app)
+        val live = AutomationWorkflowStore.get(store, run.item.id) ?: return false
+        return run.item.harnessCallable && live.harnessCallable && live.packageName == run.item.packageName &&
+            (run.plan.config == null || run.plan.config.harnessCallable && AutomationWorkflowStore.getQueue(store, live.packageName).harnessCallable)
+    }
+
+    /** 本机发起的回放只通知用户本次明确选择的会话。人工模式在确认恢复之前不投递。 */
+    fun claimRecovery(): JSONObject? = synchronized(workflowActivityLock) {
+        val run = current?.takeIf { it.result == null && !it.control.paused && !it.control.cancelled } ?: return@synchronized null
+        val session = run.recoverySessionId ?: return@synchronized null
+        val recovery = run.control.recovery ?: return@synchronized null
+        if (run.notifiedRecovery == recovery.id || recovery.used >= recovery.limit || !externallyAllowed(run)) return@synchronized null
+        requireWorkflowAccess(run.app, run.item.packageName)
+        run.notifiedRecovery = recovery.id
+        workflowJson("pending" to true, "kind" to "recovery", "id" to recovery.id, "sessionId" to session)
+    }
+
+    fun externalState(stop: Boolean = false): JSONObject = synchronized(workflowActivityLock) {
+        val run = current ?: return@synchronized workflowJson("active" to false, "status" to "idle")
+        if (!externallyAllowed(run)) {
+            return@synchronized workflowJson("active" to false, "status" to "idle")
+        }
+        if (stop && run.result == null) run.control.stop()
+        if (!stop) requireWorkflowAccess(run.app, run.item.packageName)
+        snapshotJson().apply {
+            remove("steps")
+            remove("lastErrorMessage")
+            put("runId", run.runId)
+            put("packageName", run.item.packageName)
+            put("surface", run.item.surface)
+            put("aiRecoveryMode", run.control.recovery?.mode ?: run.item.aiRecoveryMode)
+            put("aiSavePatch", run.item.aiSavePatch)
+            put("recoveryId", run.control.recovery?.id ?: JSONObject.NULL)
+        }
     }
 
     fun snapshotJson(): JSONObject = synchronized(workflowActivityLock) {
         val run = current
         val last = run?.outcomes?.values?.lastOrNull()
-        workflowJson("active" to isRunning(), "workflowId" to run?.id, "status" to when {
+        val recovery = run?.control?.recovery
+        val active = run != null && run.result == null
+        workflowJson("active" to active, "workflowId" to run?.item?.id, "revision" to run?.item?.revision, "status" to when {
             run == null -> "idle"
             run.result != null -> run.result?.status
             run.control.cancelled -> "stopping"
             run.control.paused -> "paused"
+            recovery != null -> "waiting_ai"
             else -> "running"
         }, "startedAtMs" to run?.startedAtMs, "finishedAtMs" to run?.finishedAtMs,
             "startFromStepIndex" to run?.startFromStepIndex, "currentStepIndex" to last?.stepIndex,
+            "queueActive" to (active && run?.plan?.config != null), "queuePackageName" to run?.plan?.config?.packageName,
+            "queueTotal" to (run?.plan?.takeIf { it.config != null }?.items?.size ?: 0), "queueCurrentIndex" to (run?.index ?: 0),
+            "queueHomingActive" to (active && run?.homing == true), "waitingAi" to (recovery != null), "waitingAiStepId" to recovery?.stepId,
+            "waitingAiAnchorIds" to JSONArray(recovery?.anchorIds.orEmpty()), "aiStepsRemaining" to (recovery?.let { it.limit - it.used } ?: 0),
             "lastErrorCode" to (run?.result?.errorCode ?: last?.errorCode), "lastErrorMessage" to run?.result?.errorMessage,
             "steps" to JSONArray(run?.outcomes?.values.orEmpty().map {
                 workflowJson("stepIndex" to it.stepIndex, "stepId" to it.stepId, "status" to it.status, "matchedBy" to it.matchedBy,
@@ -108,14 +287,15 @@ internal object AutomationWorkflowRunner {
     }
 }
 
-private class AndroidWorkflowHost(
+internal class AndroidWorkflowHost(
     private val context: Context, private val showOverlay: Boolean, private val control: WorkflowExecutionControl,
+    private val existingOnly: Boolean = false,
 ) : WorkflowExecutionHost {
     private lateinit var targetPackage: String
 
     override fun prepareSurface(workflow: AutomationWorkflow): SurfaceSession {
         targetPackage = workflow.packageName
-        if (!allowed()) surfaceError("目标应用不在自动化授权范围内")
+        checkAccess()
         val deadline = nowMs() + 10_000
         if (workflow.surface == "main_screen") {
             val session = mainSession()
@@ -131,7 +311,7 @@ private class AndroidWorkflowHost(
         var state = VirtualScreenService.current?.state()
         if (state?.optBoolean("active") != true || packageOf(state) != targetPackage || showOverlay ||
             state.optString(VirtualScreenPolicy.VIRTUAL_FOREGROUND_PACKAGE_FIELD).let { it.isNotEmpty() && it != targetPackage }) {
-            if (state?.optBoolean("active") != true && !workflow.autoLoadOnStart) surfaceError("副屏尚未启动")
+            if (existingOnly || state?.optBoolean("active") != true && !workflow.autoLoadOnStart) surfaceError("副屏尚未启动")
             val result = VirtualScreenAgentStarter.start(context, workflowJson("packageName" to targetPackage,
                 "switchIfActive" to true, "showOverlay" to showOverlay, "waitReadyMs" to 10000).toString())
             if (!result.ok) surfaceError("无法启动或切换副屏目标应用")
@@ -152,6 +332,7 @@ private class AndroidWorkflowHost(
                         if (!launchApp(session, targetPackage, workflow.componentName)) surfaceError("无法打开指定副屏组件")
                         explicitLaunch = false
                     }
+                    if (existingOnly) return liveSurface(session)
                     if (runCatching { service.screenshot(session.sessionId, fromAi = false).isNotEmpty() }.getOrDefault(false)) {
                         return liveSurface(session)
                     }
@@ -161,30 +342,92 @@ private class AndroidWorkflowHost(
         surfaceError("副屏首帧未就绪")
     }
 
-    override fun liveSurface(session: SurfaceSession): SurfaceSession = if (session.displayId == 0) mainSession() else {
+    private fun checkAccess() {
+        control.checkpoint()
+        requireWorkflowAccess(context, targetPackage)
+    }
+
+    override fun liveSurface(session: SurfaceSession): SurfaceSession {
+        checkAccess()
+        if (session.displayId == 0) return mainSession()
+        val live = sessionOf(virtualService(session).state())
+        return live.takeIf { it.width > 0 && it.height > 0 } ?: session
+    }
+
+    fun bitmap(session: SurfaceSession, timeoutMs: Long): Bitmap? {
+        checkAccess()
+        if (session.displayId == 0) return mainScreenshot(timeoutMs)
         val service = virtualService(session)
-        val live = sessionOf(service.state())
-        live.takeIf { it.width > 0 && it.height > 0 } ?: session
+        if (!virtualWindowAllowed(session)) return null
+        val bytes = runCatching { service.screenshot(session.sessionId, fromAi = false) }.getOrNull() ?: return null
+        if (!virtualWindowAllowed(session)) return null
+        virtualService(session)
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }) ?: return null
+        // 统一采样和点击的坐标系；缓冲尺寸与显示一致时不重采样。
+        if (bitmap.width == session.width && bitmap.height == session.height) return bitmap
+        return try {
+            if (session.width <= 0 || session.height <= 0 || session.width.toLong() * session.height > 2_073_600) return null
+            Bitmap.createScaledBitmap(bitmap, session.width, session.height, true)
+        } finally { bitmap.recycle() }
     }
 
     override fun captureOcr(session: SurfaceSession): OcrRecognitionResult = captureOcr(session, 5_000)
+    override fun captureOcr(session: SurfaceSession, timeoutMs: Long) = sample(session, timeoutMs).use { it.ocr }
 
-    override fun captureOcr(session: SurfaceSession, timeoutMs: Long): OcrRecognitionResult {
-        val deadline = nowMs() + timeoutMs
-        val bitmap = if (session.displayId == 0) mainScreenshot(timeoutMs) else {
-            val service = virtualService(session)
-            if (!virtualWindowAllowed(session)) return OcrRecognitionResult(false, emptyList(), session.width, session.height,
-                MlKitVirtualScreenOcrEngine.ENGINE, "AUTOMATION_WORKFLOW_FRAME_PENDING")
-            runCatching {
-                val bytes = service.screenshot(session.sessionId, fromAi = false)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 })
-            }.getOrNull()
-        } ?: return OcrRecognitionResult(false, emptyList(), session.width, session.height, MlKitVirtualScreenOcrEngine.ENGINE,
-            if (session.displayId != 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "AUTOMATION_WORKFLOW_FRAME_PENDING" else null)
-        return try { MlKitVirtualScreenOcrEngine.recognize(bitmap, (deadline - nowMs()).coerceAtLeast(1)) } finally { bitmap.recycle() }
+    override fun sample(session: SurfaceSession, timeoutMs: Long): WorkflowSample = object : WorkflowSample {
+        private val deadline = nowMs() + timeoutMs
+        private val image = lazy { bitmap(session, timeoutMs) }
+        override val pixels by lazy { image.value?.workflowPixels() }
+        override val ocr by lazy {
+            image.value?.let { MlKitVirtualScreenOcrEngine.recognize(it, (deadline - nowMs()).coerceAtLeast(1)) }
+                ?: OcrRecognitionResult(false, emptyList(), session.width, session.height, MlKitVirtualScreenOcrEngine.ENGINE,
+                    if (session.displayId != 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "AUTOMATION_WORKFLOW_FRAME_PENDING" else null)
+        }
+        private val nodes by lazy { snapshotNodes(session) }
+        override fun probe(selector: WorkflowNodeSelector) = nodes.firstOrNull { it.first.matches(selector) }?.second
+        override fun close() { if (image.isInitialized()) image.value?.recycle() }
+    }
+
+    private fun WorkflowNodeSelector.matches(wanted: WorkflowNodeSelector) =
+        (wanted.viewId == null || wanted.viewId == viewId) && (wanted.text == null || wanted.text == text) &&
+        (wanted.textContains == null || text.orEmpty().contains(wanted.textContains)) &&
+        (wanted.desc == null || wanted.desc == desc) && (wanted.className == null || wanted.className == className)
+
+    private fun snapshotNodes(session: SurfaceSession): List<Pair<WorkflowNodeSelector, A11yActionOutcome>> {
+        val root = DeepSeekAccessibilityService.current()?.workflowRoot(session.displayId, targetPackage) ?: return emptyList()
+        val nodes = mutableListOf<Pair<WorkflowNodeSelector, A11yActionOutcome>>()
+        var remaining = 500
+        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            if (remaining-- <= 0 || depth > 32 || node.packageName?.toString() != targetPackage || node.isPassword) return
+            if (node.isVisibleToUser && node.isEnabled) {
+                val text = node.text?.toString().orEmpty().take(512)
+                val bounds = android.graphics.Rect().also(node::getBoundsInScreen)
+                nodes.add(WorkflowNodeSelector(node.viewIdResourceName, text, desc = node.contentDescription?.toString()?.take(512),
+                    className = node.className?.toString()) to A11yActionOutcome(true, text.take(200), bounds.centerX(), bounds.centerY()))
+            }
+            for (i in 0 until minOf(node.childCount, remaining.coerceAtLeast(0))) {
+                val child = node.getChild(i) ?: continue
+                try { visit(child, depth + 1) } finally { child.recycle() }
+            }
+        }
+        try { visit(root, 0) } finally { root.recycle() }
+        return nodes
+    }
+
+    private val templates = object : android.util.LruCache<String, WorkflowPixels>(2_000_000) {
+        override fun sizeOf(key: String, value: WorkflowPixels) = value.pixels.size
+    }
+    override fun template(name: String): WorkflowPixels? {
+        templates.get(name)?.let { return it }
+        val bytes = WorkflowFiles(context.filesDir).readImage(name) ?: return null
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        return try { bitmap.workflowPixels().also { templates.put(name, it) } } finally { bitmap.recycle() }
     }
 
     override fun performA11yAction(session: SurfaceSession, selector: WorkflowNodeSelector, action: String): A11yActionOutcome {
+        checkAccess()
         val service = DeepSeekAccessibilityService.current() ?: return A11yActionOutcome(false)
         if (session.displayId > 0) virtualService(session)
         val root = service.workflowRoot(session.displayId, targetPackage) ?: return A11yActionOutcome(false)
@@ -230,6 +473,7 @@ private class AndroidWorkflowHost(
             "durationMs" to durationMs.coerceIn(100, 2000))
 
     override fun injectText(session: SurfaceSession, text: String, submit: Boolean): Boolean {
+        checkAccess()
         if (session.displayId > 0) return virtualAction(session, "text", "text" to text, "submit" to submit)
         val service = DeepSeekAccessibilityService.current() ?: return false
         val root = service.workflowRoot(0, targetPackage) ?: return false
@@ -247,13 +491,15 @@ private class AndroidWorkflowHost(
     }
 
     override fun pressBack(session: SurfaceSession): Boolean {
+        checkAccess()
         if (session.displayId > 0) return virtualAction(session, "back")
         val service = DeepSeekAccessibilityService.current() ?: return false
         return mainReady(service) && service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
     }
 
     override fun launchApp(session: SurfaceSession, packageName: String, componentName: String?): Boolean {
-        if (packageName != targetPackage || !allowed()) return false
+        checkAccess()
+        if (packageName != targetPackage) return false
         if (session.displayId > 0) return if (componentName == null) virtualAction(session, "launch", "package" to packageName)
             else virtualAction(session, "launch", "component" to componentName)
         val launch = if (componentName != null) ComponentName.unflattenFromString(componentName)?.let { Intent(Intent.ACTION_MAIN).setComponent(it) }
@@ -274,7 +520,6 @@ private class AndroidWorkflowHost(
 
     override fun nowMs(): Long = SystemClock.elapsedRealtime()
 
-    private fun allowed() = targetPackage != context.packageName && AccessibilityAutomationStore.packageAllowed(context, targetPackage)
     private fun mainReady(service: DeepSeekAccessibilityService) = service.workflowRoot(0, targetPackage)?.let { it.recycle(); true } ?: false
 
     private fun mainSession(): SurfaceSession {
@@ -285,10 +530,11 @@ private class AndroidWorkflowHost(
     }
 
     private fun virtualService(session: SurfaceSession): VirtualScreenService {
+        checkAccess()
         control.checkpoint()
         val service = VirtualScreenService.current ?: surfaceError("副屏已结束")
         val state = service.state()
-        if (!allowed() || state.optString("sessionId") != session.sessionId || state.optInt("displayId") != session.displayId ||
+        if (state.optString("sessionId") != session.sessionId || state.optInt("displayId") != session.displayId ||
             packageOf(state) != targetPackage || !service.canObserve()) surfaceError("副屏目标或授权已变化")
         return service
     }
@@ -311,6 +557,7 @@ private class AndroidWorkflowHost(
     }
 
     private fun gesture(x: Int, y: Int, endX: Int, endY: Int, durationMs: Int): Boolean {
+        checkAccess()
         val service = DeepSeekAccessibilityService.current() ?: return false
         if (!mainReady(service)) return false
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()); if (x != endX || y != endY) lineTo(endX.toFloat(), endY.toFloat()) }

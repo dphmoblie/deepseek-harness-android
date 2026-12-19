@@ -1,7 +1,25 @@
+import { takeAutomationDisclaimerVersion } from '../accessibilityDisclaimer'
 import { validatePluginCatalog, validatePluginRequest } from './plugins'
 import { harnessVersionRequest, validateHarnessProgress, validateHarnessReleases, validateHarnessVersions, type HarnessProgress, type HarnessVersionOperation } from './harnessVersions'
 import { validateInstalledApplications, validateInstalledApplicationsPermission } from './installedApplications'
 import {
+  assertWorkflowDraftRequest, validateWorkflowDraft, type WorkflowDraftRequest,
+  templateName, workflowSessionId, validateWorkflowPreview,
+  assertAppQueue,
+  assertCropOptions,
+  assertPackageName,
+  assertPatchAction,
+  assertWorkflowRevision,
+  optionalWorkflowFlag,
+  validateAppQueue,
+  validateCanvasStep,
+  validateStaticFrame,
+  validateTemplateResult,
+  validateWorkflowRevisions,
+  validateWorkflowStep,
+  type AutomationAppQueueConfig,
+  type CropVirtualScreenTemplateOptions,
+  type WorkflowStep,
   assertAutomationWorkflowInput,
   assertRunAutomationWorkflowOptions,
   assertStartVirtualScreenRecordingOptions,
@@ -267,7 +285,7 @@ interface NativeRuntimePlugin {
   /** 用系统生物识别 / 锁屏密码重置验证密码；只清密码、保留白名单。 */
   resetAccessibilityPasswordWithBiometric(): Promise<unknown>
   /** 改自动化总开关；只接受四个受控动作名，未知取值原生侧拒收。 */
-  setAccessibilityAutomationRuntime(options: { action: AccessibilityAutomationAction }): Promise<unknown>
+  setAccessibilityAutomationRuntime(options: { action: AccessibilityAutomationAction; disclaimerVersion?: number }): Promise<unknown>
   /** 读自动化运行记录与拦截原因；仅在本次无障碍服务会话内有效。 */
   getAccessibilityAutomationRuns(options: { packageName?: string }): Promise<unknown>
   /** 读自动化可用包名汇总（白名单 + 已存规则 + 已存工作流 + 当前副屏应用）。 */
@@ -280,6 +298,19 @@ interface NativeRuntimePlugin {
   saveAutomationWorkflow(options: { mode: AutomationWorkflowWriteMode; workflow: AutomationWorkflow }): Promise<unknown>
   /** 删除工作流。 */
   deleteAutomationWorkflow(options: { workflowId: string }): Promise<unknown>
+  listAutomationWorkflowRevisions(options: { workflowId: string }): Promise<unknown>
+  rollbackAutomationWorkflowRevision(options: { workflowId: string; targetRevision: string }): Promise<unknown>
+  resolveAutomationWorkflowPatch(options: { workflowId: string; patchId: string; action: 'merge' | 'discard' }): Promise<unknown>
+  revertAutomationWorkflowPatch(options: { workflowId: string; revision: string }): Promise<unknown>
+  getAutomationAppQueue(options: { packageName: string }): Promise<unknown>
+  saveAutomationAppQueue(options: { config: AutomationAppQueueConfig }): Promise<unknown>
+  runAutomationAppQueue(options: { packageName: string; showOverlay?: boolean; recoverySessionId?: string }): Promise<unknown>
+  skipAutomationQueueCurrent(): Promise<unknown>
+  previewWorkflowTemplate(options: { workflowId: string; templateName: string }): Promise<unknown>
+  automationWorkflowDraft(options: WorkflowDraftRequest): Promise<unknown>
+  captureVirtualScreenStaticFrame(options: { packageName: string; startIfNeeded?: boolean }): Promise<unknown>
+  cropVirtualScreenTemplate(options: CropVirtualScreenTemplateOptions): Promise<unknown>
+  stepVirtualScreenCanvasAction(options: { packageName: string; sessionId: string; step: WorkflowStep; captureNextFrame?: boolean }): Promise<unknown>
   /** 启动副屏录制。 */
   startVirtualScreenRecording(options?: StartVirtualScreenRecordingOptions): Promise<unknown>
   /** 停止副屏录制并可选保存为工作流。 */
@@ -758,7 +789,9 @@ function createNativeBridge(): RuntimeBridge {
     // 未知动作名要走**被拒绝的 Promise**（同步抛出会绕过调用方的失败分支），所以先折进 `Promise.resolve()`。
     setAccessibilityAutomationRuntime: action => Promise.resolve()
       .then(() => assertAccessibilityAutomationAction(action))
-      .then(validated => NativeRuntime.setAccessibilityAutomationRuntime({ action: validated }))
+      .then(validated => NativeRuntime.setAccessibilityAutomationRuntime({ action: validated,
+        ...(validated === 'start' || validated === 'resume' ? { disclaimerVersion: takeAutomationDisclaimerVersion() } : {}),
+      }))
       .then(validateAccessibilityAutomationState),
     // 运行记录：包名留空即跨包读；给了包名先按同一套规则自检，避免把任意字符串递给原生。
     getAccessibilityAutomationRuns: packageName => Promise.resolve()
@@ -787,6 +820,38 @@ function createNativeBridge(): RuntimeBridge {
       .then(() => ({ workflowId: assertWorkflowId(workflowId) }))
       .then(payload => NativeRuntime.deleteAutomationWorkflow(payload))
       .then(validateAutomationWorkflowDeleteResult),
+    listAutomationWorkflowRevisions: async ({ workflowId }) => validateWorkflowRevisions(
+      await NativeRuntime.listAutomationWorkflowRevisions({ workflowId: assertWorkflowId(workflowId) })),
+    rollbackAutomationWorkflowRevision: async ({ workflowId, targetRevision }) => validateAutomationWorkflowSaveResult(
+      await NativeRuntime.rollbackAutomationWorkflowRevision({
+        workflowId: assertWorkflowId(workflowId), targetRevision: assertWorkflowRevision(targetRevision),
+      })),
+    resolveAutomationWorkflowPatch: async ({ workflowId, patchId, action }) => validateAutomationWorkflowSaveResult(
+      await NativeRuntime.resolveAutomationWorkflowPatch({
+        workflowId: assertWorkflowId(workflowId), patchId: assertWorkflowId(patchId), action: assertPatchAction(action),
+      })),
+    revertAutomationWorkflowPatch: async ({ workflowId, revision }) => validateAutomationWorkflowSaveResult(
+      await NativeRuntime.revertAutomationWorkflowPatch({ workflowId: assertWorkflowId(workflowId), revision: assertWorkflowRevision(revision) })),
+    getAutomationAppQueue: async ({ packageName }) => validateAppQueue(
+      await NativeRuntime.getAutomationAppQueue({ packageName: assertPackageName(packageName) })),
+    saveAutomationAppQueue: async ({ config }) => validateAppQueue(await NativeRuntime.saveAutomationAppQueue({ config: assertAppQueue(config) })),
+    runAutomationAppQueue: async ({ packageName, showOverlay, recoverySessionId }) => validateAutomationWorkflowRunState(
+      await NativeRuntime.runAutomationAppQueue({ packageName: assertPackageName(packageName), showOverlay: optionalWorkflowFlag(showOverlay),
+        ...(recoverySessionId === undefined ? {} : { recoverySessionId: workflowSessionId(recoverySessionId) }),
+      })),
+    skipAutomationQueueCurrent: async () => validateAutomationWorkflowRunState(await NativeRuntime.skipAutomationQueueCurrent()),
+    previewWorkflowTemplate: async options => validateWorkflowPreview(await NativeRuntime.previewWorkflowTemplate({
+      workflowId: assertWorkflowId(options.workflowId), templateName: templateName(options.templateName),
+    })),
+    automationWorkflowDraft: async options => validateWorkflowDraft(await NativeRuntime.automationWorkflowDraft(assertWorkflowDraftRequest(options))),
+    captureVirtualScreenStaticFrame: async ({ packageName, startIfNeeded }) => validateStaticFrame(
+      await NativeRuntime.captureVirtualScreenStaticFrame({ packageName: assertPackageName(packageName), startIfNeeded: optionalWorkflowFlag(startIfNeeded) })),
+    cropVirtualScreenTemplate: async options => validateTemplateResult(await NativeRuntime.cropVirtualScreenTemplate(assertCropOptions(options))),
+    stepVirtualScreenCanvasAction: async ({ packageName, sessionId, step, captureNextFrame }) => validateCanvasStep(
+      await NativeRuntime.stepVirtualScreenCanvasAction({
+        packageName: assertPackageName(packageName), sessionId: assertWorkflowId(sessionId),
+        step: validateWorkflowStep(step), captureNextFrame: optionalWorkflowFlag(captureNextFrame),
+      }), captureNextFrame !== false),
     startVirtualScreenRecording: options => Promise.resolve()
       .then(() => assertStartVirtualScreenRecordingOptions(options))
       .then(payload => NativeRuntime.startVirtualScreenRecording(payload))

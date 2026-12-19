@@ -45,6 +45,10 @@ import io.deepseekharness.mobile.capability.DeviceCapabilityPolicy
 import io.deepseekharness.mobile.accessibility.AccessibilityBiometricCodes
 import io.deepseekharness.mobile.accessibility.AccessibilityGuardException
 import io.deepseekharness.mobile.accessibility.AccessibilityPasswordStore
+import io.deepseekharness.mobile.accessibility.AutomationAppQueueConfig
+import io.deepseekharness.mobile.accessibility.AutomationControlAction
+import io.deepseekharness.mobile.accessibility.WorkflowCanvas
+import io.deepseekharness.mobile.accessibility.WorkflowDraftRelay
 import io.deepseekharness.mobile.accessibility.AutomationControlPolicy
 import io.deepseekharness.mobile.accessibility.AutomationControlStore
 import io.deepseekharness.mobile.accessibility.AutomationRuleEditor
@@ -1575,8 +1579,8 @@ class MobileRuntimePlugin : Plugin() {
      * 把当前 Harness 交给外置浏览器（完整能力，不是只读预览）。
      *
      * URL 带两枚本次运行周期的临时令牌：浏览器专用令牌负责通过应用预载的门，dsh 自己的
-     * 启动令牌负责通过 dsh 的浏览器认证门；Basic 密码绝不进入 URL。预载校验前一枚后把
-     * 两者同时删除并经 302 换成 HttpOnly Cookie，历史里只留下 `/`。dsh 令牌直接来自已经
+     * 启动令牌负责通过 dsh 的浏览器认证门；Basic 密码绝不进入 URL。预载先兑换浏览器凭据，
+     * 再由同站中间页交给 dsh 登录，最终跳回无令牌首页。dsh 令牌直接来自已经
      * 校验过的启动 URL，不能依赖预载从 stdout 猜测。回环地址让它出了设备即作废；没有令牌的
      * 同机请求仍然进不来。浏览器里点开的链接与网站由用户自行判断。
      */
@@ -3612,7 +3616,7 @@ class MobileRuntimePlugin : Plugin() {
      * 已保存的浏览器被卸载/禁用后回 `null`，让界面退回「每次询问系统选择器」，
      * 而不是留一个指向不存在应用的下拉项。
      *
-     * 一次包管理查询 + 至多 32 条结果，放在后台执行器上，避免占住串行桥线程。
+     * 按需查询浏览器并复核补充候选，至多返回 32 条结果，放在后台执行器上，避免占住串行桥线程。
      */
     @PluginMethod
     fun getExternalBrowsers(call: PluginCall) {
@@ -3697,9 +3701,27 @@ class MobileRuntimePlugin : Plugin() {
             val action = AutomationControlPolicy.actionFromName(raw)
                 ?: throw RuntimeFailure("ACCESSIBILITY_CONFIG_INVALID", "未知的自动化操作：$raw")
             audited(AuditEvent.ACCESSIBILITY_CONFIG) {
+                if (action == AutomationControlAction.START || action == AutomationControlAction.RESUME) {
+                    AutomationControlStore.acknowledge(context, call.data.opt("disclaimerVersion"))
+                }
                 // 服务连着就让服务改（它还要同步会话开关与内存缓存）；没连上就直接落盘——同一份偏好文件。
-                DeepSeekAccessibilityService.current()?.applyAutomationRuntime(action)
-                    ?: AutomationControlStore.apply(context, action)
+                try {
+                    DeepSeekAccessibilityService.current()?.applyAutomationRuntime(action)
+                        ?: AutomationControlStore.apply(context, action)
+                } finally {
+                    when (action) {
+                        AutomationControlAction.EMERGENCY_STOP -> {
+                            WorkflowDraftRelay.cancel()
+                            AutomationWorkflowRunner.stop()
+                            VirtualScreenWorkflowRecorder.discardCurrent()
+                        }
+                        AutomationControlAction.PAUSE -> {
+                            WorkflowDraftRelay.cancel()
+                            AutomationWorkflowRunner.pause()
+                        }
+                        else -> Unit
+                    }
+                }
                 // 审计只记「哪个动作被按下」这个受控码，不带包名、不带界面内容。
                 recordAudit(
                     AuditEvent.ACCESSIBILITY_CONFIG,
@@ -3748,6 +3770,7 @@ class MobileRuntimePlugin : Plugin() {
             }
             JSObject()
                 .put("connected", service != null)
+                .put("nowElapsedMs", SystemClock.elapsedRealtime())
                 .put("limit", service?.automationRunLimit() ?: AutomationRunLogPolicy.MAX_RECORDS_PER_PACKAGE)
                 .put("dropped", service?.automationDroppedCount() ?: 0)
                 .put("runs", runs)
@@ -3884,6 +3907,97 @@ class MobileRuntimePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun listAutomationWorkflowRevisions(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val revisions = AutomationWorkflowStore.listRevisions(AutomationWorkflowPreferences.from(context), workflowId(call))
+            JSObject().put("revisions", JSONArray(revisions.map { it.toJson() }))
+        }
+    }
+
+    @PluginMethod
+    fun rollbackAutomationWorkflowRevision(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val target = workflowString(call, "targetRevision", 10) ?: workflowInvalid("修订号")
+            val saved = AutomationWorkflowStore.rollback(AutomationWorkflowPreferences.from(context), workflowId(call), target)
+            JSObject().put("workflow", saved.toJson())
+        }
+    }
+
+    @PluginMethod
+    fun resolveAutomationWorkflowPatch(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val patch = workflowString(call, "patchId", 64) ?: workflowInvalid("候选补丁")
+            val action = workflowString(call, "action", 7) ?: workflowInvalid("补丁操作")
+            val saved = AutomationWorkflowStore.resolvePatch(AutomationWorkflowPreferences.from(context), workflowId(call), patch, action)
+            JSObject().put("workflow", saved.toJson())
+        }
+    }
+
+    @PluginMethod
+    fun revertAutomationWorkflowPatch(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val revision = workflowString(call, "revision", 10) ?: workflowInvalid("修订号")
+            val saved = AutomationWorkflowStore.revertPatch(AutomationWorkflowPreferences.from(context), workflowId(call), revision)
+            JSObject().put("workflow", saved.toJson())
+        }
+    }
+
+    @PluginMethod
+    fun getAutomationAppQueue(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val queue = AutomationWorkflowStore.getQueue(AutomationWorkflowPreferences.from(context), requiredAutomationPackage(call))
+            JSObject().put("config", queue.toJson())
+        }
+    }
+
+    @PluginMethod
+    fun saveAutomationAppQueue(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val queue = AutomationAppQueueConfig.fromJson(call.data.optJSONObject("config") ?: workflowInvalid("应用队列"))
+            JSObject().put("config", AutomationWorkflowStore.saveQueue(AutomationWorkflowPreferences.from(context), queue).toJson())
+        }
+    }
+
+    @PluginMethod
+    fun runAutomationAppQueue(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            jsObject(AutomationWorkflowRunner.startQueue(context, requiredAutomationPackage(call), workflowBoolean(call, "showOverlay", false),
+                recoverySessionId = workflowRecoverySession(call)))
+        }
+    }
+
+    @PluginMethod
+    fun skipAutomationQueueCurrent(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(AutomationWorkflowRunner.skipCurrentWorkflowInQueue()) }
+    }
+
+    /** 仅本机设置页管理一次性录制委托，校验会话、包名与长度，不返回截图或用户指令。 */
+    @PluginMethod
+    fun automationWorkflowDraft(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(WorkflowDraftRelay.manage(context, call.data)) }
+    }
+
+    @PluginMethod
+    fun previewWorkflowTemplate(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(WorkflowCanvas.preview(context, call.data)) }
+    }
+
+    @PluginMethod
+    fun captureVirtualScreenStaticFrame(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(WorkflowCanvas.capture(context, call.data)) }
+    }
+
+    @PluginMethod
+    fun cropVirtualScreenTemplate(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(WorkflowCanvas.crop(context, call.data)) }
+    }
+
+    @PluginMethod
+    fun stepVirtualScreenCanvasAction(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(WorkflowCanvas.step(context, call.data)) }
+    }
+
+    @PluginMethod
     fun startVirtualScreenRecording(call: PluginCall) {
         executeWithoutRuntime(call) {
             val packageName = workflowString(call, "packageName", 255)
@@ -3927,7 +4041,8 @@ class MobileRuntimePlugin : Plugin() {
         executeWithoutRuntime(call) {
             val index = if (!call.data.has("startFromStepIndex")) 0 else
                 call.data.opt("startFromStepIndex") as? Int ?: workflowInvalid("startFromStepIndex")
-            jsObject(AutomationWorkflowRunner.start(context, workflowId(call), workflowBoolean(call, "showOverlay", false), index))
+            jsObject(AutomationWorkflowRunner.start(context, workflowId(call), workflowBoolean(call, "showOverlay", false), index,
+                recoverySessionId = workflowRecoverySession(call)))
         }
     }
 
@@ -3962,6 +4077,10 @@ class MobileRuntimePlugin : Plugin() {
 
     private fun workflowBoolean(call: PluginCall, key: String, default: Boolean): Boolean =
         if (!call.data.has(key)) default else call.data.opt(key) as? Boolean ?: workflowInvalid(key)
+
+    private fun workflowRecoverySession(call: PluginCall): String? = workflowString(call, "recoverySessionId", 200)?.also {
+        if (!Regex("[A-Za-z0-9_-][A-Za-z0-9._-]*").matches(it)) workflowInvalid("接手会话")
+    }
 
     private fun workflowId(call: PluginCall): String = workflowString(call, "workflowId", 64) ?: workflowInvalid("workflowId")
 

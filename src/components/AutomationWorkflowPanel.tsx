@@ -6,18 +6,17 @@ import {
   Pause,
   Pencil,
   Play,
-  Plus,
   RefreshCw,
   Square,
   Trash2,
   TriangleAlert,
-  Workflow,
+  Blocks, Scan, Library, ClipboardList, History, ListChecks, ChevronRight,
 } from 'lucide-react'
 import { t } from '../i18n'
 import type { RuntimeBridge } from '../platform/types'
 import {
   AUTOMATION_WORKFLOW_LIMITS,
-  createBlankWorkflow,
+  assertPackageName, createBlankWorkflow,
   createWorkflowId,
   sanitizeWorkflowInlineText,
   type AutomationWorkflow,
@@ -28,10 +27,16 @@ import {
 } from '../platform/workflows'
 import { ApplicationPicker } from './ApplicationPicker'
 import { AutomationWorkflowEditor } from './AutomationWorkflowEditor'
+import type { SettingsPage } from '../settingsDirectory'
+import { SettingsPageRow } from '../screens/settings/SettingsPage'
+import { WorkflowQueue, WorkflowReview, RecoverySession } from './WorkflowLibrary'
+import { WorkflowCanvas } from './WorkflowCanvas'
+import { WorkflowAssistant } from './WorkflowAssistant'
 import './AutomationWorkflowPanel.css'
 
 const RUN_STATUS_LABELS: Record<string, string> = {
   idle: '空闲',
+  waiting_ai: '等待 AI 接手',
   running: '执行中',
   paused: '已暂停',
   stopping: '正在停止',
@@ -53,6 +58,7 @@ const MATCHED_BY_LABELS: Record<string, string> = {
   a11y: '无障碍节点',
   coordinate: '比例坐标',
   direct: '直接动作',
+  template: '图块匹配',
 }
 
 function errorText(error: unknown, fallback: string): string {
@@ -67,7 +73,7 @@ export function AutomationWorkflowPanel({
   selectedPackage,
   whitelistEnabled,
   allowedPackages,
-  onPackagesChanged,
+  onPackagesChanged, page, onOpen, onSelectApp, rulePackages, running, paused,
 }: {
   bridge: RuntimeBridge
   candidatePackages: string[]
@@ -76,12 +82,34 @@ export function AutomationWorkflowPanel({
   whitelistEnabled: boolean
   allowedPackages: string[]
   onPackagesChanged?: () => void
+  page: SettingsPage
+  onOpen: (page: SettingsPage) => void
+  onSelectApp: (pkg: string) => void
+  rulePackages: string[]
+  running: boolean
+  paused: boolean
 }) {
   const [workflows, setWorkflows] = useState<AutomationWorkflowSummary[]>([])
   const [corruptCount, setCorruptCount] = useState(0)
   const [listStatus, setListStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [listError, setListError] = useState<string | null>(null)
-  const [filterBySelected, setFilterBySelected] = useState(false)
+  const [recoverySessionId, setRecoverySessionId] = useState('')
+  const [review, setReview] = useState<string | null>(null)
+  const [canvas, setCanvas] = useState<AutomationWorkflow | null>(null)
+  const [retake, setRetake] = useState<string | null>(null)
+  const [assistant, setAssistant] = useState<AutomationWorkflow | null>(null)
+  const pageRef = useRef(page)
+  const listGeneration = useRef(0)
+  const runGeneration = useRef(0)
+  const recordingGeneration = useRef(0)
+  const editorGeneration = useRef(0)
+  const hub = page === 'automation-params'
+  const create = page === 'automation-create'
+  const detail = page === 'automation-app' && selectedPackage !== ''
+  const library = page === 'automation-library' || (page === 'automation-app' && !detail)
+  const editing = page === 'automation-editor'
+  const recordingPage = page === 'automation-recorder'
+  const showLibrary = library || detail
 
   const [recordPackage, setRecordPackage] = useState(() => activeVirtualScreenPackage ?? selectedPackage)
   const [recordName, setRecordName] = useState('')
@@ -93,6 +121,7 @@ export function AutomationWorkflowPanel({
   const [justFinishedId, setJustFinishedId] = useState<string | null>(null)
 
   const [runState, setRunState] = useState<AutomationWorkflowRunState | null>(null)
+  const wasRunning = useRef(false)
   const [runError, setRunError] = useState<string | null>(null)
   const [runBusy, setRunBusy] = useState(false)
 
@@ -117,24 +146,40 @@ export function AutomationWorkflowPanel({
     }
   }, [])
 
-  // 若用户还没手选录制目标，优先同步当前副屏应用或当前规则选中应用。
+  // 子页共享内存草稿，但页面退出后不让迟到的请求替用户跳转。
   useEffect(() => {
-    if (recordPackage !== '') return
-    const next = activeVirtualScreenPackage ?? selectedPackage ?? candidatePackages[0] ?? ''
-    if (next !== '') setRecordPackage(next)
-  }, [activeVirtualScreenPackage, candidatePackages, recordPackage, selectedPackage])
+    if (pageRef.current !== page) {
+      editorGeneration.current++
+      setAssistant(null)
+      setPendingWorkflowId(null)
+    }
+    pageRef.current = page
+    const main = document.querySelector('.app-main')
+    if (main) main.scrollTop = 0
+    setRecoverySessionId('')
+    setReview(null)
+    if (!detail) setActionNotice(null)
+    setConfirmDeleteId(null)
+    setActionError(null)
+    if (!running) setAssistant(null)
+  }, [page, detail, selectedPackage, running])
+
+  useEffect(() => {
+    if (create) setRecordPackage(current => current || activeVirtualScreenPackage || selectedPackage || candidatePackages[0] || '')
+  }, [activeVirtualScreenPackage, candidatePackages, create, selectedPackage])
 
   const loadWorkflows = useCallback(async () => {
+    const generation = ++listGeneration.current
     setListStatus('loading')
     setListError(null)
     try {
       const result = await bridge.listAutomationWorkflows()
-      if (!mountedRef.current) return
+      if (!mountedRef.current || generation !== listGeneration.current) return
       setWorkflows(result.workflows)
       setCorruptCount(result.corruptCount)
       setListStatus('ready')
     } catch (error) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || generation !== listGeneration.current) return
       setListStatus('failed')
       setListError(errorText(error, t('工作流列表读取失败')))
     }
@@ -142,10 +187,10 @@ export function AutomationWorkflowPanel({
 
   const pollRecording = useCallback(async () => {
     try {
+      const generation = ++recordingGeneration.current
       const next = await bridge.getVirtualScreenRecordingState()
-      if (!mountedRef.current) return
+      if (!mountedRef.current || generation !== recordingGeneration.current) return
       setRecording(next)
-      setRecordingError(null)
       if (seenFinishedIdRef.current === undefined) {
         seenFinishedIdRef.current = next.lastFinishedWorkflowId
       } else if (
@@ -164,24 +209,25 @@ export function AutomationWorkflowPanel({
 
   const pollRunState = useCallback(async () => {
     try {
+      const generation = ++runGeneration.current
       const next = await bridge.getAutomationWorkflowRunState()
-      if (!mountedRef.current) return
-      setRunState(previous => {
-        if (previous?.active && !next.active) {
-          void loadWorkflows()
-        }
-        return next
-      })
+      if (!mountedRef.current || generation !== runGeneration.current) return
+      setRunState(next)
     } catch {
       // 浏览器预览或未连接时保持安静，用户点击执行时才报明确原因。
     }
-  }, [bridge, loadWorkflows])
+  }, [bridge])
 
   useEffect(() => {
-    void loadWorkflows()
+    if (wasRunning.current && runState && !runState.active) void loadWorkflows()
+    wasRunning.current = runState?.active === true
+  }, [runState, loadWorkflows])
+
+  useEffect(() => {
+    if (showLibrary) void loadWorkflows()
     void pollRecording()
     void pollRunState()
-  }, [loadWorkflows, pollRecording, pollRunState])
+  }, [showLibrary, running, loadWorkflows, pollRecording, pollRunState])
 
   // 录制期间持续轮询步骤与 OCR 富化进度；从原生副屏页面返回时也自动同步一次。
   useEffect(() => {
@@ -220,39 +266,56 @@ export function AutomationWorkflowPanel({
     setActionNotice(null)
     setEditorError(null)
     setPendingWorkflowId(workflowId)
+    const origin = pageRef.current
+    const request = ++editorGeneration.current
     try {
       const detail = await bridge.getAutomationWorkflow({ workflowId })
       if (!mountedRef.current) return
-      if (detail.workflow === null) {
+      if (pageRef.current !== origin || request !== editorGeneration.current) return
+      if (detail.workflow === null || detail.workflow.id !== workflowId) {
         setActionError(t('找不到该工作流，可能已被删除'))
         return
       }
+      onSelectApp(detail.workflow.packageName)
       if (cloneAsNew) {
         const now = Date.now()
+        const ids = new Map(detail.workflow.steps.map(step => [step.id, createWorkflowId('step')]))
         setEditor({
           mode: 'create',
           workflow: {
             ...detail.workflow,
             id: createWorkflowId('wf'),
-            name: sanitizeWorkflowInlineText(`${detail.workflow.name} (副本)`, AUTOMATION_WORKFLOW_LIMITS.maxNameChars),
+            name: sanitizeWorkflowInlineText(t('{0}（副本）', detail.workflow.name), AUTOMATION_WORKFLOW_LIMITS.maxNameChars),
             createdAtMs: now,
             updatedAtMs: now,
             lastRunStatus: null,
             lastRunAtMs: null,
-            steps: detail.workflow.steps.map(step => ({ ...step, id: createWorkflowId('step') })),
+            // 副本保留图内引用，不继承外部执行授权、全局守护职责和原流程的待审项。
+            harnessCallable: false,
+            isWatchdog: false,
+            isHoming: false,
+            pendingPatches: [],
+            revision: 'r1',
+            steps: detail.workflow.steps.map(step => ({
+              ...step,
+              id: ids.get(step.id) ?? step.id,
+              nextSteps: step.nextSteps?.map(edge => ({ ...edge, stepId: ids.get(edge.stepId) ?? edge.stepId })),
+              onErrorStepId: step.onErrorStepId ? ids.get(step.onErrorStepId) ?? step.onErrorStepId : null,
+            })),
           },
         })
       } else {
         setEditor({ mode: 'update', workflow: detail.workflow })
         setJustFinishedId(current => (current === workflowId ? null : current))
       }
+      onOpen('automation-editor')
     } catch (error) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || request !== editorGeneration.current) return
       setActionError(errorText(error, t('读取工作流详情失败')))
     } finally {
-      if (mountedRef.current) setPendingWorkflowId(null)
+      if (mountedRef.current && request === editorGeneration.current) setPendingWorkflowId(null)
     }
-  }, [bridge])
+  }, [bridge, onOpen, onSelectApp])
 
   const startRecording = async (): Promise<void> => {
     const target = recordPackage.trim()
@@ -274,6 +337,7 @@ export function AutomationWorkflowPanel({
         openPreview,
       })
       if (!mountedRef.current) return
+      recordingGeneration.current++
       setRecording(next)
       setActionNotice(t('已开始副屏录制，请在副屏画面中依次操作目标应用，完成后点击停止录制'))
     } catch (error) {
@@ -297,6 +361,7 @@ export function AutomationWorkflowPanel({
         ...(cleanedName === '' ? {} : { workflowName: cleanedName }),
       })
       if (!mountedRef.current) return
+      recordingGeneration.current++
       setRecording(result)
       seenFinishedIdRef.current = result.lastFinishedWorkflowId
       if (discard) {
@@ -304,7 +369,8 @@ export function AutomationWorkflowPanel({
       } else if (result.workflow !== null) {
         setRecordName('')
         setActionNotice(t('已保存录制工作流「{0}」（共 {1} 步），可直接细化每一步描述与 OCR 条件', result.workflow.name, result.workflow.steps.length))
-        setEditor({ mode: 'update', workflow: result.workflow })
+        if (pageRef.current === 'automation-create') editDraft(result.workflow, 'update')
+        else setJustFinishedId(result.workflow.id)
         void loadWorkflows()
         onPackagesChanged?.()
       } else {
@@ -320,19 +386,24 @@ export function AutomationWorkflowPanel({
 
   const saveEditorWorkflow = async (workflow: AutomationWorkflow): Promise<void> => {
     if (editor === null) return
+    const generation = editorGeneration.current
     setEditorBusy(true)
     setEditorError(null)
     setActionError(null)
     try {
       const saved = await bridge.saveAutomationWorkflow({ mode: editor.mode, workflow })
       if (!mountedRef.current) return
-      setEditor(null)
+      setEditor(current => current === editor ? null : current)
+      if (pageRef.current === 'automation-editor' && generation === editorGeneration.current) {
+        onSelectApp(saved.workflow.packageName)
+        onOpen('automation-app')
+      }
       setActionNotice(t('工作流「{0}」已保存（{1} 步）', saved.workflow.name, saved.workflow.steps.length))
       void loadWorkflows()
       onPackagesChanged?.()
     } catch (error) {
       if (!mountedRef.current) return
-      setEditorError(errorText(error, t('保存工作流失败')))
+      if (generation === editorGeneration.current) setEditorError(errorText(error, t('保存工作流失败')))
     } finally {
       if (mountedRef.current) setEditorBusy(false)
     }
@@ -390,8 +461,11 @@ export function AutomationWorkflowPanel({
     setActionError(null)
     setActionNotice(null)
     try {
-      const next = await bridge.runAutomationWorkflow({ workflowId, showOverlay: true })
+      const next = await bridge.runAutomationWorkflow({ workflowId, showOverlay: true,
+        ...(recoverySessionId ? { recoverySessionId } : {}),
+      })
       if (!mountedRef.current) return
+      runGeneration.current++
       setRunState(next)
       setActionNotice(t('已开始自动加载并按步骤执行工作流'))
     } catch (error) {
@@ -402,16 +476,19 @@ export function AutomationWorkflowPanel({
     }
   }
 
-  const controlRun = async (verb: 'pause' | 'resume' | 'stop'): Promise<void> => {
+  const controlRun = async (verb: 'pause' | 'resume' | 'stop' | 'skip'): Promise<void> => {
     setRunBusy(true)
     setRunError(null)
     try {
-      const next = verb === 'pause'
-        ? await bridge.pauseAutomationWorkflow()
-        : verb === 'resume'
-          ? await bridge.resumeAutomationWorkflow()
-          : await bridge.stopAutomationWorkflow()
+      const actions = {
+        pause: () => bridge.pauseAutomationWorkflow(),
+        resume: () => bridge.resumeAutomationWorkflow(),
+        stop: () => bridge.stopAutomationWorkflow(),
+        skip: () => bridge.skipAutomationQueueCurrent(),
+      }
+      const next = await actions[verb]()
       if (!mountedRef.current) return
+      runGeneration.current++
       setRunState(next)
     } catch (error) {
       if (!mountedRef.current) return
@@ -421,10 +498,31 @@ export function AutomationWorkflowPanel({
     }
   }
 
-  const visibleWorkflows = useMemo(() => {
-    if (!filterBySelected || selectedPackage === '') return workflows
-    return workflows.filter(item => item.packageName === selectedPackage)
-  }, [filterBySelected, selectedPackage, workflows])
+  const visibleWorkflows = useMemo(() => workflows.filter(item => item.packageName === selectedPackage), [selectedPackage, workflows])
+  const groups = [...new Set([...workflows.map(item => item.packageName), ...rulePackages])].sort()
+
+  function editDraft(workflow: AutomationWorkflow, mode: AutomationWorkflowWriteMode = 'create') {
+    onSelectApp(workflow.packageName)
+    setEditorError(null)
+    setEditor({ mode, workflow })
+    setAssistant(null)
+    setCanvas(null)
+    onOpen('automation-editor')
+  }
+
+  function begin(method: 'canvas' | 'manual' | 'ai') {
+    try {
+      const draft = createBlankWorkflow(assertPackageName(recordPackage.trim()))
+      draft.name = sanitizeWorkflowInlineText(recordName, AUTOMATION_WORKFLOW_LIMITS.maxNameChars) || t('新建工作流')
+      setRecordingError(null)
+      if (method === 'manual') return editDraft(draft)
+      draft.steps = []
+      if (method === 'ai') return setAssistant(draft)
+      setRetake(null)
+      setCanvas(draft)
+      onOpen('automation-recorder')
+    } catch (error) { setRecordingError(errorText(error, t('请先选择目标应用'))) }
+  }
 
   const runningWorkflowName = useMemo(() => {
     if (!runState?.workflowId) return null
@@ -434,65 +532,136 @@ export function AutomationWorkflowPanel({
   const recordPackageBlocked = whitelistEnabled && recordPackage !== '' && !allowedPackages.includes(recordPackage)
   const isRecording = recording?.active === true
   const isRunning = runState?.active === true
+  const blocked = !running || paused || (whitelistEnabled && !allowedPackages.includes(selectedPackage))
+  const cannotRecord = !running || recordingBusy || isRunning || recordPackageBlocked || !recordPackage.trim()
+  if (page === 'automation-logs' || page === 'automation-rules') return null
 
   return (
-    <div className="settings-subsection workflow-panel" aria-labelledby="automation-workflows-heading" data-testid="automation-workflow-panel">
-      <div className="section-title section-title-action">
-        <span className="section-icon"><Workflow size={19} /></span>
-        <div>
-          <h3 id="automation-workflows-heading">{t('副屏录制与工作流编排')}</h3>
-          <p>{t('在副屏录制每一步操作并通过离线 OCR 识别复刻，支持自由调整步骤与自动加载回放')}</p>
-        </div>
-        <button
-          className="button button-secondary compact-button"
-          type="button"
-          disabled={listStatus === 'loading'}
-          onClick={() => {
-            void loadWorkflows()
-            void pollRecording()
-            void pollRunState()
-          }}
-        >
-          {listStatus === 'loading' ? <Loader2 className="spin" size={16} /> : <RefreshCw size={16} />}
-          {t('刷新工作流')}
-        </button>
-        <button
-          className="button button-secondary compact-button"
-          type="button"
-          data-testid="workflow-create-button"
-          disabled={editor !== null}
-          onClick={() => {
-            setEditorError(null)
-            setEditor({
-              mode: 'create',
-              workflow: createBlankWorkflow(recordPackage || selectedPackage || candidatePackages[0] || ''),
-            })
-          }}
-        >
-          <Plus size={16} />{t('新建工作流')}
-        </button>
-      </div>
-
-      {/* 副屏录制控制卡 */}
-      <div className={`workflow-recorder-card${isRecording ? ' is-recording' : ''}`} data-testid="workflow-recorder-card">
-        <div className="workflow-card-head">
-          <div>
-            <p className="workflow-card-title">
-              {isRecording ? t('正在录制副屏操作…') : t('从副屏录制操作步骤')}
-            </p>
-            <p className="workflow-card-sub">
-              {isRecording
-                ? t('离线中文 OCR 正在识别每一步点击的文字与区域；完成后可自由修改每步描述与顺序。')
-                : t('选择目标应用后启动副屏录制，你在副屏上的点击、长按、滑动、输入与返回会按步骤完整记录下来。')}
-            </p>
+    <div className="workflow-panel" data-testid="automation-workflow-panel">
+      {runState !== null && (runState.active || (detail && runState.status !== 'idle')) && (
+        <div className="workflow-run-card" data-testid="workflow-run-card">
+          <div className="workflow-card-head">
+            <div>
+              <p className="workflow-card-title">
+                {t('工作流执行：{0}', runningWorkflowName ?? t('未命名工作流'))}
+              </p>
+              <p className="workflow-card-sub">
+                {t('状态：{0}', t(RUN_STATUS_LABELS[runState.status] ?? runState.status))}
+                {runState.currentStepIndex !== null ? ` · ${t('当前第 {0} 步', runState.currentStepIndex + 1)}` : ''}
+              </p>
+            </div>
+            <span className={`workflow-chip${runState.status === 'failed' ? ' is-danger' : ' is-accent'}`}>
+              {t(RUN_STATUS_LABELS[runState.status] ?? runState.status)}
+            </span>
           </div>
-          <span className={`workflow-chip${isRecording ? ' is-accent' : ''}`}>
-            {isRecording
-              ? t('已录 {0} 步', recording.stepCount)
-              : t('离线中文 OCR 就绪')}
-          </span>
-        </div>
 
+          {runState.revision && <small>{t('版本 {0}', runState.revision)}</small>}
+          {runState.queueActive && (
+            <p className="workflow-card-sub">
+              {t('应用队列：第 {0} 项，共 {1} 项', (runState.queueCurrentIndex ?? 0) + 1, runState.queueTotal ?? 0)}
+              {runState.queueHomingActive ? ` · ${t('正在归位')}` : ''}
+            </p>
+          )}
+          {runState.waitingAi && (
+            <p className="workflow-card-sub" role="status">
+              {t('等待接手的节点：{0}，剩余授权步数：{1}', runState.waitingAiStepId ?? '', runState.aiStepsRemaining ?? 0)}
+            </p>
+          )}
+          {runState.active && (
+            <div className="workflow-actions-row">
+              {runState.status === 'paused' ? (
+                <button
+                  className="button compact-button"
+                  type="button"
+                  data-testid="workflow-run-resume"
+                  disabled={runBusy}
+                  onClick={() => { void controlRun('resume') }}
+                >
+                  <Play size={15} />{runState.waitingAi ? t('确认 AI 接手') : t('继续执行')}
+                </button>
+              ) : (
+                <button
+                  className="button button-secondary compact-button"
+                  type="button"
+                  data-testid="workflow-run-pause"
+                  disabled={runBusy}
+                  onClick={() => { void controlRun('pause') }}
+                >
+                  <Pause size={15} />{t('暂停执行')}
+                </button>
+              )}
+              {runState.queueActive && (
+                <button className="button button-secondary compact-button" type="button"
+                  disabled={runBusy || runState.status === 'stopping'} onClick={() => { void controlRun('skip') }}>
+                  {t('跳过当前工作流')}
+                </button>
+              )}
+              <button
+                className="button button-secondary compact-button"
+                type="button"
+                data-testid="workflow-run-stop"
+                disabled={runBusy}
+                onClick={() => { void controlRun('stop') }}
+              >
+                <Square size={15} />{t('停止执行')}
+              </button>
+            </div>
+          )}
+
+          {(runState.lastErrorMessage !== null || runState.lastErrorCode !== null) && (
+            <p className="settings-note" role="alert" data-testid="workflow-run-error-detail">
+              {runState.lastErrorMessage ?? runState.lastErrorCode}
+              {runState.lastErrorCode !== null && runState.lastErrorMessage !== null ? `（${runState.lastErrorCode}）` : ''}
+            </p>
+          )}
+
+          {!hub && runState.steps.length > 0 && (
+            <ul className="workflow-trace-list" data-testid="workflow-run-trace">
+              {runState.steps.map(step => (
+                <li className="workflow-trace-item" key={`${step.stepIndex}-${step.stepId}`}>
+                  <strong>{t('步骤 {0}', step.stepIndex + 1)}</strong>
+                  <span className={`workflow-chip${step.status === 'failed' ? ' is-danger' : ''}`}>
+                    {t(STEP_STATUS_LABELS[step.status] ?? step.status)}
+                  </span>
+                  {step.matchedBy !== null && (
+                    <span className="workflow-chip is-accent">
+                      {t(MATCHED_BY_LABELS[step.matchedBy] ?? step.matchedBy)}
+                    </span>
+                  )}
+                  {step.matchedText !== null && step.matchedText !== '' && (
+                    <span>{t('命中：{0}', step.matchedText)}</span>
+                  )}
+                  {step.resolvedX !== null && step.resolvedY !== null && (
+                    <span>({step.resolvedX}, {step.resolvedY})</span>
+                  )}
+                  {step.errorCode !== null && <span>{step.errorCode}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {runError !== null && (
+        <p className="settings-note" role="alert" data-testid="workflow-run-error">{runError}</p>
+      )}
+      {actionError !== null && (
+        <p className="settings-note" role="alert" data-testid="workflow-action-error">{actionError}</p>
+      )}
+      {actionNotice !== null && (
+        <p className="settings-note" role="status" data-testid="workflow-action-notice">{actionNotice}</p>
+      )}
+      {hub && <div className="workflow-entries">
+        {isRecording && <button type="button" className="workflow-notice-banner" onClick={() => onOpen('automation-create')}>
+          <CircleDot size={16} />{t('正在录制副屏操作…')} · {t('已录 {0} 步', recording.stepCount)}<ChevronRight size={16} />
+        </button>}
+        <SettingsPageRow page="automation-create" icon={<Scan size={22} />} onOpen={onOpen} />
+        <SettingsPageRow page="automation-library" icon={<Library size={22} />} onOpen={onOpen} />
+        <SettingsPageRow page="automation-logs" icon={<ClipboardList size={20} />} onOpen={onOpen} />
+      </div>}
+      {create && <>
+      <div className={`workflow-recorder-card${isRecording ? ' is-recording' : ''}`} data-testid="workflow-recorder-card">
+        {isRecording && <strong>{t('正在录制副屏操作…')}</strong>}
         {!isRecording && (
           <>
             {candidatePackages.length > 0 && (
@@ -520,7 +689,7 @@ export function AutomationWorkflowPanel({
                 <span>{t('录制目标应用')}</span>
                 <input
                   type="text"
-                  value={recordPackage}
+                  value={recordPackage} maxLength={255}
                   disabled={recordingBusy}
                   aria-label={t('录制目标应用')}
                   placeholder="com.example.app"
@@ -538,7 +707,7 @@ export function AutomationWorkflowPanel({
                   maxLength={AUTOMATION_WORKFLOW_LIMITS.maxNameChars}
                   disabled={recordingBusy}
                   aria-label={t('录制工作流名称')}
-                  placeholder={t('例如：领券签到流程')}
+                  placeholder={t('例如：应用签到流程')}
                   onChange={event => setRecordName(event.target.value)}
                 />
               </label>
@@ -560,6 +729,14 @@ export function AutomationWorkflowPanel({
                 {t('提示：{0} 当前不在无障碍白名单中；开启白名单限制时录制与回放会被拒绝，请先添加到白名单或关闭白名单限制。', recordPackage)}
               </p>
             )}
+            {!running && <p className="settings-note">{t('请先开启自动化总开关')}</p>}
+            <div className="workflow-actions-row">
+              <button type="button" className="button button-primary" disabled={cannotRecord} onClick={() => begin('canvas')}><Scan size={17} />{t('定格画面框选')}</button>
+              <button type="button" className="button button-secondary" disabled={cannotRecord} onClick={() => begin('ai')}>{t('AI 探索代录')}</button>
+              <button type="button" className="button button-secondary" data-testid="workflow-create-button" disabled={recordingBusy} onClick={() => begin('manual')}><Blocks size={17} />{t('手动编排')}</button>
+            </div>
+            {canvas && canvas.packageName === recordPackage.trim() && !retake && canvas.steps.length > 0 && <button type="button" className="button button-secondary" onClick={() => onOpen('automation-recorder')}>{t('继续录制')} · {canvas.steps.length}</button>}
+            <details className="workflow-options"><summary>{t('从副屏录制操作步骤')}</summary>
             <div className="workflow-check-row">
               <label>
                 <input
@@ -585,13 +762,14 @@ export function AutomationWorkflowPanel({
                 className="button"
                 type="button"
                 data-testid="workflow-start-recording"
-                disabled={recordingBusy || isRunning}
+                disabled={cannotRecord}
                 onClick={() => { void startRecording() }}
               >
                 {recordingBusy ? <Loader2 className="spin" size={16} /> : <CircleDot size={16} />}
                 {t('开始副屏录制')}
               </button>
             </div>
+            </details>
           </>
         )}
 
@@ -667,143 +845,31 @@ export function AutomationWorkflowPanel({
           </button>
         </div>
       )}
-
-      {/* 实时执行追踪面板 */}
-      {runState !== null && runState.status !== 'idle' && (
-        <div className="workflow-run-card" data-testid="workflow-run-card">
-          <div className="workflow-card-head">
-            <div>
-              <p className="workflow-card-title">
-                {t('工作流执行：{0}', runningWorkflowName ?? t('未命名工作流'))}
-              </p>
-              <p className="workflow-card-sub">
-                {t('状态：{0}', t(RUN_STATUS_LABELS[runState.status] ?? runState.status))}
-                {runState.currentStepIndex !== null ? ` · ${t('当前第 {0} 步', runState.currentStepIndex + 1)}` : ''}
-              </p>
-            </div>
-            <span className={`workflow-chip${runState.status === 'failed' ? ' is-danger' : ' is-accent'}`}>
-              {t(RUN_STATUS_LABELS[runState.status] ?? runState.status)}
-            </span>
-          </div>
-
-          {runState.active && (
-            <div className="workflow-actions-row">
-              {runState.status === 'paused' ? (
-                <button
-                  className="button compact-button"
-                  type="button"
-                  data-testid="workflow-run-resume"
-                  disabled={runBusy}
-                  onClick={() => { void controlRun('resume') }}
-                >
-                  <Play size={15} />{t('继续执行')}
-                </button>
-              ) : (
-                <button
-                  className="button button-secondary compact-button"
-                  type="button"
-                  data-testid="workflow-run-pause"
-                  disabled={runBusy}
-                  onClick={() => { void controlRun('pause') }}
-                >
-                  <Pause size={15} />{t('暂停执行')}
-                </button>
-              )}
-              <button
-                className="button button-secondary compact-button"
-                type="button"
-                data-testid="workflow-run-stop"
-                disabled={runBusy}
-                onClick={() => { void controlRun('stop') }}
-              >
-                <Square size={15} />{t('停止执行')}
-              </button>
-            </div>
-          )}
-
-          {(runState.lastErrorMessage !== null || runState.lastErrorCode !== null) && (
-            <p className="settings-note" role="alert" data-testid="workflow-run-error-detail">
-              {runState.lastErrorMessage ?? runState.lastErrorCode}
-              {runState.lastErrorCode !== null && runState.lastErrorMessage !== null ? `（${runState.lastErrorCode}）` : ''}
-            </p>
-          )}
-
-          {runState.steps.length > 0 && (
-            <ul className="workflow-trace-list" data-testid="workflow-run-trace">
-              {runState.steps.map(step => (
-                <li className="workflow-trace-item" key={`${step.stepIndex}-${step.stepId}`}>
-                  <strong>{t('步骤 {0}', step.stepIndex + 1)}</strong>
-                  <span className={`workflow-chip${step.status === 'failed' ? ' is-danger' : ''}`}>
-                    {t(STEP_STATUS_LABELS[step.status] ?? step.status)}
-                  </span>
-                  {step.matchedBy !== null && (
-                    <span className="workflow-chip is-accent">
-                      {t(MATCHED_BY_LABELS[step.matchedBy] ?? step.matchedBy)}
-                    </span>
-                  )}
-                  {step.matchedText !== null && step.matchedText !== '' && (
-                    <span>{t('命中：{0}', step.matchedText)}</span>
-                  )}
-                  {step.resolvedX !== null && step.resolvedY !== null && (
-                    <span>({step.resolvedX}, {step.resolvedY})</span>
-                  )}
-                  {step.errorCode !== null && <span>{step.errorCode}</span>}
-                </li>
-              ))}
-            </ul>
-          )}
+      <SettingsPageRow page="automation-rules" icon={<ListChecks size={19} />} onOpen={target => {
+        try { onSelectApp(assertPackageName(recordPackage.trim())) } catch { onSelectApp('') }
+        onOpen(target)
+      }} />
+      </>}
+      {assistant && running && (!whitelistEnabled || allowedPackages.includes(assistant.packageName)) && (create || recordingPage) && <WorkflowAssistant bridge={bridge} draft={assistant}
+        onCancel={() => setAssistant(null)} onFinish={workflow => editDraft(workflow)} />}
+      {recordingPage && canvas && !assistant && <WorkflowCanvas bridge={bridge} draft={canvas} disabled={!running || isRunning || isRecording || (whitelistEnabled && !allowedPackages.includes(canvas.packageName))}
+        retake={retake} onChange={setCanvas} onAssistant={setAssistant}
+        onFinish={workflow => editDraft(workflow, retake ? editor?.mode : 'create')} />}
+      {((recordingPage && !canvas) || (editing && !editor)) && <div className="workflow-entries">
+        <SettingsPageRow page="automation-create" icon={<Scan size={20} />} onOpen={onOpen} />
+        <SettingsPageRow page="automation-library" icon={<Library size={20} />} onOpen={onOpen} />
+      </div>}
+      {editing && editor && <AutomationWorkflowEditor key={editor.workflow.id} mode={editor.mode}
+        initialWorkflow={editor.workflow} busy={editorBusy} error={editorError}
+        onSave={workflow => { void saveEditorWorkflow(workflow) }}
+        onRetake={(workflow, id) => { setEditor({ ...editor, workflow }); setRetake(id); setCanvas(workflow); onOpen('automation-recorder') }}
+        onCancel={() => { setEditor(null); onOpen(editor.mode === 'create' ? 'automation-create' : 'automation-app') }} />}
+      {showLibrary && <>
+        <div className="workflow-card-head">
+          <strong>{detail ? selectedPackage : t('已保存的应用自动化')}</strong>
+          <button className="button button-secondary compact-button" type="button" disabled={listStatus === 'loading'}
+            onClick={() => { void loadWorkflows(); onPackagesChanged?.() }}><RefreshCw size={16} />{t('刷新工作流')}</button>
         </div>
-      )}
-
-      {runError !== null && (
-        <p className="settings-note" role="alert" data-testid="workflow-run-error">{runError}</p>
-      )}
-      {actionError !== null && (
-        <p className="settings-note" role="alert" data-testid="workflow-action-error">{actionError}</p>
-      )}
-      {actionNotice !== null && (
-        <p className="settings-note" role="status" data-testid="workflow-action-notice">{actionNotice}</p>
-      )}
-
-      {/* 工作流步骤可视化编排器 */}
-      {editor !== null && (
-        <AutomationWorkflowEditor
-          key={`wf-editor-${editor.mode}-${editor.workflow.id}`}
-          bridge={bridge}
-          mode={editor.mode}
-          initialWorkflow={editor.workflow}
-          busy={editorBusy}
-          error={editorError}
-          onSave={workflow => { void saveEditorWorkflow(workflow) }}
-          onCancel={() => {
-            setEditor(null)
-            setEditorError(null)
-          }}
-        />
-      )}
-
-      {/* 工作流列表 */}
-      {selectedPackage !== '' && workflows.length > 0 && (
-        <div className="workflow-actions-row">
-          <button
-            type="button"
-            className="button button-secondary compact-button"
-            aria-pressed={!filterBySelected}
-            onClick={() => setFilterBySelected(false)}
-          >
-            {t('全部工作流（{0}）', workflows.length)}
-          </button>
-          <button
-            type="button"
-            className="button button-secondary compact-button"
-            aria-pressed={filterBySelected}
-            onClick={() => setFilterBySelected(true)}
-          >
-            {t('仅看 {0}', selectedPackage)}
-          </button>
-        </div>
-      )}
-
       {corruptCount > 0 && (
         <p className="settings-note" role="alert">
           <TriangleAlert size={14} /> {t('检测到 {0} 条损坏的工作流记录，已跳过显示。', corruptCount)}
@@ -819,13 +885,23 @@ export function AutomationWorkflowPanel({
           {t('工作流读取失败：{0}', listError ?? t('请稍后重试'))}
         </p>
       )}
-
-      {listStatus === 'ready' && visibleWorkflows.length === 0 && (
-        <p className="settings-note" role="status" data-testid="workflow-list-empty">
-          {t('还没有已保存的自动化工作流。点上方「开始副屏录制」或「新建工作流」即可创建。')}
-        </p>
-      )}
-
+      </>}
+      {library && groups.map(pkg => {
+        const items = workflows.filter(item => item.packageName === pkg)
+        return <button className="management-row" type="button" key={pkg} onClick={() => { onSelectApp(pkg); onOpen('automation-app') }}>
+          <span className="management-icon"><Blocks size={20} /></span>
+          <span className="management-copy"><strong>{pkg}</strong><small>{t('全部工作流（{0}）', items.length)}{rulePackages.includes(pkg) && ` · ${t('自动化规则')}`}</small></span>
+          <ChevronRight size={18} />
+        </button>
+      })}
+      {library && listStatus === 'ready' && groups.length === 0 && <p className="settings-note" data-testid="workflow-list-empty">{t('暂无已保存的自动化')}</p>}
+      {detail && <>
+      {blocked && <p className="settings-note" role="status">{t('运行前请检查总开关、应用暂停状态与白名单。')}</p>}
+      {visibleWorkflows.some(item => item.harnessCallable && (item.hasAiRecovery ?? (item.aiRecoveryMode && item.aiRecoveryMode !== 'off'))) &&
+        <RecoverySession bridge={bridge} value={recoverySessionId} onChange={setRecoverySessionId} />}
+      {listStatus === 'ready' && visibleWorkflows.length > 0 && <WorkflowQueue key={selectedPackage} recoverySessionId={recoverySessionId} bridge={bridge} items={visibleWorkflows}
+        disabled={isRunning || isRecording || runBusy} blocked={blocked} onRun={state => { runGeneration.current++; setRunState(state); setRunError(null) }} />}
+      {review && <WorkflowReview bridge={bridge} workflowId={review} packageName={selectedPackage} onClose={() => setReview(null)} onChanged={() => { void loadWorkflows() }} />}
       {visibleWorkflows.length > 0 && (
         <ul className="workflow-list" data-testid="workflow-list">
           {visibleWorkflows.map(item => {
@@ -851,10 +927,13 @@ export function AutomationWorkflowPanel({
                 </div>
 
                 <div className="workflow-meta-row">
-                  <span className="workflow-chip">{item.packageName}</span>
+                  {item.revision && <span className="workflow-chip">{t('版本 {0}', item.revision)}</span>}
+                  {item.isWatchdog && <span className="workflow-chip">{t('弹窗守护')}</span>}
+                  {item.isHoming && <span className="workflow-chip">{t('公共归位流')}</span>}
+                  {item.harnessCallable && <span className="workflow-chip">{t('允许 Harness 调用')}</span>}
                   <span className="workflow-chip">{item.surface === 'virtual_screen' ? t('副屏执行') : t('主屏执行')}</span>
                   <span className="workflow-chip">{t('共 {0} 步', item.stepCount)}</span>
-                  <span className="workflow-chip is-accent">{t('OCR 步骤 {0}', item.ocrStepCount)}</span>
+                  <span className={`workflow-chip${item.ocrStepCount > 0 ? ' is-accent' : ''}`}>{t('OCR 步骤 {0}', item.ocrStepCount)}</span>
                   {item.autoLoadOnStart && <span className="workflow-chip">{t('自动加载应用')}</span>}
                   {item.lastRunStatus !== null && (
                     <span className={`workflow-chip${item.lastRunStatus === 'failed' ? ' is-danger' : ''}`}>
@@ -868,7 +947,7 @@ export function AutomationWorkflowPanel({
                     className="button compact-button"
                     type="button"
                     data-testid={`workflow-run-${item.id}`}
-                    disabled={!item.enabled || isRecording || isRunning || runBusy || busyItem}
+                    disabled={blocked || !item.enabled || isRecording || isRunning || runBusy || busyItem}
                     onClick={() => { void runWorkflow(item.id) }}
                   >
                     <Play size={15} />{t('执行工作流')}
@@ -877,7 +956,7 @@ export function AutomationWorkflowPanel({
                     className="button button-secondary compact-button"
                     type="button"
                     aria-label={t('编排工作流 {0}', item.name)}
-                    disabled={busyItem || editor !== null}
+                    disabled={busyItem}
                     onClick={() => { void openWorkflowEditor(item.id, false) }}
                   >
                     {busyItem ? <Loader2 className="spin" size={15} /> : <Pencil size={15} />}
@@ -887,11 +966,13 @@ export function AutomationWorkflowPanel({
                     className="button button-secondary compact-button"
                     type="button"
                     aria-label={t('复制工作流 {0}', item.name)}
-                    disabled={busyItem || editor !== null}
+                    disabled={busyItem}
                     onClick={() => { void openWorkflowEditor(item.id, true) }}
                   >
                     <Copy size={15} />{t('复制工作流')}
                   </button>
+                  <button type="button" className="button button-secondary compact-button" disabled={busyItem}
+                    onClick={() => setReview(item.id)}><History size={15} />{t('版本与 AI 补丁')}</button>
                   <button
                     className="button button-secondary compact-button"
                     type="button"
@@ -931,6 +1012,7 @@ export function AutomationWorkflowPanel({
           })}
         </ul>
       )}
+      </>}
     </div>
   )
 }

@@ -29,8 +29,17 @@ export function isAutomationDisclaimerAcknowledged(version: number = AUTOMATION_
   }
 }
 
+// 浏览器存储不可用时只把本次明确勾选转交给原生，不能替后续开启免除说明。
+let confirmedNow = false
+export function takeAutomationDisclaimerVersion(): number | undefined {
+  const confirmed = confirmedNow || isAutomationDisclaimerAcknowledged()
+  confirmedNow = false
+  return confirmed ? AUTOMATION_DISCLAIMER_VERSION : undefined
+}
+
 /** 写不进去时返回 `false`（调用方照常往下走，只是下次还会再弹一次）。 */
 export function acknowledgeAutomationDisclaimer(version: number = AUTOMATION_DISCLAIMER_VERSION): boolean {
+  confirmedNow = version === AUTOMATION_DISCLAIMER_VERSION
   try {
     window.localStorage.setItem(automationDisclaimerStorageKey(version), '1')
     return true

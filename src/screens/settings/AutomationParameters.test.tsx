@@ -86,7 +86,7 @@ describe('AutomationParameters 并发与切包一致性', () => {
       })
 
     const { rerender } = render(
-      <AutomationParameters
+      <AutomationParameters page="automation-logs" onOpenSubpage={vi.fn()}
         busy={null}
         accessibility={accessibility}
         onOpenAccessibilitySettings={vi.fn()}
@@ -97,7 +97,7 @@ describe('AutomationParameters 并发与切包一致性', () => {
 
     // 触发第二轮刷新（例如状态变化触发重读）并先完成。
     rerender(
-      <AutomationParameters
+      <AutomationParameters page="automation-logs" onOpenSubpage={vi.fn()}
         busy={null}
         accessibility={{ ...accessibility, automationRuntime: 'paused' }}
         onOpenAccessibilitySettings={vi.fn()}
@@ -137,7 +137,7 @@ describe('AutomationParameters 并发与切包一致性', () => {
     })
 
     render(
-      <AutomationParameters
+      <AutomationParameters page="automation-rules" onOpenSubpage={vi.fn()}
         busy={null}
         accessibility={accessibility}
         onOpenAccessibilitySettings={vi.fn()}

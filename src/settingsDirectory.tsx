@@ -31,6 +31,13 @@ export type AppView =
   | 'settings-automation-accessibility'
   | 'settings-automation-subscreen'
   | 'settings-automation-params'
+  | 'settings-automation-create'
+  | 'settings-automation-recorder'
+  | 'settings-automation-rules'
+  | 'settings-automation-library'
+  | 'settings-automation-app'
+  | 'settings-automation-editor'
+  | 'settings-automation-logs'
   | 'settings-diagnostics'
   | 'settings-diagnostics-log'
   | 'settings-diagnostics-capability'
@@ -64,6 +71,13 @@ export type SettingsPage =
   | 'automation-accessibility'
   | 'automation-subscreen'
   | 'automation-params'
+  | 'automation-create'
+  | 'automation-recorder'
+  | 'automation-rules'
+  | 'automation-library'
+  | 'automation-app'
+  | 'automation-editor'
+  | 'automation-logs'
   | 'diagnostics'
   | 'diagnostics-log'
   | 'diagnostics-capability'
@@ -92,6 +106,13 @@ export const SETTINGS_PAGE_META: Record<SettingsPage, { title: string; hint: str
   'automation-accessibility': { title: '无障碍与白名单', hint: '服务状态、允许的应用名单与验证密码', view: 'settings-automation-accessibility', parent: 'automation' },
   'automation-subscreen': { title: '目标应用副屏', hint: '启停控制、分辨率、帧率与悬浮窗', view: 'settings-automation-subscreen', parent: 'automation' },
   'automation-params': { title: '运行控制与规则', hint: '总开关、当前任务、运行记录与规则配置', view: 'settings-automation-params', parent: 'automation' },
+  'automation-create': { title: '新建 / 录制工作流', hint: '选择应用，手动框选或交给 AI 录制', view: 'settings-automation-create', parent: 'automation-params' },
+  'automation-recorder': { title: '副屏画布', hint: '定格画面、框选图块与逐步录制', view: 'settings-automation-recorder', parent: 'automation-create' },
+  'automation-rules': { title: '单步规则与应用参数', hint: '选择应用，配置规则与暂停状态', view: 'settings-automation-rules', parent: 'automation-create' },
+  'automation-library': { title: '已保存的应用自动化', hint: '按应用查看工作流、队列与规则', view: 'settings-automation-library', parent: 'automation-params' },
+  'automation-app': { title: '应用自动化详情', hint: '顺序队列、公共归位与弹窗守护', view: 'settings-automation-app', parent: 'automation-library' },
+  'automation-editor': { title: '节点图编排', hint: '编辑识别、动作与分支', view: 'settings-automation-editor', parent: 'automation-app' },
+  'automation-logs': { title: '会话运行记录与任务台账', hint: '查看执行结果、拦截原因与 AI 任务', view: 'settings-automation-logs', parent: 'automation-params' },
   diagnostics: { title: '诊断与自检', hint: '日志记录、环境自检与设备能力', view: 'settings-diagnostics' },
   'diagnostics-log': { title: '日志记录与导出', hint: '诊断记录开关、保留天数、查看与分享', view: 'settings-diagnostics-log', parent: 'diagnostics' },
   'diagnostics-capability': { title: '环境自检与设备能力', hint: '运行时自检、修复与设备能力检测', view: 'settings-diagnostics-capability', parent: 'diagnostics' },
@@ -106,6 +127,22 @@ export const SETTINGS_PAGE_META: Record<SettingsPage, { title: string; hint: str
 }
 
 const SETTINGS_PAGES: SettingsPage[] = Object.keys(SETTINGS_PAGE_META) as SettingsPage[]
+/** 搜索直达、页面分发及返回均使用同一棵目录树，深度不限定为两级。 */
+export function settingsPath(page: SettingsPage): SettingsPage[] {
+  const path: SettingsPage[] = []
+  let cursor: SettingsPage | undefined = page
+  while (cursor) {
+    if (path.includes(cursor)) throw new Error('设置目录存在循环引用')
+    path.unshift(cursor)
+    cursor = SETTINGS_PAGE_META[cursor].parent
+  }
+  return path
+}
+
+export function isWorkflowPage(page: SettingsPage | null): boolean {
+  return page !== null && settingsPath(page).includes('automation-params')
+}
+
 export const VERSION_PAGE_ICONS = {
   'versions-runtime': HardDrive,
   'versions-harness': Package,
@@ -472,7 +509,7 @@ export const SETTINGS_HOME_ENTRIES = [...SETTINGS_HOME_LINKS]
 for (const page of SETTINGS_PAGES) {
   const { parent, title, hint } = SETTINGS_PAGE_META[page]
   if (!parent || SETTINGS_HOME_LINKS.some(link => link.target.kind === 'page' && link.target.page === page)) continue
-  const group = SETTINGS_HOME_LINKS.find(link => link.target.kind === 'page' && link.target.page === parent)?.group
+  const group = SETTINGS_HOME_LINKS.find(link => link.target.kind === 'page' && link.target.page === settingsPath(page)[0])?.group
   if (!group) continue
   const versionPage = VERSION_DETAIL_PAGES.find(candidate => candidate === page)
   const Icon = versionPage ? VERSION_PAGE_ICONS[versionPage] : Plus

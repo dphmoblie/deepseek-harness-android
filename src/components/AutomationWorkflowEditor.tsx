@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -24,19 +24,15 @@ import {
   sanitizeWorkflowInlineText,
   type AutomationWorkflow,
   type AutomationWorkflowWriteMode,
-  type WorkflowCoordinates,
   type WorkflowLocateMode,
-  type WorkflowNodeSelector,
   type WorkflowOcrMatchMode,
-  type WorkflowOcrTarget,
   type WorkflowStep,
   type WorkflowStepAction,
   type WorkflowStepFailurePolicy,
   type WorkflowSurface,
   type WorkflowSwipeDirection,
 } from '../platform/workflows'
-import type { RuntimeBridge } from '../platform/types'
-import { ApplicationPicker } from './ApplicationPicker'
+import { cleanStepForSave, coordinatesOf, defaultOcrTarget } from './workflowDraft'
 import './AutomationWorkflowEditor.css'
 
 const ACTION_LABELS: Record<WorkflowStepAction, string> = {
@@ -48,6 +44,8 @@ const ACTION_LABELS: Record<WorkflowStepAction, string> = {
   wait: '等待',
   launch: '启动目标应用',
   ocr_assert: 'OCR 文字校验',
+  do_nothing: '仅判断条件',
+  stop_task: '结束工作流',
 }
 
 const LOCATE_LABELS: Record<WorkflowLocateMode, string> = {
@@ -56,6 +54,8 @@ const LOCATE_LABELS: Record<WorkflowLocateMode, string> = {
   a11y_first: '无障碍优先（自动回退 OCR 与坐标）',
   a11y_only: '仅无障碍节点',
   coordinate: '仅等比坐标',
+  template_only: '仅模板匹配',
+  template_first: '模板优先',
 }
 
 const OCR_MATCH_LABELS: Record<WorkflowOcrMatchMode, string> = {
@@ -82,956 +82,265 @@ const SURFACE_LABELS: Record<WorkflowSurface, string> = {
   main_screen: '手机主屏',
 }
 
-const SOURCE_LABELS: Record<string, string> = {
-  ocr: 'OCR 识别录制',
-  a11y: '无障碍录制',
-  both: 'OCR + 无障碍录制',
-  coordinate: '坐标录制',
-  manual: '手动添加',
-}
-
-function defaultOcrTarget(text = ''): WorkflowOcrTarget {
-  return {
-    text,
-    matchMode: 'contains',
-    occurrence: 0,
-    preferNearest: true,
-    regionHint: null,
-    offsetXRatio: 0,
-    offsetYRatio: 0,
-    contextAnchors: [],
-  }
-}
-
-function parseBoundedInt(raw: string, fallback: number, min: number, max: number): number {
-  const parsed = Number.parseInt(raw.trim(), 10)
-  if (!Number.isFinite(parsed)) return fallback
-  return Math.min(max, Math.max(min, parsed))
-}
-
-function parseOptionalRatio(raw: string): number | null {
-  const trimmed = raw.trim()
-  if (trimmed === '') return null
-  const parsed = Number(trimmed)
-  if (!Number.isFinite(parsed)) return null
-  return Math.min(1, Math.max(0, parsed))
-}
-
-function emptySelectorToNull(selector: WorkflowNodeSelector | null): WorkflowNodeSelector | null {
-  if (selector === null) return null
-  const cleaned: WorkflowNodeSelector = {
-    viewId: sanitizeWorkflowInlineText(selector.viewId ?? '', 256) || null,
-    text: sanitizeWorkflowInlineText(selector.text ?? '', 200) || null,
-    textContains: sanitizeWorkflowInlineText(selector.textContains ?? '', 200) || null,
-    desc: sanitizeWorkflowInlineText(selector.desc ?? '', 200) || null,
-    className: sanitizeWorkflowInlineText(selector.className ?? '', 256) || null,
-  }
-  if (
-    cleaned.viewId === null &&
-    cleaned.text === null &&
-    cleaned.textContains === null &&
-    cleaned.desc === null &&
-    cleaned.className === null
-  ) {
-    return null
-  }
-  return cleaned
-}
-
-function cleanStepForSave(step: WorkflowStep, index: number): WorkflowStep {
-  const title = sanitizeWorkflowInlineText(step.title, AUTOMATION_WORKFLOW_LIMITS.maxTitleChars) || `步骤 ${index + 1}`
-  const description = sanitizeWorkflowInlineText(step.description, AUTOMATION_WORKFLOW_LIMITS.maxDescriptionChars)
-  const ocrText = sanitizeWorkflowInlineText(step.ocrTarget?.text ?? '', AUTOMATION_WORKFLOW_LIMITS.maxOcrTextChars)
-  const ocrTarget: WorkflowOcrTarget | null = ocrText === ''
-    ? null
-    : {
-        ...(step.ocrTarget ?? defaultOcrTarget(ocrText)),
-        text: ocrText,
-      }
-  const selector = emptySelectorToNull(step.selector)
-  const expectOcrText = sanitizeWorkflowInlineText(step.expectOcrText ?? '', AUTOMATION_WORKFLOW_LIMITS.maxOcrTextChars) || null
-  const textInput = step.action === 'set_text'
-    ? sanitizeWorkflowInlineText(step.textInput ?? '', AUTOMATION_WORKFLOW_LIMITS.maxTextInputChars)
-    : null
-  let coordinates: WorkflowCoordinates | null = step.coordinates
-  if (step.action === 'swipe' && coordinates === null) {
-    coordinates = {
-      x: null,
-      y: null,
-      endX: null,
-      endY: null,
-      normX: null,
-      normY: null,
-      normEndX: null,
-      normEndY: null,
-      direction: 'up',
-      durationMs: 350,
-    }
-  }
-  let locateMode = step.locateMode
-  if (step.action === 'ocr_assert') {
-    locateMode = 'ocr_only'
-  } else if (step.action === 'back' || step.action === 'wait' || step.action === 'launch') {
-    locateMode = 'coordinate'
-  }
-  return {
-    ...step,
-    title,
-    description,
-    locateMode,
-    ocrTarget,
-    selector,
-    coordinates,
-    textInput: textInput === '' ? null : textInput,
-    expectOcrText,
-  }
-}
-
-export function AutomationWorkflowEditor({
-  bridge,
-  mode,
-  initialWorkflow,
-  busy,
-  error,
-  onSave,
-  onCancel,
-}: {
-  bridge: RuntimeBridge
-  mode: AutomationWorkflowWriteMode
-  initialWorkflow: AutomationWorkflow
-  busy: boolean
-  error: string | null
-  onSave: (workflow: AutomationWorkflow) => void
-  onCancel: () => void
+/** 输入中保留原串（包括空串、负号与小数点），仅将完整且合法的值写入模型。 */
+export function NumberField({ label, value, min, max, decimal, change }: {
+  label: string; value: number; min: number; max: number; decimal?: boolean; change: (n: number) => void
 }) {
-  const [draft, setDraft] = useState<AutomationWorkflow>(() => ({
-    ...initialWorkflow,
-    steps: initialWorkflow.steps.map(step => ({ ...step })),
-  }))
+  const [raw, setRaw] = useState<string | null>(null)
+  const [blurred, setBlurred] = useState(false)
+  const valid = (text: string) => (decimal ? /^-?(?:\d+\.?\d*|\.\d+)$/u : /^-?\d+$/u).test(text)
+    && Number(text) >= min && Number(text) <= max
+  const invalid = raw !== null && !valid(raw)
+  return <label className="field"><span>{label}</span>
+    <input type="text" inputMode={decimal ? 'decimal' : min < 0 ? 'text' : 'numeric'} maxLength={16}
+      value={raw ?? String(value)} aria-label={label} aria-invalid={invalid}
+      onChange={({ target: { value: text } }) => {
+        setRaw(text); setBlurred(false)
+        if (valid(text)) change(Number(text))
+      }} onBlur={() => { setBlurred(true); if (!invalid) setRaw(null) }} />
+    {blurred && invalid && <small role="alert">{t('请输入 {0} 至 {1} 之间的数值', min, max)}</small>}
+  </label>
+}
+
+export function WorkflowActionFields({ step, index, update }: {
+  step: WorkflowStep; index: number; update: (change: Partial<WorkflowStep>) => void
+}) {
+  const c = coordinatesOf(step)
+  const action = step.action
+  const duration = action === 'long_press' ? 600 : 350
+  return <div className="workflow-step-grid">
+    <label className="field"><span>{t('执行动作')}</span>
+      <select aria-label={t('步骤 {0} 执行动作', index + 1)} value={action} onChange={event => {
+        const next = event.target.value as WorkflowStepAction
+        update({ action: next, ...(next === 'swipe' && c.endX === null && c.normEndX === null
+          ? { coordinates: { ...c, direction: c.direction ?? 'up' } } : {}) })
+      }}>{WORKFLOW_STEP_ACTIONS.map(key => <option key={key} value={key}>{t(ACTION_LABELS[key])}</option>)}</select>
+    </label>
+    {action === 'wait' && <NumberField label={t('等待时长（毫秒）')} value={step.waitBeforeMs} min={0} max={30000} change={waitBeforeMs => update({ waitBeforeMs })} />}
+    {action === 'swipe' && <label className="field"><span>{t('滑动方向')}</span>
+      <select aria-label={t('步骤 {0} 滑动方向', index + 1)} value={c.direction ?? ''} onChange={event => {
+        const direction = event.target.value as WorkflowSwipeDirection | ''
+        // 方向模式必须清除两种旧终点，否则执行器会优先使用录制坐标。
+        update({ coordinates: { ...c, direction: direction || null, endX: null, endY: null,
+          normEndX: direction ? null : 0.5, normEndY: direction ? null : 0.2,
+          normX: direction ? c.normX : c.normX ?? 0.5, normY: direction ? c.normY : c.normY ?? 0.8 } })
+      }}><option value="">{t('起止坐标')}</option>{WORKFLOW_SWIPE_DIRECTIONS.map(key => <option key={key} value={key}>{t(SWIPE_LABELS[key])}</option>)}</select>
+    </label>}
+    {(action === 'long_press' || action === 'swipe') && <NumberField label={action === 'swipe' ? t('滑动时长（毫秒）') : t('长按时长（毫秒）')}
+      value={c.durationMs ?? duration} min={50} max={10000} change={durationMs => update({ coordinates: { ...c, durationMs } })} />}
+    {action === 'swipe' && !c.direction && <>
+      <NumberField label={t('终点 X')} decimal min={0} max={1} value={c.normEndX ?? 0.5} change={normEndX => update({ coordinates: { ...c, endX: null, endY: null, normEndX, normEndY: c.normEndY ?? 0.2 } })} />
+      <NumberField label={t('终点 Y')} decimal min={0} max={1} value={c.normEndY ?? 0.2} change={normEndY => update({ coordinates: { ...c, endX: null, endY: null, normEndY, normEndX: c.normEndX ?? 0.5 } })} />
+    </>}
+    {action === 'set_text' && <>
+      <label className="field"><span>{t('要输入的文字')}</span><input autoComplete="off" maxLength={512} value={step.textInput ?? ''} onChange={e => update({ textInput: e.target.value })} /></label>
+      <label><input type="checkbox" checked={step.submitInput} onChange={e => update({ submitInput: e.target.checked })} />{t('输入后提交回车')}</label>
+    </>}
+  </div>
+}
+
+function NodeFields({ step, index, steps, update, retake, defaultLimit }: {
+  step: WorkflowStep; index: number; steps: WorkflowStep[]; defaultLimit: number; update: (patch: Partial<WorkflowStep>) => void; retake?: () => void
+}) {
+  const ocr = step.ocrTarget ?? defaultOcrTarget()
+  const c = coordinatesOf(step)
+  const template = step.templateTarget
+  const edges = step.nextSteps ?? []
+  const selector = step.selector ?? { viewId: null, text: null, textContains: null, desc: null, className: null }
+  const options = steps.map((item, i) => <option key={item.id} value={item.id}>{i + 1} · {item.title}</option>)
+  return <div className="workflow-node-fields">
+    <div className="workflow-step-grid">
+      <label className="field"><span>{t('步骤标题')}</span><input aria-label={t('步骤 {0} 标题', index + 1)} value={step.title} maxLength={100} onChange={e => update({ title: e.target.value })} /></label>
+      <label className="field"><span>{t('步骤详细描述')}</span><textarea aria-label={t('步骤 {0} 详细描述', index + 1)} rows={2} maxLength={500} value={step.description} onChange={e => update({ description: e.target.value })} /></label>
+    </div>
+    <div className="workflow-ocr-box">
+      <label className="field"><span>{t('定位方式')}</span><select value={step.locateMode} aria-label={t('步骤 {0} 定位方式', index + 1)}
+        onChange={e => {
+          const locateMode = e.target.value as WorkflowLocateMode
+          const fixed = locateMode === 'coordinate' && ['tap', 'long_press'].includes(step.action) && c.x == null && c.normX == null
+          update({ locateMode, ...(fixed ? { coordinates: { ...c, normX: 0.5, normY: 0.5 } } : {}) })
+        }}>
+        {WORKFLOW_LOCATE_MODES.map(key => <option key={key} value={key}>{t(LOCATE_LABELS[key])}</option>)}
+      </select></label>
+      {step.locateMode.startsWith('template_') && (template ? <>
+        <small>{template.templates.join(' · ')}</small>
+        <NumberField label={t('匹配阈值')} value={template.threshold ?? 0.82} decimal min={0.5} max={0.99} change={threshold => update({ templateTarget: { ...template, threshold } })} />
+        <label><input type="checkbox" checked={template.greenMask ?? false} onChange={e => update({ templateTarget: { ...template, greenMask: e.target.checked } })} />{t('绿幕遮罩')}</label>
+      </> : <p className="settings-note">{t('请先框选模板图块')}</p>)}
+      {retake && <button className="button button-secondary" type="button" onClick={retake}>{t('重新框选识别区域')}</button>}
+      {(step.locateMode !== 'coordinate' || step.action === 'ocr_assert') && <>
+        <div className="workflow-step-grid">
+          <label className="field"><span>{t('OCR 识别文字')}</span><input maxLength={200} aria-label={t('步骤 {0} OCR 识别文字', index + 1)} value={ocr.text}
+            onChange={e => update({ ocrTarget: { ...ocr, text: e.target.value } })} /></label>
+          <label className="field"><span>{t('OCR 匹配方式')}</span><select value={ocr.matchMode} onChange={e => update({ ocrTarget: { ...ocr, matchMode: e.target.value as WorkflowOcrMatchMode } })}>
+            {WORKFLOW_OCR_MATCH_MODES.map(key => <option key={key} value={key}>{t(OCR_MATCH_LABELS[key])}</option>)}</select></label>
+        </div>
+        <label><input type="checkbox" checked={ocr.preferNearest} onChange={e => update({ ocrTarget: { ...ocr, preferNearest: e.target.checked } })} />{t('优先匹配录制区域附近')}</label>
+        {ocr.regionHint && <small>{t('录制区域：')}{ocr.regionHint.join(', ')}</small>}
+        {!!ocr.contextAnchors.length && <small>{t('周边锚点：{0}', ocr.contextAnchors.join('、'))}</small>}
+      </>}
+    </div>
+    <WorkflowActionFields step={step} index={index} update={update} />
+    <details className="workflow-options"><summary>{t('分支与循环')} · {edges.length}</summary>
+      {edges.map((edge, i) => <div className="workflow-actions-row" key={edge.stepId}>
+        <strong>{i + 1} · {steps.find(s => s.id === edge.stepId)?.title}</strong>
+        <label><input type="checkbox" checked={edge.jumpBack} onChange={e => update({ nextSteps: edges.map((v, j) => i === j ? { ...v, jumpBack: e.target.checked } : v) })} />{t('执行后回跳')}</label>
+        <button type="button" className="icon-button" disabled={!i} aria-label={t('提高优先级')} onClick={() => update({ nextSteps: move(edges, i, i - 1) })}><ArrowUp size={16} /></button>
+        <button type="button" className="icon-button" aria-label={t('移除分支')} onClick={() => update({ nextSteps: edges.filter(v => v !== edge) })}><X size={16} /></button>
+      </div>)}
+      <div className="workflow-step-grid">
+        <label className="field"><span>{t('添加候选分支')}</span><select value="" onChange={e => { if (e.target.value) update({ nextSteps: [...edges, { stepId: e.target.value, jumpBack: false }] }) }}>
+          <option value="">{t('按优先级匹配')}</option>{options.filter(opt => !edges.some(edge => edge.stepId === opt.key))}</select></label>
+        <label className="field"><span>{t('超时兜底')}</span><select value={step.onErrorStepId ?? ''} onChange={e => update({ onErrorStepId: e.target.value || null })}>
+          <option value="">{t('失败策略')}</option>{options}</select></label>
+        <label className="field"><span>{t('节点超时接手')}</span>
+          <select value={step.aiRecoveryMode ?? ''} onChange={e => {
+            const mode = e.target.value as WorkflowStep['aiRecoveryMode'] | ''
+            update({ aiRecoveryMode: mode || null, aiMaxSteps: mode && mode !== 'off' ? step.aiMaxSteps : null })
+          }}><option value="">{t('沿用工作流设置')}</option><option value="off">{t('关闭')}</option>
+            <option value="manual">{t('暂停等待确认')}</option><option value="auto">{t('自动接手')}</option></select>
+        </label>
+        {step.aiRecoveryMode && step.aiRecoveryMode !== 'off' && <NumberField label={t('节点 AI 最多操作步数')} value={step.aiMaxSteps ?? defaultLimit}
+          min={1} max={10} change={aiMaxSteps => update({ aiMaxSteps })} />}
+        <NumberField label={t('最大触发次数')} min={1} max={99} value={step.maxHits ?? 1} change={maxHits => update({ maxHits })} />
+      </div>
+    </details>
+    <details className="workflow-options"><summary>{t('高级参数：时序、容错、完成校验与坐标/无障碍回退')}</summary>
+      <div className="workflow-step-grid">
+        {step.action !== 'wait' && <NumberField label={t('前置等待（毫秒）')} min={0} max={30000} value={step.waitBeforeMs} change={waitBeforeMs => update({ waitBeforeMs })} />}
+        <NumberField label={t('等待目标超时（毫秒）')} min={500} max={60000} value={step.timeoutMs} change={timeoutMs => update({ timeoutMs })} />
+        <NumberField label={t('后置稳定（毫秒）')} min={0} max={10000} value={step.settleAfterMs} change={settleAfterMs => update({ settleAfterMs })} />
+        <NumberField label={t('画面静止检测（毫秒）')} min={0} max={5000} value={step.waitFreezesMs ?? 0} change={waitFreezesMs => update({ waitFreezesMs })} />
+        <NumberField label={t('失败重试次数')} min={0} max={5} value={step.retries} change={retries => update({ retries })} />
+        <label className="field"><span>{t('失败策略')}</span><select value={step.onFailure} onChange={e => update({ onFailure: e.target.value as WorkflowStepFailurePolicy })}>
+          {WORKFLOW_FAILURE_POLICIES.map(key => <option key={key} value={key}>{t(FAILURE_LABELS[key])}</option>)}</select></label>
+        <label><input type="checkbox" checked={step.optional} onChange={e => update({ optional: e.target.checked })} />{t('可选步骤')}</label>
+        <label className="field"><span>{t('完成后期望 OCR 文字（可选）')}</span><input maxLength={200} value={step.expectOcrText ?? ''} onChange={e => update({ expectOcrText: e.target.value })} /></label>
+        <label className="field"><span>{t('完成校验匹配方式')}</span><select value={step.expectOcrMatchMode} onChange={e => update({ expectOcrMatchMode: e.target.value as WorkflowOcrMatchMode })}>
+          {WORKFLOW_OCR_MATCH_MODES.map(key => <option key={key} value={key}>{t(OCR_MATCH_LABELS[key])}</option>)}</select></label>
+        <label className="field"><span>{t('无障碍视图 ID（回退）')}</span><input maxLength={256} value={selector.viewId ?? ''} onChange={e => update({ selector: { ...selector, viewId: e.target.value } })} /></label>
+        <label className="field"><span>{t('无障碍文本（回退）')}</span><input maxLength={200} value={selector.text ?? ''} onChange={e => update({ selector: { ...selector, text: e.target.value } })} /></label>
+        <NumberField label={t('相对坐标 X（0~1）')} min={0} max={1} decimal value={c.normX ?? 0.5} change={normX => update({ coordinates: { ...c, x: null, y: null, normX, normY: c.normY ?? 0.5 } })} />
+        <NumberField label={t('相对坐标 Y（0~1）')} min={0} max={1} decimal value={c.normY ?? 0.5} change={normY => update({ coordinates: { ...c, x: null, y: null, normY, normX: c.normX ?? 0.5 } })} />
+      </div>
+    </details>
+  </div>
+}
+
+function move<T>(items: T[], from: number, to: number) {
+  const copy = [...items]
+  copy.splice(to, 0, ...copy.splice(from, 1))
+  return copy
+}
+export function AutomationWorkflowEditor({ mode, initialWorkflow, busy, error, onSave, onCancel, onRetake }: {
+  mode: AutomationWorkflowWriteMode; initialWorkflow: AutomationWorkflow; busy: boolean; error: string | null
+  onSave: (workflow: AutomationWorkflow) => void; onCancel: () => void
+  onRetake: (workflow: AutomationWorkflow, id: string) => void
+}) {
+  const [draft, setDraft] = useState(initialWorkflow)
+  const [selected, select] = useState<string | null>(draft.steps[0]?.id ?? null)
   const [localError, setLocalError] = useState<string | null>(null)
-
-  const updateStep = (index: number, updater: (step: WorkflowStep) => WorkflowStep): void => {
-    setLocalError(null)
-    setDraft(current => ({
-      ...current,
-      steps: current.steps.map((step, stepIndex) => (stepIndex === index ? updater(step) : step)),
-    }))
+  const root = useRef<HTMLFieldSetElement>(null)
+  const steps = draft.steps
+  const full = steps.length >= AUTOMATION_WORKFLOW_LIMITS.maxStepsPerWorkflow
+  const patch = (change: Partial<AutomationWorkflow>) => { setDraft({ ...draft, ...change }); setLocalError(null) }
+  const numberValid = () => {
+    const invalid = root.current?.querySelector<HTMLInputElement>('input[aria-invalid="true"]')
+    if (!invalid) return true
+    const options = invalid.closest('details')
+    if (options) options.open = true
+    invalid.focus()
+    setLocalError(t('请检查数值范围'))
+    return false
   }
-
-  const moveStep = (index: number, delta: -1 | 1): void => {
-    const targetIndex = index + delta
-    if (targetIndex < 0 || targetIndex >= draft.steps.length) return
-    setLocalError(null)
-    setDraft(current => {
-      const next = [...current.steps]
-      const [item] = next.splice(index, 1)
-      next.splice(targetIndex, 0, item)
-      return { ...current, steps: next }
-    })
+  function insert(index: number, source?: WorkflowStep) {
+    if (full || !numberValid()) return
+    const step = source ? { ...source, id: createWorkflowId('step'), title: sanitizeWorkflowInlineText(t('{0}（副本）', source.title), 100) } : createBlankWorkflowStep(index)
+    patch({ steps: [...steps.slice(0, index), step, ...steps.slice(index)] })
+    select(step.id)
   }
-
-  const insertStepAfter = (index: number): void => {
-    if (draft.steps.length >= AUTOMATION_WORKFLOW_LIMITS.maxStepsPerWorkflow) {
-      setLocalError(t('单个工作流最多 {0} 个步骤', AUTOMATION_WORKFLOW_LIMITS.maxStepsPerWorkflow))
-      return
+  function remove(node: WorkflowStep) {
+    if (steps.some(step => step !== node && (step.onErrorStepId === node.id || step.nextSteps?.some(edge => edge.stepId === node.id))) ||
+      draft.pendingPatches?.some(item => item.stepId === node.id)) {
+      setLocalError(t('其他节点仍引用此步骤，请先调整流转条件')); return
     }
-    setLocalError(null)
-    setDraft(current => {
-      const next = [...current.steps]
-      next.splice(index + 1, 0, createBlankWorkflowStep(index + 1))
-      return { ...current, steps: next }
-    })
+    patch({ steps: steps.filter(item => item !== node) })
+    select(null)
   }
-
-  const duplicateStep = (index: number): void => {
-    if (draft.steps.length >= AUTOMATION_WORKFLOW_LIMITS.maxStepsPerWorkflow) {
-      setLocalError(t('单个工作流最多 {0} 个步骤', AUTOMATION_WORKFLOW_LIMITS.maxStepsPerWorkflow))
-      return
-    }
-    setLocalError(null)
-    setDraft(current => {
-      const source = current.steps[index]
-      const copy: WorkflowStep = {
-        ...source,
-        id: createWorkflowId('step'),
-        title: sanitizeWorkflowInlineText(`${source.title} (副本)`, AUTOMATION_WORKFLOW_LIMITS.maxTitleChars),
-        ocrTarget: source.ocrTarget ? { ...source.ocrTarget, contextAnchors: [...source.ocrTarget.contextAnchors] } : null,
-        selector: source.selector ? { ...source.selector } : null,
-        coordinates: source.coordinates ? { ...source.coordinates } : null,
-        recordedMeta: source.recordedMeta ? { ...source.recordedMeta } : null,
-      }
-      const next = [...current.steps]
-      next.splice(index + 1, 0, copy)
-      return { ...current, steps: next }
-    })
-  }
-
-  const removeStep = (index: number): void => {
-    if (draft.steps.length <= 1) return
-    setLocalError(null)
-    setDraft(current => ({
-      ...current,
-      steps: current.steps.filter((_, stepIndex) => stepIndex !== index),
-    }))
-  }
-
-  const handleSubmit = (event: React.FormEvent): void => {
-    event.preventDefault()
-    setLocalError(null)
-    const now = Date.now()
-    const candidate: AutomationWorkflow = {
-      ...draft,
-      schema: 1,
-      name: sanitizeWorkflowInlineText(draft.name, AUTOMATION_WORKFLOW_LIMITS.maxNameChars),
-      description: sanitizeWorkflowInlineText(draft.description, AUTOMATION_WORKFLOW_LIMITS.maxDescriptionChars),
-      packageName: draft.packageName.trim(),
-      componentName: sanitizeWorkflowInlineText(draft.componentName ?? '', 512) || null,
-      createdAtMs: draft.createdAtMs > 0 ? draft.createdAtMs : now,
-      updatedAtMs: now,
-      steps: draft.steps.map((step, index) => cleanStepForSave(step, index)),
-    }
+  function save() {
+    if (!numberValid()) return
     try {
-      const validated = assertAutomationWorkflowInput(candidate)
-      onSave(validated)
-    } catch (failure) {
-      setLocalError(failure instanceof Error ? failure.message : t('工作流内容不合法，请检查后重试'))
-    }
+      const cleaned = steps.map(cleanStepForSave)
+      const missing = cleaned.findIndex(step => step.enabled && ['tap', 'long_press'].includes(step.action) &&
+        !step.locateMode.startsWith('template_') && step.coordinates?.x == null && step.coordinates?.normX == null &&
+        (step.locateMode === 'coordinate' || (!step.ocrTarget && !step.selector)))
+      if (missing !== -1) {
+        select(cleaned[missing].id)
+        setLocalError(t('请为步骤 {0} 指定识别目标或点击坐标', missing + 1)); return
+      }
+      onSave(assertAutomationWorkflowInput({ ...draft, name: sanitizeWorkflowInlineText(draft.name, 80),
+        description: sanitizeWorkflowInlineText(draft.description, 500), componentName: sanitizeWorkflowInlineText(draft.componentName ?? '', 512) || null,
+        updatedAtMs: Date.now(), steps: cleaned }))
+    } catch (failure) { setLocalError(failure instanceof Error ? failure.message : t('工作流内容不合法，请检查后重试')) }
   }
-
-  const displayError = localError ?? error
-
-  return (
-    <form className="workflow-editor" data-testid="automation-workflow-editor" onSubmit={handleSubmit}>
-      <div className="workflow-editor-header">
-        <h4>{mode === 'create' ? t('新建工作流编排') : t('编排工作流步骤')}</h4>
-        <button className="button button-secondary compact-button" type="button" onClick={onCancel} disabled={busy}>
-          <X size={16} />{t('取消编排')}
-        </button>
-      </div>
-
+  const title = (id: string) => steps.find(item => item.id === id)?.title ?? id
+  return <fieldset ref={root} className="workflow-editor" data-testid="automation-workflow-editor" disabled={busy}>
+    <div className="workflow-editor-header"><h4>{mode === 'create' ? t('新建工作流编排') : t('编排工作流步骤')}</h4><small>{draft.packageName} · {draft.revision}</small></div>
+    <div className="workflow-editor-meta">
+      <label className="field"><span>{t('工作流名称')}</span><input maxLength={80} value={draft.name} onChange={e => patch({ name: e.target.value })} /></label>
+      <label className="field"><span>{t('工作流整体描述')}</span><textarea rows={2} maxLength={500} value={draft.description} onChange={e => patch({ description: e.target.value })} /></label>
+    </div>
+    <details className="workflow-options"><summary>{t('执行设置与 AI 接手')}</summary>
       <div className="workflow-editor-meta">
-        <label className="field">
-          <span>{t('工作流名称')}</span>
-          <input
-            type="text"
-            value={draft.name}
-            maxLength={AUTOMATION_WORKFLOW_LIMITS.maxNameChars}
-            disabled={busy}
-            aria-label={t('工作流名称')}
-            placeholder={t('例如：每日签到与领券流程')}
-            onChange={event => {
-              setLocalError(null)
-              setDraft(current => ({ ...current, name: event.target.value }))
-            }}
-          />
-        </label>
-
-        <label className="field">
-          <span>{t('目标应用包名')}</span>
-          <input
-            type="text"
-            value={draft.packageName}
-            disabled={busy}
-            aria-label={t('工作流目标应用包名')}
-            placeholder="com.example.app"
-            onChange={event => {
-              setLocalError(null)
-              setDraft(current => ({ ...current, packageName: event.target.value }))
-            }}
-          />
-        </label>
-
-        <div className="workflow-editor-full">
-          <ApplicationPicker
-            bridge={bridge}
-            selected={draft.packageName ? [draft.packageName] : []}
-            disabled={busy}
-            onChange={packages => {
-              const latest = packages[packages.length - 1] ?? ''
-              if (latest !== '') {
-                setLocalError(null)
-                setDraft(current => ({ ...current, packageName: latest, componentName: null }))
-              }
-            }}
-          />
+        <label className="field"><span>{t('执行画面')}</span><select value={draft.surface} onChange={e => patch({ surface: e.target.value as WorkflowSurface })}>
+          {WORKFLOW_SURFACES.map(key => <option key={key} value={key}>{t(SURFACE_LABELS[key])}</option>)}</select></label>
+        <label className="field"><span>{t('入口组件（可选）')}</span><input maxLength={512} value={draft.componentName ?? ''} onChange={e => patch({ componentName: e.target.value })} /></label>
+        <label className="field"><span>{t('超时接手')}</span><select value={draft.aiRecoveryMode ?? 'off'} onChange={e => patch({ aiRecoveryMode: e.target.value as AutomationWorkflow['aiRecoveryMode'] })}>
+          <option value="off">{t('关闭')}</option><option value="manual">{t('暂停等待确认')}</option><option value="auto">{t('自动接手')}</option></select></label>
+        <NumberField label={t('AI 最多操作步数')} value={draft.aiMaxSteps ?? 3} min={1} max={10} change={aiMaxSteps => patch({ aiMaxSteps })} />
+      </div>
+      <div className="workflow-check-row">
+        {([['enabled', t('启用该工作流')], ['autoLoadOnStart', t('执行时自动加载应用')], ['isHoming', t('公共归位流')], ['isWatchdog', t('弹窗守护')],
+          ['harnessCallable', t('允许 Harness 调用')], ['aiSavePatch', t('保存 AI 候选补丁')]] as const).map(([key, text]) => <label key={key}>
+          <input type="checkbox" checked={draft[key] ?? false} onChange={e => patch({ [key]: e.target.checked })} />{text}</label>)}
+      </div>
+      {steps.some(step => step.enabled && (step.aiRecoveryMode ?? draft.aiRecoveryMode ?? 'off') !== 'off') && <p className="settings-note">{t('AI 接手需要允许 Harness 调用。请在执行前选择接收会话，或从对话中启动。')}</p>}
+    </details>
+    <div className="workflow-steps-flow" data-testid="workflow-steps-flow">
+      {steps.map((step, i) => {
+        const open = selected === step.id
+        const update = (change: Partial<WorkflowStep>) => patch({ steps: steps.map(item => item === step ? { ...step, ...change } : item) })
+        return <div className="workflow-graph-row" key={step.id}>
+          <section className={`workflow-step-card${open ? ' is-selected' : ''}${step.enabled ? '' : ' is-disabled'}`}>
+            <button type="button" className="workflow-node-head" aria-expanded={open} onClick={() => { if (numberValid()) select(open ? null : step.id) }}>
+              <span className="workflow-step-index">{i + 1}</span><span><strong>{step.title}</strong><small>{t(LOCATE_LABELS[step.locateMode])} · {t(ACTION_LABELS[step.action])}</small></span>
+              <span className="workflow-chip">× {step.maxHits ?? 1}</span>
+            </button>
+            {open && <>
+              <div className="workflow-step-toolbar">
+                <label><input type="checkbox" aria-label={t('启用步骤 {0}', i + 1)} checked={step.enabled} onChange={e => update({ enabled: e.target.checked })} />{t('启用')}</label>
+                <button type="button" className="icon-button" disabled={!i} aria-label={t('上移步骤 {0}', i + 1)} onClick={() => patch({ steps: move(steps, i, i - 1) })}><ArrowUp size={16} /></button>
+                <button type="button" className="icon-button" disabled={i === steps.length - 1} aria-label={t('下移步骤 {0}', i + 1)} onClick={() => patch({ steps: move(steps, i, i + 1) })}><ArrowDown size={16} /></button>
+                <button type="button" className="icon-button" disabled={full} aria-label={t('复制步骤 {0}', i + 1)} onClick={() => insert(i + 1, step)}><Copy size={16} /></button>
+                <button type="button" className="icon-button" disabled={full} aria-label={t('在步骤 {0} 后插入步骤', i + 1)} onClick={() => insert(i + 1)}><Plus size={16} /></button>
+                <button type="button" className="icon-button" disabled={steps.length === 1} aria-label={t('删除步骤 {0}', i + 1)} onClick={() => remove(step)}><Trash2 size={16} /></button>
+              </div>
+              <NodeFields step={step} index={i} steps={steps} defaultLimit={draft.aiMaxSteps ?? 3} update={update} retake={draft.surface === 'virtual_screen' ? () => { if (numberValid()) onRetake(draft, step.id) } : undefined} />
+            </>}
+          </section>
+          <div className="workflow-links">
+            {step.nextSteps?.length ? step.nextSteps.map((edge, rank) => <button type="button" key={edge.stepId} className="workflow-chip is-accent" onClick={() => { if (numberValid()) select(edge.stepId) }}>
+              {rank + 1} → {title(edge.stepId)} {edge.jumpBack && `↩ ${t('执行后回跳')}`}</button>) : i < steps.length - 1 && step.action !== 'stop_task' && <ArrowDown size={17} />}
+            {step.onErrorStepId && <span className="workflow-chip is-danger">{t('超时兜底')} → {title(step.onErrorStepId)}</span>}
+          </div>
         </div>
-
-        <label className="field workflow-editor-full">
-          <span>{t('工作流整体描述')}</span>
-          <textarea
-            rows={2}
-            value={draft.description}
-            maxLength={AUTOMATION_WORKFLOW_LIMITS.maxDescriptionChars}
-            disabled={busy}
-            aria-label={t('工作流整体描述')}
-            placeholder={t('描述整个工作流的触发目的、前置条件与预期效果')}
-            onChange={event => {
-              setLocalError(null)
-              setDraft(current => ({ ...current, description: event.target.value }))
-            }}
-          />
-        </label>
-
-        <label className="field">
-          <span>{t('执行画面')}</span>
-          <select
-            value={draft.surface}
-            disabled={busy}
-            aria-label={t('执行画面')}
-            onChange={event => setDraft(current => ({ ...current, surface: event.target.value as WorkflowSurface }))}
-          >
-            {WORKFLOW_SURFACES.map(surface => (
-              <option key={surface} value={surface}>{t(SURFACE_LABELS[surface])}</option>
-            ))}
-          </select>
-        </label>
-
-        <label className="field">
-          <span>{t('入口组件（可选）')}</span>
-          <input
-            type="text"
-            value={draft.componentName ?? ''}
-            disabled={busy}
-            aria-label={t('入口组件（可选）')}
-            placeholder={t('留空则使用应用默认入口')}
-            onChange={event => setDraft(current => ({
-              ...current,
-              componentName: event.target.value.trim() === '' ? null : event.target.value,
-            }))}
-          />
-        </label>
-      </div>
-
-      <div className="workflow-editor-switches">
-        <label className="toggle-row">
-          <span>
-            <strong>{t('启用该工作流')}</strong>
-            <small>{t('停用后不会响应执行请求')}</small>
-          </span>
-          <input
-            type="checkbox"
-            role="switch"
-            checked={draft.enabled}
-            disabled={busy}
-            onChange={event => setDraft(current => ({ ...current, enabled: event.target.checked }))}
-          />
-        </label>
-        <label className="toggle-row">
-          <span>
-            <strong>{t('执行时自动加载应用')}</strong>
-            <small>{t('自动拉起副屏并打开目标应用后再按步骤继续')}</small>
-          </span>
-          <input
-            type="checkbox"
-            role="switch"
-            checked={draft.autoLoadOnStart}
-            disabled={busy}
-            onChange={event => setDraft(current => ({ ...current, autoLoadOnStart: event.target.checked }))}
-          />
-        </label>
-      </div>
-
-      <div className="workflow-steps-flow" data-testid="workflow-steps-flow">
-        {draft.steps.map((step, index) => {
-          const supportsLocate = step.action === 'tap' || step.action === 'long_press' || step.action === 'set_text' || step.action === 'swipe'
-          const showsOcr = supportsLocate || step.action === 'ocr_assert'
-          const sourceLabel = step.recordedMeta ? SOURCE_LABELS[step.recordedMeta.recognizedBy] : null
-          return (
-            <div key={step.id}>
-              {index > 0 && (
-                <div className="workflow-step-connector" aria-hidden="true">
-                  <ArrowDown size={15} />
-                </div>
-              )}
-              <section
-                className={`workflow-step-card${step.enabled ? '' : ' is-disabled'}`}
-                data-testid={`workflow-step-${index}`}
-                aria-label={t('步骤 {0}', index + 1)}
-              >
-                <div className="workflow-step-head">
-                  <div className="workflow-step-badges">
-                    <span className="workflow-step-index">{index + 1}</span>
-                    <span className="workflow-step-tag">{t(ACTION_LABELS[step.action])}</span>
-                    {sourceLabel !== null && (
-                      <span className={`workflow-step-tag${step.ocrTarget !== null ? ' is-ocr' : ''}`}>
-                        {t(sourceLabel)}
-                      </span>
-                    )}
-                    {step.ocrTarget !== null && step.ocrTarget.text !== '' && (
-                      <span className="workflow-step-tag is-ocr">OCR: {step.ocrTarget.text}</span>
-                    )}
-                  </div>
-                  <div className="workflow-step-toolbar">
-                    <label className="workflow-step-tag">
-                      <input
-                        type="checkbox"
-                        checked={step.enabled}
-                        disabled={busy}
-                        aria-label={t('启用步骤 {0}', index + 1)}
-                        onChange={event => updateStep(index, current => ({ ...current, enabled: event.target.checked }))}
-                      />
-                      <span>{step.enabled ? t('启用') : t('已跳过')}</span>
-                    </label>
-                    <button
-                      className="button button-secondary compact-button"
-                      type="button"
-                      aria-label={t('上移步骤 {0}', index + 1)}
-                      disabled={busy || index === 0}
-                      onClick={() => moveStep(index, -1)}
-                    >
-                      <ArrowUp size={15} />
-                    </button>
-                    <button
-                      className="button button-secondary compact-button"
-                      type="button"
-                      aria-label={t('下移步骤 {0}', index + 1)}
-                      disabled={busy || index === draft.steps.length - 1}
-                      onClick={() => moveStep(index, 1)}
-                    >
-                      <ArrowDown size={15} />
-                    </button>
-                    <button
-                      className="button button-secondary compact-button"
-                      type="button"
-                      aria-label={t('复制步骤 {0}', index + 1)}
-                      disabled={busy || draft.steps.length >= AUTOMATION_WORKFLOW_LIMITS.maxStepsPerWorkflow}
-                      onClick={() => duplicateStep(index)}
-                    >
-                      <Copy size={15} />
-                    </button>
-                    <button
-                      className="button button-secondary compact-button"
-                      type="button"
-                      aria-label={t('在步骤 {0} 后插入步骤', index + 1)}
-                      disabled={busy || draft.steps.length >= AUTOMATION_WORKFLOW_LIMITS.maxStepsPerWorkflow}
-                      onClick={() => insertStepAfter(index)}
-                    >
-                      <Plus size={15} />
-                    </button>
-                    <button
-                      className="button button-secondary compact-button"
-                      type="button"
-                      aria-label={t('删除步骤 {0}', index + 1)}
-                      disabled={busy || draft.steps.length <= 1}
-                      onClick={() => removeStep(index)}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="workflow-step-grid">
-                  <label className="field">
-                    <span>{t('步骤标题')}</span>
-                    <input
-                      type="text"
-                      value={step.title}
-                      maxLength={AUTOMATION_WORKFLOW_LIMITS.maxTitleChars}
-                      disabled={busy}
-                      aria-label={t('步骤 {0} 标题', index + 1)}
-                      onChange={event => updateStep(index, current => ({ ...current, title: event.target.value }))}
-                    />
-                  </label>
-
-                  <label className="field">
-                    <span>{t('执行动作')}</span>
-                    <select
-                      value={step.action}
-                      disabled={busy}
-                      aria-label={t('步骤 {0} 执行动作', index + 1)}
-                      onChange={event => {
-                        const nextAction = event.target.value as WorkflowStepAction
-                        updateStep(index, current => ({
-                          ...current,
-                          action: nextAction,
-                          locateMode: nextAction === 'ocr_assert' ? 'ocr_only' : current.locateMode,
-                          ocrTarget: nextAction === 'ocr_assert' && current.ocrTarget === null
-                            ? defaultOcrTarget()
-                            : current.ocrTarget,
-                          coordinates: nextAction === 'swipe' && current.coordinates === null
-                            ? {
-                                x: null, y: null, endX: null, endY: null,
-                                normX: null, normY: null, normEndX: null, normEndY: null,
-                                direction: 'up', durationMs: 350,
-                              }
-                            : current.coordinates,
-                        }))
-                      }}
-                    >
-                      {WORKFLOW_STEP_ACTIONS.map(action => (
-                        <option key={action} value={action}>{t(ACTION_LABELS[action])}</option>
-                      ))}
-                    </select>
-                  </label>
-
-                  {supportsLocate && (
-                    <label className="field">
-                      <span>{t('定位方式')}</span>
-                      <select
-                        value={step.locateMode}
-                        disabled={busy}
-                        aria-label={t('步骤 {0} 定位方式', index + 1)}
-                        onChange={event => updateStep(index, current => ({
-                          ...current,
-                          locateMode: event.target.value as WorkflowLocateMode,
-                        }))}
-                      >
-                        {WORKFLOW_LOCATE_MODES.map(locate => (
-                          <option key={locate} value={locate}>{t(LOCATE_LABELS[locate])}</option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-
-                  <label className="field workflow-editor-full">
-                    <span>{t('步骤详细描述')}</span>
-                    <textarea
-                      rows={2}
-                      value={step.description}
-                      maxLength={AUTOMATION_WORKFLOW_LIMITS.maxDescriptionChars}
-                      disabled={busy}
-                      aria-label={t('步骤 {0} 详细描述', index + 1)}
-                      placeholder={t('自由补充这一步要做什么、在什么页面触发、需要注意什么')}
-                      onChange={event => updateStep(index, current => ({ ...current, description: event.target.value }))}
-                    />
-                  </label>
-                </div>
-
-                {showsOcr && (
-                  <div className="workflow-ocr-box">
-                    <p className="workflow-ocr-box-title">{t('OCR 文字识别定位（复刻用户在画面上的操作）')}</p>
-                    <div className="workflow-step-grid">
-                      <label className="field">
-                        <span>{t('OCR 识别文字')}</span>
-                        <input
-                          type="text"
-                          value={step.ocrTarget?.text ?? ''}
-                          maxLength={AUTOMATION_WORKFLOW_LIMITS.maxOcrTextChars}
-                          disabled={busy}
-                          aria-label={t('步骤 {0} OCR 识别文字', index + 1)}
-                          placeholder={t('输入画面中按钮或区域的文字，留空则走无障碍/坐标')}
-                          onChange={event => {
-                            const text = event.target.value
-                            updateStep(index, current => ({
-                              ...current,
-                              ocrTarget: text === ''
-                                ? null
-                                : { ...(current.ocrTarget ?? defaultOcrTarget()), text },
-                            }))
-                          }}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>{t('OCR 匹配方式')}</span>
-                        <select
-                          value={step.ocrTarget?.matchMode ?? 'contains'}
-                          disabled={busy || step.ocrTarget === null}
-                          aria-label={t('步骤 {0} OCR 匹配方式', index + 1)}
-                          onChange={event => updateStep(index, current => ({
-                            ...current,
-                            ocrTarget: current.ocrTarget === null
-                              ? null
-                              : { ...current.ocrTarget, matchMode: event.target.value as WorkflowOcrMatchMode },
-                          }))}
-                        >
-                          {WORKFLOW_OCR_MATCH_MODES.map(matchMode => (
-                            <option key={matchMode} value={matchMode}>{t(OCR_MATCH_LABELS[matchMode])}</option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-                    {step.ocrTarget !== null && (
-                      <div className="workflow-anchors-row">
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={step.ocrTarget.preferNearest}
-                            disabled={busy}
-                            onChange={event => updateStep(index, current => ({
-                              ...current,
-                              ocrTarget: current.ocrTarget === null
-                                ? null
-                                : { ...current.ocrTarget, preferNearest: event.target.checked },
-                            }))}
-                          />{' '}
-                          {t('优先匹配录制区域附近')}
-                        </label>
-                        {step.ocrTarget.regionHint !== null && (
-                          <span>
-                            {t('录制区域：')}
-                            {step.ocrTarget.regionHint.map(value => `${Math.round(value * 100)}%`).join(' / ')}
-                          </span>
-                        )}
-                        {step.ocrTarget.contextAnchors.length > 0 && (
-                          <span>
-                            {t('周边锚点：{0}', step.ocrTarget.contextAnchors.join('、'))}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {step.action === 'set_text' && (
-                  <div className="workflow-step-grid">
-                    <label className="field">
-                      <span>{t('要输入的文字')}</span>
-                      <input
-                        type="text"
-                        value={step.textInput ?? ''}
-                        maxLength={AUTOMATION_WORKFLOW_LIMITS.maxTextInputChars}
-                        disabled={busy}
-                        aria-label={t('步骤 {0} 输入文字', index + 1)}
-                        placeholder={t('输入要在目标输入框写入的文本')}
-                        onChange={event => updateStep(index, current => ({ ...current, textInput: event.target.value }))}
-                      />
-                    </label>
-                    <label className="toggle-row">
-                      <span>
-                        <strong>{t('输入后提交回车')}</strong>
-                        <small>{t('自动触发确认/搜索键')}</small>
-                      </span>
-                      <input
-                        type="checkbox"
-                        role="switch"
-                        checked={step.submitInput}
-                        disabled={busy}
-                        onChange={event => updateStep(index, current => ({ ...current, submitInput: event.target.checked }))}
-                      />
-                    </label>
-                  </div>
-                )}
-
-                {step.action === 'swipe' && (
-                  <div className="workflow-step-grid">
-                    <label className="field">
-                      <span>{t('滑动方向')}</span>
-                      <select
-                        value={step.coordinates?.direction ?? 'up'}
-                        disabled={busy}
-                        aria-label={t('步骤 {0} 滑动方向', index + 1)}
-                        onChange={event => updateStep(index, current => ({
-                          ...current,
-                          coordinates: {
-                            x: current.coordinates?.x ?? null,
-                            y: current.coordinates?.y ?? null,
-                            endX: current.coordinates?.endX ?? null,
-                            endY: current.coordinates?.endY ?? null,
-                            normX: current.coordinates?.normX ?? null,
-                            normY: current.coordinates?.normY ?? null,
-                            normEndX: current.coordinates?.normEndX ?? null,
-                            normEndY: current.coordinates?.normEndY ?? null,
-                            direction: event.target.value as WorkflowSwipeDirection,
-                            durationMs: current.coordinates?.durationMs ?? 350,
-                          },
-                        }))}
-                      >
-                        {WORKFLOW_SWIPE_DIRECTIONS.map(direction => (
-                          <option key={direction} value={direction}>{t(SWIPE_LABELS[direction])}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="field">
-                      <span>{t('滑动时长（毫秒）')}</span>
-                      <input
-                        type="number"
-                        min={AUTOMATION_WORKFLOW_LIMITS.durationMs.min}
-                        max={AUTOMATION_WORKFLOW_LIMITS.durationMs.max}
-                        value={step.coordinates?.durationMs ?? 350}
-                        disabled={busy}
-                        onChange={event => {
-                          const durationMs = parseBoundedInt(
-                            event.target.value,
-                            350,
-                            AUTOMATION_WORKFLOW_LIMITS.durationMs.min,
-                            AUTOMATION_WORKFLOW_LIMITS.durationMs.max,
-                          )
-                          updateStep(index, current => ({
-                            ...current,
-                            coordinates: {
-                              x: current.coordinates?.x ?? null,
-                              y: current.coordinates?.y ?? null,
-                              endX: current.coordinates?.endX ?? null,
-                              endY: current.coordinates?.endY ?? null,
-                              normX: current.coordinates?.normX ?? null,
-                              normY: current.coordinates?.normY ?? null,
-                              normEndX: current.coordinates?.normEndX ?? null,
-                              normEndY: current.coordinates?.normEndY ?? null,
-                              direction: current.coordinates?.direction ?? 'up',
-                              durationMs,
-                            },
-                          }))
-                        }}
-                      />
-                    </label>
-                  </div>
-                )}
-
-                <details className="workflow-step-advanced">
-                  <summary>{t('高级参数：时序、容错、完成校验与坐标/无障碍回退')}</summary>
-                  <div className="workflow-step-grid">
-                    <label className="field">
-                      <span>{t('前置等待（毫秒）')}</span>
-                      <input
-                        type="number"
-                        min={AUTOMATION_WORKFLOW_LIMITS.waitBeforeMs.min}
-                        max={AUTOMATION_WORKFLOW_LIMITS.waitBeforeMs.max}
-                        value={step.waitBeforeMs}
-                        disabled={busy}
-                        onChange={event => updateStep(index, current => ({
-                          ...current,
-                          waitBeforeMs: parseBoundedInt(
-                            event.target.value,
-                            current.waitBeforeMs,
-                            AUTOMATION_WORKFLOW_LIMITS.waitBeforeMs.min,
-                            AUTOMATION_WORKFLOW_LIMITS.waitBeforeMs.max,
-                          ),
-                        }))}
-                      />
-                    </label>
-                    <label className="field">
-                      <span>{t('等待目标超时（毫秒）')}</span>
-                      <input
-                        type="number"
-                        min={AUTOMATION_WORKFLOW_LIMITS.timeoutMs.min}
-                        max={AUTOMATION_WORKFLOW_LIMITS.timeoutMs.max}
-                        value={step.timeoutMs}
-                        disabled={busy}
-                        onChange={event => updateStep(index, current => ({
-                          ...current,
-                          timeoutMs: parseBoundedInt(
-                            event.target.value,
-                            current.timeoutMs,
-                            AUTOMATION_WORKFLOW_LIMITS.timeoutMs.min,
-                            AUTOMATION_WORKFLOW_LIMITS.timeoutMs.max,
-                          ),
-                        }))}
-                      />
-                    </label>
-                    <label className="field">
-                      <span>{t('后置稳定（毫秒）')}</span>
-                      <input
-                        type="number"
-                        min={AUTOMATION_WORKFLOW_LIMITS.settleAfterMs.min}
-                        max={AUTOMATION_WORKFLOW_LIMITS.settleAfterMs.max}
-                        value={step.settleAfterMs}
-                        disabled={busy}
-                        onChange={event => updateStep(index, current => ({
-                          ...current,
-                          settleAfterMs: parseBoundedInt(
-                            event.target.value,
-                            current.settleAfterMs,
-                            AUTOMATION_WORKFLOW_LIMITS.settleAfterMs.min,
-                            AUTOMATION_WORKFLOW_LIMITS.settleAfterMs.max,
-                          ),
-                        }))}
-                      />
-                    </label>
-                    <label className="field">
-                      <span>{t('失败重试次数')}</span>
-                      <input
-                        type="number"
-                        min={AUTOMATION_WORKFLOW_LIMITS.retries.min}
-                        max={AUTOMATION_WORKFLOW_LIMITS.retries.max}
-                        value={step.retries}
-                        disabled={busy}
-                        onChange={event => updateStep(index, current => ({
-                          ...current,
-                          retries: parseBoundedInt(
-                            event.target.value,
-                            current.retries,
-                            AUTOMATION_WORKFLOW_LIMITS.retries.min,
-                            AUTOMATION_WORKFLOW_LIMITS.retries.max,
-                          ),
-                        }))}
-                      />
-                    </label>
-                    <label className="field">
-                      <span>{t('失败策略')}</span>
-                      <select
-                        value={step.onFailure}
-                        disabled={busy}
-                        onChange={event => updateStep(index, current => ({
-                          ...current,
-                          onFailure: event.target.value as WorkflowStepFailurePolicy,
-                        }))}
-                      >
-                        {WORKFLOW_FAILURE_POLICIES.map(policy => (
-                          <option key={policy} value={policy}>{t(FAILURE_LABELS[policy])}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="toggle-row">
-                      <span>
-                        <strong>{t('可选步骤')}</strong>
-                        <small>{t('目标未出现时自动跳过')}</small>
-                      </span>
-                      <input
-                        type="checkbox"
-                        role="switch"
-                        checked={step.optional}
-                        disabled={busy}
-                        onChange={event => updateStep(index, current => ({ ...current, optional: event.target.checked }))}
-                      />
-                    </label>
-                    <label className="field">
-                      <span>{t('完成后期望 OCR 文字（可选）')}</span>
-                      <input
-                        type="text"
-                        value={step.expectOcrText ?? ''}
-                        maxLength={AUTOMATION_WORKFLOW_LIMITS.maxOcrTextChars}
-                        disabled={busy}
-                        placeholder={t('例如：签到成功')}
-                        onChange={event => updateStep(index, current => ({
-                          ...current,
-                          expectOcrText: event.target.value === '' ? null : event.target.value,
-                        }))}
-                      />
-                    </label>
-                    <label className="field">
-                      <span>{t('完成校验匹配方式')}</span>
-                      <select
-                        value={step.expectOcrMatchMode}
-                        disabled={busy}
-                        onChange={event => updateStep(index, current => ({
-                          ...current,
-                          expectOcrMatchMode: event.target.value as WorkflowOcrMatchMode,
-                        }))}
-                      >
-                        {WORKFLOW_OCR_MATCH_MODES.map(matchMode => (
-                          <option key={matchMode} value={matchMode}>{t(OCR_MATCH_LABELS[matchMode])}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="field">
-                      <span>{t('无障碍视图 ID（回退）')}</span>
-                      <input
-                        type="text"
-                        value={step.selector?.viewId ?? ''}
-                        disabled={busy}
-                        onChange={event => updateStep(index, current => ({
-                          ...current,
-                          selector: {
-                            viewId: event.target.value || null,
-                            text: current.selector?.text ?? null,
-                            textContains: current.selector?.textContains ?? null,
-                            desc: current.selector?.desc ?? null,
-                            className: current.selector?.className ?? null,
-                          },
-                        }))}
-                      />
-                    </label>
-                    <label className="field">
-                      <span>{t('无障碍文本（回退）')}</span>
-                      <input
-                        type="text"
-                        value={step.selector?.text ?? ''}
-                        disabled={busy}
-                        onChange={event => updateStep(index, current => ({
-                          ...current,
-                          selector: {
-                            viewId: current.selector?.viewId ?? null,
-                            text: event.target.value || null,
-                            textContains: current.selector?.textContains ?? null,
-                            desc: current.selector?.desc ?? null,
-                            className: current.selector?.className ?? null,
-                          },
-                        }))}
-                      />
-                    </label>
-                    <label className="field">
-                      <span>{t('相对坐标 X（0~1）')}</span>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        max={1}
-                        value={step.coordinates?.normX ?? ''}
-                        disabled={busy}
-                        onChange={event => {
-                          const normX = parseOptionalRatio(event.target.value)
-                          updateStep(index, current => ({
-                            ...current,
-                            coordinates: normX === null && (current.coordinates?.normY ?? null) === null
-                              ? null
-                              : {
-                                  x: null,
-                                  y: null,
-                                  endX: current.coordinates?.endX ?? null,
-                                  endY: current.coordinates?.endY ?? null,
-                                  normX,
-                                  normY: current.coordinates?.normY ?? 0.5,
-                                  normEndX: current.coordinates?.normEndX ?? null,
-                                  normEndY: current.coordinates?.normEndY ?? null,
-                                  direction: current.coordinates?.direction ?? null,
-                                  durationMs: current.coordinates?.durationMs ?? null,
-                                },
-                          }))
-                        }}
-                      />
-                    </label>
-                    <label className="field">
-                      <span>{t('相对坐标 Y（0~1）')}</span>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min={0}
-                        max={1}
-                        value={step.coordinates?.normY ?? ''}
-                        disabled={busy}
-                        onChange={event => {
-                          const normY = parseOptionalRatio(event.target.value)
-                          updateStep(index, current => ({
-                            ...current,
-                            coordinates: normY === null && (current.coordinates?.normX ?? null) === null
-                              ? null
-                              : {
-                                  x: null,
-                                  y: null,
-                                  endX: current.coordinates?.endX ?? null,
-                                  endY: current.coordinates?.endY ?? null,
-                                  normX: current.coordinates?.normX ?? 0.5,
-                                  normY,
-                                  normEndX: current.coordinates?.normEndX ?? null,
-                                  normEndY: current.coordinates?.normEndY ?? null,
-                                  direction: current.coordinates?.direction ?? null,
-                                  durationMs: current.coordinates?.durationMs ?? null,
-                                },
-                          }))
-                        }}
-                      />
-                    </label>
-                  </div>
-                </details>
-              </section>
-            </div>
-          )
-        })}
-      </div>
-
-      {displayError !== null && (
-        <div className="workflow-editor-error" role="alert" data-testid="workflow-editor-error">
-          <TriangleAlert size={16} />
-          <span>{displayError}</span>
-        </div>
-      )}
-
-      <div className="workflow-editor-footer">
-        <button
-          className="button button-secondary"
-          type="button"
-          disabled={busy || draft.steps.length >= AUTOMATION_WORKFLOW_LIMITS.maxStepsPerWorkflow}
-          onClick={() => insertStepAfter(draft.steps.length - 1)}
-        >
-          <Plus size={16} />{t('新增步骤')}
-        </button>
-        <button className="button" type="submit" disabled={busy} data-testid="workflow-editor-save">
-          <Save size={16} />{t('保存工作流')}
-        </button>
-        <button className="button button-secondary" type="button" disabled={busy} onClick={onCancel}>
-          {t('取消编排')}
-        </button>
-      </div>
-    </form>
-  )
+      })}
+    </div>
+    {(localError || error) && <div className="workflow-editor-error" role="alert" data-testid="workflow-editor-error"><TriangleAlert size={16} />{localError ?? error}</div>}
+    <div className="workflow-editor-footer">
+      <button className="button button-secondary" type="button" disabled={full} onClick={() => insert(steps.length)}><Plus size={16} />{t('新增步骤')}</button>
+      <button className="button button-primary" type="button" onClick={save} data-testid="workflow-editor-save"><Save size={16} />{t('保存工作流')}</button>
+      <button className="button button-secondary" type="button" onClick={onCancel}>{t('取消编排')}</button>
+    </div>
+  </fieldset>
 }

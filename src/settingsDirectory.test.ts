@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  APP_VIEWS, SETTINGS_HOME_ENTRIES, SETTINGS_PAGE_META, isSettingsView, matchesSettingsHomeQuery, settingsPageOf,
+  APP_VIEWS, SETTINGS_HOME_ENTRIES, SETTINGS_PAGE_META, isSettingsView, matchesSettingsHomeQuery, settingsPageOf, settingsPath,
 } from './settingsDirectory'
 
 describe('设置登记表', () => {
@@ -18,9 +18,14 @@ describe('设置登记表', () => {
       if (meta.parent) {
         expect(entry.subEntry, page).toBe(true)
         expect(entry.breadcrumb, page).toBe(SETTINGS_PAGE_META[meta.parent].title)
-        expect(SETTINGS_PAGE_META[meta.parent].parent, page).toBeUndefined()
+        expect(SETTINGS_PAGE_META[settingsPath(meta.parent)[0]].parent, page).toBeUndefined()
       }
     }
+  })
+
+  it('节点图和录制台各自沿登记的父链返回', () => {
+    expect(settingsPath('automation-editor')).toEqual(['automation', 'automation-params', 'automation-library', 'automation-app', 'automation-editor'])
+    expect(settingsPath('automation-recorder')).toEqual(['automation', 'automation-params', 'automation-create', 'automation-recorder'])
   })
 
   it.each([

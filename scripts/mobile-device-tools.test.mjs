@@ -1132,3 +1132,105 @@ test('宿主放开能力在插件侧可透传（root=device 绝对路径、自�
     /ACCESSIBILITY_ACTION_INVALID/u,
   )
 })
+
+test('工作流工具仅通过受控命令查询、启动、停止、辅助录制和提议补丁', async t => {
+  const f = fixture(t, () => ok('{"active":false}'))
+  const list = f.tools.get('mobile_workflow_list')
+  const run = f.tools.get('mobile_workflow_run')
+  const status = f.tools.get('mobile_workflow_status')
+  const packageName = 'com.example.reader'
+  const workflowId = 'read-home'
+  const step = { id: 'close', title: '关闭提示弹窗', action: 'tap', locateMode: 'template_only' }
+  const cropRect = [0.2, 0.1, 0.6, 0.5]
+  const append = { op: 'appendDraftNode', workflowId, step, cropRect, greenMaskRects: [[0, 0, 0.2, 0.1]] }
+  const propose = { op: 'proposePatch', workflowId, stepId: step.id, summary: '更新按钮识别范围', candidateRoi: cropRect }
+  await list.execute({ packageName }, {})
+  await run.execute({ workflowId }, {})
+  await run.execute({ op: 'runQueue', packageName, showOverlay: true }, {})
+  await status.execute({}, {})
+  await status.execute({ op: 'stop' }, {})
+  const context = { agent: { session: { id: 'local-session' } } }
+  await assert.rejects(run.execute(append, {}), /AUTOMATION_WORKFLOW_INVALID/u)
+  await assert.rejects(run.execute({ ...append, sessionId: 'other' }, context))
+  await run.execute(append, context)
+  await run.execute(propose, {})
+  assert.ok(f.requests.every(request => request.command === 'automationWorkflow'))
+  assert.deepEqual(f.requests.map(request => JSON.parse(request.param)), [
+    { op: 'list', packageName }, { op: 'run', workflowId }, { op: 'runQueue', packageName, showOverlay: true },
+    { op: 'status' }, { op: 'stop' }, { ...append, sessionId: 'local-session' }, propose,
+  ])
+  for (const args of [{ workflowId: '../node' }, { op: 'runQueue', packageName: '无效' }, { ...append, cropRect: [2, 2, 1, 1] },
+    { ...propose, candidateRoi: [0, 0, 1, 2] }, { ...propose, action: 'merge' }]) {
+    await assert.rejects(run.execute(args, {}), /AUTOMATION_WORKFLOW_INVALID/u)
+  }
+  await assert.rejects(run.execute({ op: 'stop' }, {}), { name: 'ToolArgsError' })
+  await assert.rejects(status.execute({ op: 'run' }, {}), { name: 'ToolArgsError' })
+  assert.equal(f.requests.length, 7)
+  assert.deepEqual(await f.hook({ name: run.name }, () => ({ kind: 'deny', reason: '已禁用' })), { kind: 'deny', reason: '已禁用' })
+})
+
+test('自动接手只唤醒原会话一次，不转发画面内容，运行更换即停止监听', async t => {
+  const messages = []
+  const state = { active: true, runId: 'queue-1', status: 'running', aiRecoveryMode: 'auto' }
+  const f = fixture(t, () => ok(JSON.stringify(state)), {
+    sessionController: { async prompt(request) { messages.push(request); return { accepted: true } } },
+  })
+  const timers = []
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+    assert.equal(ms, 1500)
+    timers.push(fn)
+    return { unref() {} }
+  })
+  await f.tools.get('mobile_workflow_run').execute({ workflowId: 'home' }, { agent: { session: { id: 'local-session' } } })
+  Object.assign(state, { status: 'paused', recoveryId: 'try-1', aiStepsRemaining: 2, matchedText: '界面文本' })
+  await timers.shift()()
+  assert.equal(messages.length, 0)
+  state.status = 'waiting_ai'
+  await timers.shift()()
+  await timers.shift()()
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0].sessionId, 'local-session')
+  assert.doesNotMatch(JSON.stringify(messages), /界面文本/u)
+  state.runId = 'queue-2'
+  await timers.shift()()
+  assert.equal(timers.length, 0)
+})
+
+test('仅向指定会话投递代录和确认后的接手，销毁插件时终止轮询', async t => {
+  const timers = new Set()
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+    assert.equal(ms, 5000)
+    const timer = { fn, unref() {} }
+    timers.add(timer)
+    return timer
+  })
+  t.mock.method(globalThis, 'clearTimeout', timer => timers.delete(timer))
+  const tasks = [
+    { pending: true, id: 'draft-1', sessionId: 'chosen', packageName: 'com.example.app', goal: '返回首页', limit: 3 },
+    { pending: false },
+    { pending: true, kind: 'recovery', id: 'help-1', sessionId: 'confirmed' },
+    { pending: true, id: 'draft-2', sessionId: '../other', packageName: 'com.example.app', goal: '返回首页', limit: 3 },
+  ]
+  const messages = [], cleanup = []
+  const f = fixture(t, request => {
+    const payload = JSON.parse(request.param)
+    return ok(JSON.stringify(payload.op === 'claimDraft' ? tasks.shift() : { accepted: true }))
+  }, {
+    effect(install) { cleanup.push(install()) },
+    sessionController: { async prompt(request) { messages.push(request); return { accepted: true } } },
+  })
+  for (let i = 0; i < 4; i++) {
+    assert.equal(timers.size, 1)
+    const [timer] = timers
+    timers.delete(timer)
+    await timer.fn()
+  }
+  assert.deepEqual(messages.map(({ sessionId }) => sessionId), ['chosen', 'confirmed'])
+  assert.match(messages[0].content[0].text, /draft-1/u)
+  assert.match(messages[1].content[0].text, /help-1/u)
+  assert.doesNotMatch(messages[1].content[0].text, /返回首页/u)
+  assert.deepEqual(f.requests.map(r => JSON.parse(r.param)).filter(r => r.op === 'draftDelivery'),
+    [{ op: 'draftDelivery', id: 'draft-1', accepted: true }])
+  cleanup.forEach(fn => fn?.())
+  assert.equal(timers.size, 0)
+})

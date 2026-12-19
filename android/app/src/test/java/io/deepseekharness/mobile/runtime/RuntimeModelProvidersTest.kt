@@ -128,11 +128,23 @@ class RuntimeModelProvidersTest {
     }
 
     @Test
+    fun defaultWorkspaceUsesPrivateGuestStorageAndRespectsBothPatchLayers() {
+        val custom = "- id: workspace-controller\n  config: { documentsDirectory: /root/custom }"
+        val row = HarnessProfilePatchDocument.defaultWorkspaceOverlay("- id: sandbox", null)!!
+        assertEquals("workspace-controller", row.getString("id"))
+        assertEquals("/root/1", row.getJSONObject("config").getString("documentsDirectory"))
+        assertEquals(1, row.getJSONObject("config").length())
+        assertEquals(null, HarnessProfilePatchDocument.defaultWorkspaceOverlay(custom, null))
+        assertEquals(null, HarnessProfilePatchDocument.defaultWorkspaceOverlay(null, custom))
+        assertEquals(null, HarnessProfilePatchDocument.defaultWorkspaceOverlay("[", null))
+    }
+
+    @Test
     fun runtimeStoreKeepsLlmPiAiOutOfCliOverlayAndMigratesHomePatchBeforeClearingIt() {
         val storeSource = File("src/main/java/io/deepseekharness/mobile/runtime/RuntimeStore.kt").readText()
-        // 命令行 --patch 覆盖层（launcher-providers.patch.json）只允许写 sandbox，禁止再写 llm-pi-ai。
+        // 命令行 --patch 覆盖层（launcher-providers.patch.json）只允许写沙箱和默认工作区目录，禁止再写 llm-pi-ai。
         assertTrue(
-            "prepareProviderPatch 必须以 RuntimeSandboxRunner.overlay(null) 写出仅含 sandbox 的覆盖层",
+            "prepareProviderPatch 必须以 RuntimeSandboxRunner.overlay(null) 构建不含供应商的覆盖层",
             storeSource.contains("RuntimeSandboxRunner.overlay(null)"),
         )
         // 启动同步必须检查并迁移 $DSH_HOME/cordis.patch.yml 中的 llm-pi-ai.config，且先落盘 profile 再清理 home。

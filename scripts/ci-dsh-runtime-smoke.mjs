@@ -59,7 +59,7 @@ export function detectBootOutputFailures(output) {
   return hits
 }
 
-export function buildSandboxOverlayPatch() {
+export function buildSandboxOverlayPatch(documentsDirectory = '/root/1') {
   return [
     {
       id: 'sandbox',
@@ -68,6 +68,7 @@ export function buildSandboxOverlayPatch() {
         runnerFailureSignatures: ['dsh-sandbox-runner: '],
       },
     },
+    { id: 'workspace-controller', config: { documentsDirectory } },
   ]
 }
 
@@ -429,7 +430,9 @@ export async function runDshBootSmoke({
     await writeFile(join(webProfileDir, 'package.json'), `${JSON.stringify(profileSource, null, 2)}\n`, 'utf8')
     const profileLinkCount = await createProfileNodeModulesLinks(rootDir, join(dshHome, 'profiles', 'node_modules'))
     const patchPath = join(patchDir, 'launcher-providers.patch.json')
-    await writeFile(patchPath, `${JSON.stringify(buildSandboxOverlayPatch(), null, 2)}\n`, 'utf8')
+    // Windows 上游校验要求带盘符；仅在本地冒烟时映射到隔离目录，不访问真实用户文档。
+    const overlay = buildSandboxOverlayPatch(process.platform === 'win32' ? join(tempHome, '1') : undefined)
+    await writeFile(patchPath, `${JSON.stringify(overlay, null, 2)}\n`, 'utf8')
 
     const port = await reserveEphemeralPort()
     const authToken = crypto.randomBytes(32).toString('base64url')
@@ -519,18 +522,22 @@ export async function runDshBootSmoke({
     const basicHeader = `Basic ${Buffer.from(`dsh-mobile:${authToken}`, 'utf8').toString('base64')}`
     await verifyAuthenticatedLaunch(launchUrl, basicHeader)
 
-    // 同步核对外部浏览器交接：携带浏览器一次性参数应返回 302 并签发 dsh_browser_session Cookie。
+    // 不携带 WebView 的 Basic 凭据，独立走完浏览器交接、同站登录与首页回读。
     const dshToken = launchMatch[3]
-    const handoff = await httpGet(
-      `http://127.0.0.1:${port}/?dshMobileToken=${browserToken}&token=${dshToken}`,
-      { Accept: 'text/html' },
-    )
-    const setCookies = Array.isArray(handoff.headers['set-cookie']) ? handoff.headers['set-cookie'] : []
-    if (handoff.statusCode !== 302 || !setCookies.some(c => c.startsWith('dsh_browser_session='))) {
-      throw new Error(
-        `外置浏览器令牌交接异常：status=${handoff.statusCode} set-cookie=${JSON.stringify(setCookies)}`,
-      )
+    const origin = `http://127.0.0.1:${port}`
+    const handoff = await httpGet(`${origin}/?dshMobileToken=${browserToken}&token=${dshToken}`, { Accept: 'text/html' })
+    const mobile = handoff.headers['set-cookie']?.find(c => c.startsWith('dsh_browser_session='))?.split(';')[0]
+    if (handoff.statusCode !== 302 || !mobile ||
+        handoff.headers.location !== `${origin}/__dsh/browser/continue?token=${dshToken}`) {
+      throw new Error(`外置浏览器令牌交接异常：status=${handoff.statusCode}`)
     }
+    const page = await httpGet(handoff.headers.location, { Cookie: mobile })
+    if (page.statusCode !== 200 || !page.body.includes('location.replace(')) throw new Error('浏览器同站中间页不可用')
+    const login = await httpGet(`${origin}/?token=${dshToken}`, { Cookie: mobile })
+    const session = login.headers['set-cookie']?.map(c => c.split(';')[0]).join('; ')
+    if (login.statusCode !== 303 || !session || login.headers.location !== './') throw new Error('浏览器未取得 DSH 会话')
+    const home = await httpGet(`${origin}/`, { Cookie: `${mobile}; ${session}` })
+    if (home.statusCode !== 200) throw new Error(`外置浏览器无法读取首页：status=${home.statusCode}`)
 
     return { port, profileLinkCount }
   } finally {

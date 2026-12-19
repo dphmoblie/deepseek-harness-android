@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import type { SettingsPage } from '../settingsDirectory'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { beforeEachAppTest, bridge } from '../__tests__/appTestHarness'
@@ -94,9 +96,31 @@ const RECORDED_WORKFLOW: AutomationWorkflow = {
   ],
 }
 
+function Panel({ start }: { start: SettingsPage }) {
+  const [page, setPage] = useState(start)
+  const [pkg, setPkg] = useState(RECORDED_WORKFLOW.packageName)
+  return <AutomationWorkflowPanel bridge={bridge as unknown as RuntimeBridge} candidatePackages={[pkg]}
+    page={page} onOpen={setPage} onSelectApp={setPkg} rulePackages={[]} running paused={false}
+    activeVirtualScreenPackage={pkg} selectedPackage={pkg} whitelistEnabled allowedPackages={[pkg]} />
+}
+
 describe('AutomationWorkflowPanel', () => {
   beforeEach(beforeEachAppTest)
   afterEach(() => vi.restoreAllMocks())
+
+  it('人工接手明确显示授权步数，队列可以跳过当前项', async () => {
+    const paused = { active: true, workflowId: 'read', status: 'paused', steps: [], currentStepIndex: 0,
+      queueActive: true, queueTotal: 3, queueCurrentIndex: 1, waitingAi: true, waitingAiStepId: 'home', aiStepsRemaining: 2 }
+    bridge.getAutomationWorkflowRunState.mockResolvedValue(paused)
+    bridge.resumeAutomationWorkflow.mockResolvedValue({ ...paused, status: 'waiting_ai' })
+    render(<Panel start="automation-params" />)
+    const resume = await screen.findByRole('button', { name: '确认 AI 接手' })
+    expect(screen.getByTestId('workflow-run-card')).toHaveTextContent('剩余授权步数：2')
+    fireEvent.click(resume)
+    await waitFor(() => expect(bridge.resumeAutomationWorkflow).toHaveBeenCalledOnce())
+    fireEvent.click(await screen.findByRole('button', { name: '跳过当前工作流' }))
+    await waitFor(() => expect(bridge.skipAutomationQueueCurrent).toHaveBeenCalledOnce())
+  })
 
   it('支持从副屏录制、停止后自动打开编排、自由修改步骤描述与顺序并保存', async () => {
     bridge.startVirtualScreenRecording.mockResolvedValueOnce({
@@ -136,18 +160,10 @@ describe('AutomationWorkflowPanel', () => {
     bridge.saveAutomationWorkflow.mockImplementationOnce(({ workflow }: { workflow: AutomationWorkflow }) =>
       Promise.resolve({ workflow }))
 
-    render(
-      <AutomationWorkflowPanel
-        bridge={bridge as unknown as RuntimeBridge}
-        candidatePackages={['com.example.shop']}
-        activeVirtualScreenPackage="com.example.shop"
-        selectedPackage="com.example.shop"
-        whitelistEnabled={true}
-        allowedPackages={['io.deepseekharness.mobile', 'com.example.shop']}
-      />,
-    )
+    render(<Panel start="automation-create" />)
 
     fireEvent.change(await screen.findByLabelText('录制工作流名称'), { target: { value: '副屏签到流程' } })
+    fireEvent.click(screen.getByText('从副屏录制操作步骤'))
     fireEvent.click(screen.getByTestId('workflow-start-recording'))
 
     await waitFor(() => expect(bridge.startVirtualScreenRecording).toHaveBeenCalledWith({
@@ -258,16 +274,7 @@ describe('AutomationWorkflowPanel', () => {
       steps: [],
     })
 
-    render(
-      <AutomationWorkflowPanel
-        bridge={bridge as unknown as RuntimeBridge}
-        candidatePackages={['com.example.shop']}
-        activeVirtualScreenPackage={null}
-        selectedPackage=""
-        whitelistEnabled={false}
-        allowedPackages={['io.deepseekharness.mobile']}
-      />,
-    )
+    render(<Panel start="automation-app" />)
 
     const item = await screen.findByTestId(`workflow-item-${RECORDED_WORKFLOW.id}`)
     expect(item).toHaveTextContent('副屏签到流程')
