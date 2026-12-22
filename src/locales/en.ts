@@ -152,6 +152,8 @@ export const english: Readonly<Record<string, string>> = {
   "复核已安装版本": "Re-verifying the installed version",
   "首次安装完整依赖需要数分钟，安装过程中不要离开此页。": "The first install downloads every dependency and takes several minutes. Keep this page open.",
   "安装阶段：{0}": "Install stage: {0}",
+  "本阶段已完成 {0} 个 npm 请求": "npm requests completed in this stage: {0}",
+  "已重试 {0} 次": "Retries: {0}",
   "无法读取本地 Harness 版本。": "Could not read local Harness versions.",
   "内置 Harness": "Bundled Harness",
   "默认版本": "Default version",

@@ -311,6 +311,21 @@ Harness 运行时本身只认 `zh`/`en`，`RuntimeStore.syncHarnessLocale` 集�
   链接恢复成功后才清除待恢复记录。回归见 `HarnessLaunchRecoveryTest.kt`、`HarnessSwitchRecoveryContractTest.kt`
   和 `scripts/harness-packages.test.mjs`。
 
+## 22. 独立 Harness 安装优先使用匹配的依赖锁，保留官方新版在线安装
+
+- 「解析依赖版本」15% 是 npm 在求解依赖。安装 `0.3.0-rc.4` 时，电脑空缓存指定 Linux ARM64 的一次求解用了约 297 秒。
+  这是安装阶段的单次观测，不能当作手机启动或下载耗时。不要恢复每次删锁再全量解析两遍的流程。
+- `assets/support/harness-locks/<精确版本>.json` 只随启动器提供 npm 锁文件。更新锁时按
+  `harness-packages.cjs` 的五个直接依赖，在空目录用官方 npm 仓库执行
+  `npm install --package-lock-only --ignore-scripts --no-audit --no-fund --os=linux --cpu=arm64 --libc=glibc`。
+  核对每个包的来源、SHA-512、核心版本和 ARM64 平台包，用运行时自带的 npm 验证 `ci`。不要提交缓存或依赖目录。
+- 版本目录仍由官方 npm 提供。安装时仅在宿主投递摘要、线上主包摘要、运行时依赖和整份锁校验通过后复用。
+  未收录版本、主包摘要变化或运行时配置不同都应在线解析。首轮锁合规就直接下载，只有核心依赖版本分裂才重新求解。
+  投递文件被替换应中止安装。不得取消原生模块冒烟、安装指纹或切换失败回退。
+- 安装专用挂载只在本次安装生效。可复用上次中断的已下载归档，解析元数据仍用本次新缓存。保留 npm 请求和重试计数，
+  不向页面或诊断转发 npm 日志正文。回归见 `scripts/harness-packages.test.mjs`、`HarnessInstallFilesTest.kt`、
+  `ProcessOutputTailTest.kt` 和 `HarnessVersionsSection.test.tsx`。
+
 ## 改动前先跑这些
 
 本机 pnpm 不可用时用 node 直调（PATH 前置 `node` 目录）：

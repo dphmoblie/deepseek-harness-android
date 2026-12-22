@@ -5859,9 +5859,12 @@ class MobileRuntimePlugin : Plugin() {
             if (!destroying.get()) notifyListeners("runtimeProgress", snapshot.toProgressJs())
         }
 
-        override fun onHarnessProgress(stage: String, percent: Int) {
+        override fun onHarnessProgress(stage: String, percent: Int, count: Int?, retries: Int?) {
             if (!destroying.get()) {
-                notifyListeners("harnessProgress", JSObject().put("stage", stage).put("percent", percent))
+                val event = JSObject().put("stage", stage).put("percent", percent)
+                count?.let { event.put("count", it) }
+                retries?.let { event.put("retries", it) }
+                notifyListeners("harnessProgress", event)
             }
         }
 

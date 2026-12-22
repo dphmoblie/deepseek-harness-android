@@ -101,9 +101,11 @@ class RuntimeHostConcurrencyTest {
     @Test
     fun harnessInstallProgressReachesSubscribers() {
         withSubscriber { fanOut, sink ->
-            fanOut.onHarnessProgress("fetch", 35)
+            fanOut.onHarnessProgress("fetch", 35, 17, 2)
             assertEquals("fetch", sink.harnessStage)
             assertEquals(35, sink.harnessPercent)
+            assertEquals(17, sink.harnessCount)
+            assertEquals(2, sink.harnessRetries)
         }
     }
 
@@ -204,15 +206,19 @@ class RuntimeHostConcurrencyTest {
         var exit = 0
         var harnessStage: String? = null
         var harnessPercent = -1
+        var harnessCount: Int? = null
+        var harnessRetries: Int? = null
         override fun onProgress(snapshot: RuntimeStateSnapshot) { progress++ }
         override fun onTerminalOutput(sessionId: String, dataBase64: String, suppressPublicOutput: Boolean) {
             RuntimeHost.deviceCommandsOrNull()
             output++
         }
         override fun onTerminalExit(sessionId: String, exitCode: Int) { exit++ }
-        override fun onHarnessProgress(stage: String, percent: Int) {
+        override fun onHarnessProgress(stage: String, percent: Int, count: Int?, retries: Int?) {
             harnessStage = stage
             harnessPercent = percent
+            harnessCount = count
+            harnessRetries = retries
         }
     }
 

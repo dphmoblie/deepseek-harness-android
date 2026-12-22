@@ -174,6 +174,13 @@ class RuntimeLaunchResolver(
         buildLaunch(resolved.profile, entrypoint, harnessAuthToken, browserToken, deviceBridgeAccess)
     }
 
+    /** 只替换本次安装的挂载副本，不污染启动档缓存、普通会话、插件和终端。 */
+    internal fun launchInstaller(entrypoint: List<String>, files: HarnessInstallFiles): RuntimeLaunchSpec = synchronized(lock) {
+        check(!includeCredentials && !selectHarness)
+        val profile = resolveProfile { false }.profile
+        buildLaunch(profile.copy(bindMounts = files.mounts(profile.bindMounts)), entrypoint)
+    }
+
     fun verifyGuest(
         entrypoint: List<String>,
         errorCode: String,

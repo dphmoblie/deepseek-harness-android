@@ -30,6 +30,23 @@ describe('Harness 版本桥接校验', () => {
 })
 
 describe('Harness 安装阶段进度', () => {
+  it('兼容没有计数的旧事件，仅保留当前 npm 阶段的有界请求与重试次数', () => {
+    for (const stage of ['resolve', 'lock', 'fetch']) {
+      const progress = { stage, percent: 15 }
+      expect(validateHarnessProgress(progress)).toStrictEqual(progress)
+      expect(validateHarnessProgress({ ...progress, count: 0, retries: 100_000, detail: 'ignored' }))
+        .toStrictEqual({ ...progress, count: 0, retries: 100_000 })
+      for (const key of ['count', 'retries']) {
+        const event = { ...progress, [key]: 2 }
+        expect(validateHarnessProgress(event)).toStrictEqual(event)
+        expect(() => validateHarnessProgress({ ...event, stage: 'native' })).toThrow('请求计数无效')
+        for (const invalid of [null, false, '1', -1, 1.2, 100_001, NaN, Infinity]) {
+          expect(() => validateHarnessProgress({ ...progress, [key]: invalid })).toThrow('请求计数无效')
+        }
+      }
+    }
+  })
+
   it('只接受脚本会打的阶段名与 0..100 的整数完成度', () => {
     expect(validateHarnessProgress({ stage: 'fetch', percent: 35 })).toEqual({ stage: 'fetch', percent: 35 })
     for (const value of [{ stage: 'download', percent: 10 }, { stage: 'fetch', percent: 101 }, { stage: 'fetch', percent: 12.5 }, { stage: 'fetch' }, null]) expect(() => validateHarnessProgress(value)).toThrow()

@@ -25,7 +25,7 @@ interface RuntimeEventSink {
      * [percent] 是**阶段完成度**（0..100），不是字节进度：npm 解析依赖、下 tarball 时没有
      * 稳定百分比可用。默认空实现，只有真正转给界面的事件出口才需要覆写。
      */
-    fun onHarnessProgress(stage: String, percent: Int) = Unit
+    fun onHarnessProgress(stage: String, percent: Int, count: Int? = null, retries: Int? = null) = Unit
 }
 
 /**

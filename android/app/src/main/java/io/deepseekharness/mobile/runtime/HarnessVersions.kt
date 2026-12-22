@@ -15,6 +15,125 @@ import java.util.concurrent.TimeUnit
 private const val VERIFY_TIMEOUT_SECONDS = 300L
 private const val PREPARE_TIMEOUT_SECONDS = 180L
 
+/** 只接收 npm 固定格式的官方仓库请求，URL 与日志正文不进入事件、诊断或状态。 */
+internal class NpmInstallProgress(
+    private val publish: (String, Int, Int?, Int?) -> Unit,
+    private val completed: (Stage) -> Unit,
+) {
+    data class Stage(val name: String, val count: Int?, val elapsedMs: Long, val error: String?)
+
+    private var name = ""
+    private var percent = 0
+    private var tracking = false
+    private var count = 0
+    private var retries = 0
+    private var terminalError: String? = null
+    private var lastRetryError: String? = null
+    private var started = 0L
+    private var lastSent = 0L
+    private var dirty = false
+    private var closed = false
+
+    @Synchronized
+    fun accept(line: String, now: Long = System.nanoTime()) {
+        if (closed || line.length > 2048) return
+        val marker = HarnessVersions.progressEvent(line)
+        if (marker != null) {
+            if (dirty) send(now)
+            if (tracking) completed(snapshot(now, false))
+            name = marker.first
+            percent = marker.second
+            tracking = name in NETWORK_STAGES
+            count = 0
+            retries = 0
+            terminalError = null
+            lastRetryError = null
+            started = now
+            send(now)
+            return
+        }
+        if (!tracking) return
+        // npm 的最终错误单独识别；成功重试过的网络错误不能冒充这次安装失败的原因。
+        val error = TERMINAL_ERROR.matchEntire(line)
+        if (error != null) {
+            terminalError = error.groupValues[1].takeIf { it in NETWORK_ERRORS || it in INSTALL_ERRORS }
+            return
+        }
+        if (!line.startsWith("npm http ")) return
+        val first: Boolean
+        val success = SUCCESS.matchEntire(line)
+        if (success != null) {
+            val retried = (success.groupValues[1].toIntOrNull() ?: 1) > 1
+            first = count == 0 || (retried && retries == 0)
+            if (count >= MAX_COUNT) return
+            count++
+            if (retried && retries < MAX_COUNT) retries++
+        } else {
+            val retry = RETRY.matchEntire(line) ?: return
+            val reason = retry.groupValues[2]
+            if (reason !in NETWORK_ERRORS && !RETRY_STATUS.matches(reason)) return
+            lastRetryError = reason.takeIf { it in NETWORK_ERRORS }
+            // npm 每次失败都打印一行，包括最后一次。仅在看到第二次及之后的实际尝试时计数。
+            if (retry.groupValues[1].toInt() == 1) return
+            first = retries == 0
+            if (retries >= MAX_COUNT) return
+            retries++
+        }
+        dirty = true
+        if (first || now - lastSent >= TimeUnit.SECONDS.toNanos(1)) send(now)
+    }
+
+    @Synchronized
+    fun finish(timedOut: Boolean, now: Long = System.nanoTime()): Stage? {
+        closed = true
+        if (dirty) send(now)
+        return if (name.isEmpty()) null else snapshot(now, timedOut)
+    }
+
+    private fun snapshot(now: Long, timedOut: Boolean) = Stage(
+        name, count.takeIf { tracking }, TimeUnit.NANOSECONDS.toMillis(now - started).coerceAtLeast(0),
+        terminalError ?: lastRetryError.takeIf { timedOut },
+    )
+
+    private fun send(now: Long) {
+        dirty = false
+        lastSent = now
+        publish(name, percent, count.takeIf { tracking }, retries.takeIf { tracking })
+    }
+
+    companion object {
+        private const val MAX_COUNT = 100_000
+        private val NETWORK_STAGES = setOf("resolve", "lock", "fetch")
+        private val NETWORK_ERRORS = setOf("EAI_AGAIN", "ENOTFOUND", "ETIMEDOUT", "ECONNRESET", "ECONNREFUSED",
+            "ENETUNREACH", "EHOSTUNREACH", "EPIPE", "ERR_SOCKET_TIMEOUT", "FETCH_ERROR",
+            "ECONNECTIONTIMEOUT", "EIDLETIMEOUT", "ERESPONSETIMEOUT", "ETRANSFERTIMEOUT")
+        private val INSTALL_ERRORS = mapOf(
+            "ENOSPC" to "存储空间不足，请释放空间后重试",
+            "EINTEGRITY" to "依赖包摘要校验失败，请清理运行时缓存后重试",
+            "ERESOLVE" to "依赖版本冲突，请尝试其他 Harness 版本",
+            "ETARGET" to "官方仓库缺少指定的依赖版本",
+            "E404" to "官方仓库中找不到所需的包",
+            "E429" to "官方仓库请求过于频繁，请稍后重试",
+            "EACCES" to "没有访问安装文件的权限",
+            "EBADENGINE" to "依赖与当前 Node.js 版本不兼容",
+            "EUSAGE" to "依赖锁与安装配置不匹配",
+        )
+
+        fun errorHint(code: String): String? = when (code) {
+            in NETWORK_ERRORS -> "请检查网络连接和 DNS 后重试"
+            else -> INSTALL_ERRORS[code]
+        }
+
+        // 主机后必须紧接斜线；不接受用户信息、端口、查询参数和主机前缀相似的 URL。
+        private const val REGISTRY = """https://registry\.npmjs\.org/[A-Za-z0-9@%_~./+-]+"""
+        private const val DURATION = """[0-9]{1,12}ms(?: attempt #([1-9][0-9]{0,2}))?"""
+        private val SUCCESS = Regex("""npm http fetch GET (?:2[0-9]{2}|304) $REGISTRY $DURATION(?: \(cache (?:miss|revalidated|updated|stale|skip|hit)\))?""")
+        private val RETRY = Regex("""npm http fetch GET $REGISTRY attempt ([1-9][0-9]{0,2}) failed with ([A-Z0-9_]{1,32})""")
+        private val RETRY_STATUS = Regex("""408|420|429|5[0-9]{2}""")
+        private val TERMINAL_ERROR = Regex("""npm (?:error|ERR!) code ([A-Z0-9_]{1,32})""")
+    }
+}
+
 /** 读输出的线程只在校验窗口内接受一次 prepare 标记；超时收尾时读到的迟到标记不能改变回退判定。 */
 internal class StartupPackageStages {
     private var verificationDeadlineNanos = 0L
@@ -83,17 +202,23 @@ internal class HarnessVersions(private val context: Context, private val store: 
      * [onProgress] 收到的是阶段进度（阶段名 + 该阶段完成度），不是字节进度：npm 解析依赖、
      * 下 tarball 时不吐可用百分比，界面按阶段画条并显示已用时间。
      */
-    fun install(version: String, onProgress: (String, Int) -> Unit = { _, _ -> }) {
+    fun install(version: String, onProgress: (String, Int, Int?, Int?) -> Unit) {
         HarnessPackageCatalog.requireVersion(version)
         if (ready(File(versions, version)) != null) {
-            onProgress("verify", 90)
+            onProgress("verify", 90, null, null)
             verify(version)
-            onProgress("done", 100)
+            onProgress("done", 100, null, null)
             return
         }
-        val entry = HarnessPackageCatalog.list().firstOrNull { it.version == version }
+        var registryAddress: java.net.InetAddress? = null
+        val http = RuntimeHttp.forHarnessInstall { registryAddress = it }
+        val entry = HarnessPackageCatalog.list(http).firstOrNull { it.version == version }
             ?: throw RuntimeFailure("HARNESS_VERSION_UNAVAILABLE", "该版本没有官方 npm 安装包")
-        run("install", version, entry.integrity, onProgress = onProgress)
+        HarnessInstallFiles(context.cacheDir).use { files ->
+            files.prepare(entry, registryAddress, context.assets::open)
+            run("install", version, entry.integrity, installFiles = files, onProgress = onProgress)
+            files.installed = true
+        }
         val directory = File(versions, version)
         val metadata = ready(directory) ?: throw RuntimeFailure("HARNESS_PACKAGE_INVALID", "安装结果不完整")
         write(File(directory, "ready.json"), metadata)
@@ -186,7 +311,8 @@ internal class HarnessVersions(private val context: Context, private val store: 
         selected: Boolean = false,
         stages: StartupPackageStages? = null,
         cancelled: () -> Boolean = { false },
-        onProgress: (String, Int) -> Unit = { _, _ -> },
+        installFiles: HarnessInstallFiles? = null,
+        onProgress: (String, Int, Int?, Int?) -> Unit = { _, _, _, _ -> },
     ): JSONObject {
         if (store.installedManifest() == null) throw RuntimeFailure("RUNTIME_NOT_INSTALLED", "请先安装 Ubuntu 运行时")
         prepareDirectories(store)
@@ -209,10 +335,23 @@ internal class HarnessVersions(private val context: Context, private val store: 
                 Os.rename(pending.path, script.path)
             } finally { pending.delete() }
         }
-        val argv = listOf("/opt/node/bin/node", "/root/.dsh-mobile/harness-packages.cjs", operation) + listOfNotNull(version, integrity)
+        val argv = listOf("/opt/node/bin/node", "/root/.dsh-mobile/harness-packages.cjs", operation) +
+            listOfNotNull(version, integrity, installFiles?.lockDigest)
         val launcher = if (selected) RuntimeLaunchResolver(context, store, includeCredentials = false, harnessVersion = version) else resolver
-        val spec = launcher.launch(argv, externalCancellation = cancelled)
+        val spec = if (installFiles == null) launcher.launch(argv, externalCancellation = cancelled) else {
+            val mountPoint = File(store.currentRoot, HarnessInstallFiles.GUEST_PATH.removePrefix("/"))
+            requirePlainPath(store.currentRoot, mountPoint, allowMissing = true)
+            if (!mountPoint.isDirectory && !mountPoint.mkdir()) throw RuntimeFailure("HARNESS_PATH_INVALID", "无法创建安装挂载点")
+            launcher.launchInstaller(argv, installFiles)
+        }
         stages?.beginVerification()
+        val npmProgress = if (operation == "install") NpmInstallProgress(onProgress) { stage ->
+            store.diagnostics.record(
+                DiagnosticLevel.INFO, DiagnosticEvent.RUNTIME_PHASE,
+                mapOf("phase" to "harness-package", "action" to stage.name, "result" to "ok",
+                    "count" to stage.count.toString(), "elapsed_ms" to stage.elapsedMs.toString()),
+            )
+        } else null
         val result = ProcessProbe.run(
             spec = spec,
             workingDirectory = store.currentRoot,
@@ -228,18 +367,25 @@ internal class HarnessVersions(private val context: Context, private val store: 
             outputLimit = 16384,
             phaseDeadlineNanos = stages?.let { it::deadlineNanos },
         ) { line ->
-            progressEvent(line)?.let { (stage, percent) ->
+            if (npmProgress != null) npmProgress.accept(line)
+            else progressEvent(line)?.let { (stage, percent) ->
                 if (stage == "prepare") stages?.beginPreparation()
-                onProgress(stage, percent)
+                onProgress(stage, percent, null, null)
             }
         }
         val payload = runCatching { JSONObject(result.output.trimEnd().lineSequence().lastOrNull().orEmpty()) }.getOrNull()
+        val detail = safeProcessDetail(payload?.optString("detail").orEmpty())
+        val timedOut = result.timedOut || (npmProgress != null && detail.contains(" error=ETIMEDOUT "))
+        val lastStage = npmProgress?.finish(timedOut)
         if (!result.succeeded || payload == null || payload.has("error")) {
             val code = packageFailureCode(
-                payload?.optString("error"), result.timedOut,
+                payload?.optString("error"), timedOut,
                 preparing = operation == "prepare" || stages?.preparationDeadlineNanos != null,
             )
-            val stage = payload?.optString("stage").orEmpty()
+            val stage = payload?.optString("stage")?.takeIf { it in STAGE_LABELS } ?: lastStage?.name
+            val npmError = lastStage?.error?.takeIf {
+                lastStage.name == stage && code in setOf("HARNESS_INSTALL_FAILED", "HARNESS_PACKAGE_TIMEOUT", "HARNESS_PACKAGE_FAILED")
+            }
             val message = when (code) {
                 "HARNESS_ABI_MISMATCH" -> "该 Harness 版本与当前 Node.js 不兼容"
                 "HARNESS_DEPENDENCY_MISMATCH" -> "上游核心依赖版本不一致，未激活此版本"
@@ -249,10 +395,15 @@ internal class HarnessVersions(private val context: Context, private val store: 
                 "HARNESS_PACKAGE_TIMEOUT" -> "Harness 包操作超时，原版本仍保留"
                 else -> "Harness 包操作失败，原版本仍保留；请查看运行时诊断后重试"
             }
-            // 访客侧已把 npm 输出压成一行、抹掉 URL 与路径；带出来用户和诊断日志才看得到原因。
-            val detail = payload?.optString("detail").orEmpty().trim().take(300)
             val prefix = STAGE_LABELS[stage]?.let { "停在「$it」阶段：" } ?: ""
-            val text = if (detail.isEmpty()) "$prefix$message" else "$prefix$message（$detail）"
+            val text = buildString {
+                append(prefix).append(message)
+                if (npmError != null) {
+                    append("。npm ").append(npmError).append("，").append(NpmInstallProgress.errorHint(npmError))
+                } else if (detail.isNotEmpty()) {
+                    append("（").append(detail).append("）")
+                }
+            }
             store.diagnostics.record(
                 DiagnosticLevel.WARN,
                 DiagnosticEvent.RUNTIME_PHASE,
@@ -260,8 +411,12 @@ internal class HarnessVersions(private val context: Context, private val store: 
                     put("phase", "harness-package")
                     put("result", "failed")
                     put("code", code)
-                    if (stage.isNotEmpty()) put("stage", stage)
-                    if (detail.isNotEmpty()) put("detail", detail)
+                    stage?.let { put("action", it) }
+                    lastStage?.let {
+                        put("elapsed_ms", it.elapsedMs.toString())
+                        it.count?.let { completed -> put("count", completed.toString()) }
+                    }
+                    npmError?.let { put("reason", it.lowercase(java.util.Locale.ROOT)) }
                 },
             )
             throw RuntimeFailure(code, text)
@@ -316,6 +471,10 @@ internal class HarnessVersions(private val context: Context, private val store: 
 
 
         private const val PROGRESS_PREFIX = "HARNESS-PROGRESS "
+
+        // 只显示固定格式的退出状态和字节数，npm 原始 stderr（含主机、路径）不能进入 WebView 或诊断。
+        private val PROCESS_DETAIL = Regex("""^exit=(?:null|-?[0-9]{1,5}) signal=(?:-|SIG[A-Z]{1,10}) error=(?:-|ETIMEDOUT|ENOBUFS|ENOENT|EACCES|ENOMEM|EAGAIN) stdout=[0-9]{1,12}B(?: stderr=[0-9]{1,12}B)?(?= |$)""")
+        internal fun safeProcessDetail(value: String): String = PROCESS_DETAIL.find(value.take(300))?.value.orEmpty()
 
         /** 访客脚本打了哪几个阶段就认哪几个；陌生阶段名一律丢弃，界面不会显示未翻译的键。 */
         private val STAGE_LABELS = mapOf(

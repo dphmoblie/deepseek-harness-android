@@ -10,6 +10,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.nio.ByteBuffer
@@ -24,13 +25,7 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
 class RuntimeHttp internal constructor(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .dns(PublicOnlyDns)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .build(),
+    private val client: OkHttpClient = clientBuilder().build(),
     private val availableBytes: (File) -> Long? = RuntimeStorageSpace::availableBytes,
 ) {
     data class DownloadResult(val finalUri: URI, val bytes: Long, val sha256: String)
@@ -438,6 +433,28 @@ class RuntimeHttp internal constructor(
     }
 
     companion object {
+        private fun clientBuilder() = OkHttpClient.Builder()
+            .dns(PublicOnlyDns)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+
+        // 只复用官方目录本次 HTTPS 直连成功的公网地址。代理服务器、重定向地址绝不能当成 npm 主机。
+        internal fun forHarnessInstall(connected: (InetAddress) -> Unit): RuntimeHttp {
+            val client = clientBuilder().addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                val route = chain.connection()?.route()
+                if (response.code == 200 && response.request.url.toString() == HarnessPackageCatalog.URL &&
+                    route?.proxy?.type() == Proxy.Type.DIRECT
+                ) {
+                    route.socketAddress.address?.let(connected)
+                }
+                response
+            }.build()
+            return RuntimeHttp(client)
+        }
+
         private const val GITHUB_CATALOG_LIMIT = 4 * 1024 * 1024
         private const val MAX_REDIRECTS = 4
         private const val CONNECT_TIMEOUT_SECONDS = 20L

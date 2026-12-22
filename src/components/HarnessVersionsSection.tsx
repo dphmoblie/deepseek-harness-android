@@ -177,7 +177,12 @@ export function HarnessVersionsSection({ bridge, runtime, refreshRuntime, activi
         <p className="progress-copy"><span><Loader2 size={16} className="spin" /> {stageLabel}</span><strong>{progress ? `${percent}%` : t('准备中…')}</strong></p>
         <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}
           aria-valuetext={t('安装阶段：{0}', `${stageLabel} ${percent}%`)}><span style={{ width: `${percent}%` }} /></div>
-        <div className="progress-detail"><span>{t('首次安装完整依赖需要数分钟，可在其它页面查看设置，安装会继续。')}</span><span>{t('已用 {0}', elapsed)}</span></div>
+        <div className="progress-detail progress-telemetry">
+          {progress?.count !== undefined && <span>{t('本阶段已完成 {0} 个 npm 请求', progress.count)}</span>}
+          {progress?.retries !== undefined && <span>{t('已重试 {0} 次', progress.retries)}</span>}
+          <span>{t('已用 {0}', elapsed)}</span>
+        </div>
+        <div className="progress-detail">{t('首次安装完整依赖需要数分钟，可在其它页面查看设置，安装会继续。')}</div>
       </div>}
       {localError && <div role="alert"><p>{t('无法读取本地 Harness 版本。')}</p><button type="button" className="button button-secondary" disabled={busyNow} onClick={loadLocal}>{t('重试')}</button></div>}
       {local && <>
