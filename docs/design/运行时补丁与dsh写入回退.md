@@ -7,8 +7,9 @@
 回退在语义上放弃了什么、本机能验证到哪一步、以及 dsh 升级时怎么重做补丁。
 
 登记册条目：`docs/measurements/真机缺陷与改进清单.md` 的 P0-1（`write` 工具无法新建文件）与
-P0-2（附件落盘全废）。触发方是 PRoot / 主机策略（访客内 `link(2)` 一律 `EACCES`），
-**不在我们手里**；我们能修的是「dsh 侧没有回退路径」这一半。
+P0-2（附件落盘全废）。[Android 的 SELinux 策略](https://android.googlesource.com/platform/system/sepolicy/%2B/android16-release/private/app_neverallows.te#119)
+禁止 `untrusted_app` 域内的应用为文件创建硬链接。PRoot 映射访客路径后仍受宿主策略约束，启动器无法按访客目录放行。
+本文的回退只处理指定写入路径。第三方插件另见[访客硬链接与插件维护锁](插件管理.md#访客硬链接与插件维护锁)。
 
 ## 一、问题
 

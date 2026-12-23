@@ -124,6 +124,7 @@ To resume a specific chat, select it on Home. Configure providers under **Settin
 
 - Android 8.0 or later on an **arm64-v8a** (64-bit ARM) device.
 - Several GB of free storage for the extracted Ubuntu environment and session data.
+- Android can deny hard links in a writable PRoot guest directory (`link` or `linkat` returns `EACCES`). Plugins that require hard links may fail to create backups or acquire locks. See [hard links and plugin maintenance locks (Chinese)](docs/design/插件管理.md#访客硬链接与插件维护锁).
 - A compatible provider or account is needed for model requests, not to install the runtime or open the chat page.
 - The offline edition installs its runtime without a network connection; the download edition needs one for initial runtime setup. Both use the installed local runtime afterward; model services have separate network requirements.
 

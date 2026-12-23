@@ -215,6 +215,9 @@ Harness 运行时本身只认 `zh`/`en`，`RuntimeStore.syncHarnessLocale` 集�
   因此**不要**只把 id 加回白名单、脚本却不产出：两边必须一致。
 - 代价要说清：设备上 `write` 新建文件或图片附件落盘失败时，自检不再单独指认「可能是硬链接被拒」。
   此时看 dsh 报错原文（`EACCES: permission denied, link ...`）与上面那份回退文档。
+- `RuntimeCommand.prootArgv` 在 `env -i` 后只给 Harness 会话传入固定的 `ANDROID_ROOT=/system`。
+  仅设置外层 `hostEnvironment` 会被清空，导致插件无法选择 Android 备份回退。不要全局把硬链接替换成复制或重命名，
+  有些[插件维护锁](docs/design/插件管理.md#访客硬链接与插件维护锁)会核对 inode 和链接数。回归见 `RuntimeCommandSecretTest.kt`。
 
 ## 16. 应用内配色只看外壳的 surface，不要交回页面的 `prefers-color-scheme`
 

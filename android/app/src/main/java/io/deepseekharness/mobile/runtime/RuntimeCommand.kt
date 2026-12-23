@@ -233,6 +233,8 @@ object RuntimeCommand {
             // 识别 PRoot 退出后被重新挂父进程的 Harness 子进程。
             add("DSH_PIDFILE=$pidFilePath")
             add("NODE_OPTIONS=--require=$MOBILE_AUTH_PRELOAD_GUEST_PATH")
+            // env -i 清空了宿主环境。仅向 Harness 传固定标记，供插件在硬链接被拒时选择回退，不挂载 /system。
+            add("ANDROID_ROOT=/system")
             // 只有固定学习标记或宿主认可的公开文件摘要；不传缓存路径或凭据。
             input.moduleResolution?.takeIf { it == "record" || it.matches(Regex("[0-9a-f]{64}")) }?.let {
                 add("DSH_MOBILE_RESOLUTION=$it")

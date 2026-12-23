@@ -47,6 +47,31 @@ class RuntimeCommandSecretTest {
     )
 
     @Test
+    fun `only Harness sessions expose Android storage to guest plugins after env reset`() {
+        val bundled = input()
+        val standalone = bundled.copy(bindMounts = bundled.bindMounts + ProotBindMount("/versions/active", "/opt/dsh"))
+        for (session in listOf(bundled, standalone, input(secrets = RuntimeSecretDelivery.NONE))) {
+            val argv = RuntimeCommand.prootArgv(session)
+            val reset = argv.indexOf("/usr/bin/env")
+            assertTrue(reset >= 0)
+            assertEquals("-i", argv[reset + 1])
+            assertEquals(listOf("ANDROID_ROOT=/system"), argv.filter { it.startsWith("ANDROID_") })
+            assertTrue(argv.indexOf("ANDROID_ROOT=/system") in (reset + 2) until argv.indexOf("/bin/sh"))
+        }
+
+        for (command in listOf(
+            listOf("/bin/bash", "--login"),
+            listOf("/usr/local/bin/dsh", "--version"),
+            listOf("node", "harness-packages.cjs"),
+        )) {
+            val argv = RuntimeCommand.prootArgv(
+                input(entrypoint = command, harnessSession = false, secrets = RuntimeSecretDelivery.NONE),
+            )
+            assertFalse(argv.any { it.startsWith("ANDROID_") })
+        }
+    }
+
+    @Test
     fun `only Harness sessions extend the plugin downloader timeout`() {
         val session = RuntimeCommand.prootArgv(input())
         val installer = RuntimeCommand.prootArgv(input(harnessSession = false, secrets = RuntimeSecretDelivery.NONE))
@@ -104,6 +129,7 @@ class RuntimeCommandSecretTest {
                 "DSH_DEVICE_BRIDGE_PORT",
                 "DSH_PIDFILE",
                 "NODE_OPTIONS",
+                "ANDROID_ROOT",
                 "PNPM_CONFIG_FETCH_TIMEOUT",
             ),
             assignments,
