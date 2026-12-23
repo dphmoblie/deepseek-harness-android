@@ -42,6 +42,7 @@ jobs:
   checks:
     name: Fast checks (web build / tests / lint / scripts)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -67,6 +68,15 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Quality gates (manifest / resources / pin / whitespace)
+        run: node scripts/gate-check.mjs
+
+      - name: CSS lint (stylelint)
+        run: pnpm run lint:css
+
+      - name: Lint
+        run: pnpm run lint
+
       - name: Build web bundle (tsc + vite)
         run: pnpm run build
 
@@ -81,9 +91,6 @@ jobs:
           node scripts/webview-compat-scan.mjs --baseline android10-stock --strict
           node scripts/downlevel-harness-frontend.mjs --quiet
           node scripts/webview-compat-scan.mjs --baseline android10-stock --strict dist-legacy
-
-      - name: Lint
-        run: pnpm run lint
 
       - name: Unit tests (vitest)
         run: pnpm test
@@ -120,6 +127,7 @@ jobs:
     # 不必为它重建 rootfs 与 APK；推送 / PR / 正常发布流程不受影响。
     if: inputs.webview_smoke != true
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -337,6 +345,7 @@ jobs:
     if: inputs.webview_smoke != true
     name: Build PRoot runners (Operit2 toolchain, arm64-v8a)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       OPERIT2_REF: dc4c3a9405dc7ed3ef69b2ac9a6ace65374d77cf
     steps:
@@ -400,6 +409,7 @@ jobs:
     name: Build embedded runtime bundle (Ubuntu 24.04 ARM64 + Node 24.23 + dsh)
     if: inputs.webview_smoke != true
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -1335,11 +1345,31 @@ jobs:
         with:
           packages: 'platform-tools'
 
+      - name: Cache Android SDK components
+        id: android-sdk-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-35
+            ${{ env.ANDROID_HOME }}/build-tools/35.0.0
+            ${{ env.ANDROID_HOME }}/cmake/3.22.1
+            ${{ env.ANDROID_HOME }}/ndk/27.1.12297006
+            ${{ env.ANDROID_HOME }}/licenses
+          key: android-sdk-${{ runner.os }}-p35-bt35.0.0-cmake3.22.1-ndk27.1.12297006
+
       - name: Install SDK components
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.1.12297006"
+          if [ "${{ steps.android-sdk-cache.outputs.cache-hit }}" != "true" ] || \
+             [ ! -d "$ANDROID_HOME/platforms/android-35" ] || \
+             [ ! -d "$ANDROID_HOME/build-tools/35.0.0" ] || \
+             [ ! -d "$ANDROID_HOME/cmake/3.22.1" ] || \
+             [ ! -d "$ANDROID_HOME/ndk/27.1.12297006" ]; then
+            sdkmanager "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1" "ndk;27.1.12297006"
+          else
+            echo "Using cached Android SDK components."
+          fi
 
       - name: Set up Gradle (trusted distribution for wrapper bootstrap)
         uses: gradle/actions/setup-gradle@42ebad84b0585498c0413b0967cf4e80ec0e1d19 # v4.4.1

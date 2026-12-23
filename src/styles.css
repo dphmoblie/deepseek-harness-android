@@ -4490,7 +4490,6 @@ html[lang="en"] .screen-heading h1, html[lang="ko"] .screen-heading h1, html[lan
 .mailbox-breadcrumb button,
 .mailbox-entry {
   border: 1px solid var(--line);
-  color: var(--muted);
   background: var(--card-color, var(--surface));
   color: var(--card-ink, var(--ink));
   font: inherit;

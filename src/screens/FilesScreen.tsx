@@ -130,6 +130,8 @@ function FileDialog({ title, centered, busy, children, onClose }: { title: strin
     return () => { if (element?.open && typeof element.close === 'function') element.close() }
   }, [])
   return (
+    // 原生 modal <dialog> 通过 onClick 判定点击遮罩外侧关闭，同时已配 Escape 与关闭按钮。
+    // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <dialog
       ref={dialog}
       aria-label={title}

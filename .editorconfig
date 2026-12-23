@@ -1,0 +1,27 @@
+# 与 .gitattributes 保持一致，减少 Windows/Linux 混合作业时的行尾与缩进抖动。
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+indent_style = space
+indent_size = 2
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{py,kt,java,gradle}]
+indent_size = 4
+
+[*.bat]
+end_of_line = crlf
+
+[*.md]
+trim_trailing_whitespace = false
+
+# pnpm 补丁字节参与 sha256 校验，禁止任何自动排版或换行改写。
+[scripts/runtime-profile/patches/*.patch]
+end_of_line = unset
+indent_style = unset
+indent_size = unset
+insert_final_newline = unset
+trim_trailing_whitespace = false

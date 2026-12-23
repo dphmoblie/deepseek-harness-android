@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { visualizer } from 'rollup-plugin-visualizer'
 
 /**
  * 生产构建的手工分块策略（登记册 5.6-A）。
@@ -36,8 +37,22 @@ function manualChunks(id: string): string | undefined {
   return undefined
 }
 
-export default defineConfig({
-  plugins: [react()],
+export default defineConfig(({ mode }) => ({
+  plugins: [
+    react(),
+    // 仅在 `pnpm run analyze`（--mode analyze）时输出产物体积报告到忽略目录，不改变常规构建产物。
+    ...(mode === 'analyze'
+      ? [
+          visualizer({
+            filename: 'output/bundle-report.html',
+            template: 'treemap',
+            gzipSize: true,
+            brotliSize: false,
+            open: false,
+          }),
+        ]
+      : []),
+  ],
   base: './',
   server: {
     host: '127.0.0.1',
@@ -71,4 +86,4 @@ export default defineConfig({
       output: { manualChunks },
     },
   },
-})
+}))

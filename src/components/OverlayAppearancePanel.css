@@ -302,7 +302,7 @@
 
 .overlay-size-button.is-active {
   background: var(--blue);
-  color: var(--on-blue, #ffffff);
+  color: var(--on-blue, var(--on-accent));
   font-weight: 600;
 }
 

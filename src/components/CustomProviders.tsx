@@ -286,10 +286,8 @@ export function CustomProviders({
       )}
       {catalogResults[cardKey]?.ok && catalogResults[cardKey].models.length > 1 && (
         <div className="model-catalog-list" role="list" aria-label={t('上游模型')}>
-          {catalogResults[cardKey].models.map(entry => <button
-            key={entry.id}
+          {catalogResults[cardKey].models.map(entry => <div key={entry.id} role="listitem"><button
             type="button"
-            role="listitem"
             className={`model-catalog-item${provider.models[0]?.id === entry.id ? ' is-selected' : ''}`}
             aria-pressed={provider.models[0]?.id === entry.id}
             title={t('设为第一个模型')}
@@ -300,7 +298,7 @@ export function CustomProviders({
           >
             <span className="model-catalog-name">{entry.name}</span>
             {entry.name !== entry.id && <span className="model-catalog-id">{entry.id}</span>}
-          </button>)}
+          </button></div>)}
         </div>
       )}
       {provider.models.map((model, modelIndex) => <fieldset className="custom-model" key={modelIndex}>

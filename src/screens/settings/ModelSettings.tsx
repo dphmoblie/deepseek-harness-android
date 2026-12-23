@@ -527,10 +527,8 @@ export function ModelSettings({
                     : catalogResults[selectedProvider].models.slice(0, 1)
                   ).map(model => {
                     const active = (modelInputs[selectedProvider] ?? settings.defaultModels?.[selectedProvider] ?? '') === model.id
-                    return <button
-                      key={model.id}
+                    return <div key={model.id} role="listitem"><button
                       type="button"
-                      role="listitem"
                       className={`model-catalog-item${active ? ' is-selected' : ''}`}
                       aria-pressed={active}
                       disabled={inputLocked}
@@ -541,7 +539,7 @@ export function ModelSettings({
                     >
                       <span className="model-catalog-name">{model.name}</span>
                       {model.name !== model.id && <span className="model-catalog-id">{model.id}</span>}
-                    </button>
+                    </button></div>
                   })}
                 </div>
                 {/* 一次「获取模型」可能回来上百条：默认只留最靠前的一条，其余按需展开。 */}

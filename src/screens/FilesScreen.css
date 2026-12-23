@@ -330,7 +330,7 @@
   height:22px;
   border-radius:6px;
   border:1px solid var(--blue-line);
-  color:var(--on-blue, #fff);
+  color:var(--on-blue, var(--on-accent));
 }
 
 .fm-row--selected .fm-check {
@@ -385,7 +385,7 @@
   border:0;
   border-radius:17px;
   background:var(--blue);
-  color:var(--on-blue, #fff);
+  color:var(--on-blue, var(--on-accent));
   box-shadow:var(--shadow-toast);
   font-weight:700;
   cursor:pointer;
