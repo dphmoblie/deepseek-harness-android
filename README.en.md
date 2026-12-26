@@ -11,6 +11,7 @@
 [![arm64-v8a](https://img.shields.io/badge/ABI-arm64--v8a-3DDC84?logo=arm&logoColor=white)](https://developer.android.com/ndk/guides/abis)
 [![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![QQ group](https://img.shields.io/badge/QQ%20group-1108895375-12B7F5?style=for-the-badge)](#qq-group)
+[![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/4fWdNYntve)
 
 <p align="center"><img src="docs/images/app-icon-512.png" width="256" alt="DeepSeek Harness for Android app icon"></p>
 
@@ -218,6 +219,7 @@ More contributors are always welcome—we'd love to see your name here too.
 ### Community
 
 - **QQ Group: 1108895375** — Ask questions, share feedback, and get release updates.
+- **Discord Community: [DSA & AI Discussion Group](https://discord.gg/4fWdNYntve)** — Bilingual (Chinese / English) community for setup, plugins, model APIs, Shizuku automation, and development discussion.
 
 ## Project Stats
 

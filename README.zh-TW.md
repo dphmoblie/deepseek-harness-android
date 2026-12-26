@@ -11,6 +11,7 @@
 [![arm64-v8a](https://img.shields.io/badge/ABI-arm64--v8a-3DDC84?logo=arm&logoColor=white)](https://developer.android.com/ndk/guides/abis)
 [![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![QQ群](https://img.shields.io/badge/QQ%E7%BE%A4-1108895375-12B7F5?style=for-the-badge)](#qq-group)
+[![Discord](https://img.shields.io/badge/Discord-%E5%8A%A0%E5%85%A5%E7%A4%BE%E7%BE%A4-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/4fWdNYntve)
 
 <p align="center"><img src="docs/images/app-icon-512.png" width="256" alt="DeepSeek Harness Android 版應用程式圖示"></p>
 
@@ -218,6 +219,7 @@ pnpm lint          # ESLint 檢查（須零警告通過）
 ### 交流社群
 
 - **QQ 交流群：1108895375** —— 歡迎加入提問交流、回報問題與接收新版本發布通知。
+- **Discord 社群：[DSA & AI Discussion Group](https://discord.gg/4fWdNYntve)** —— 中英雙語交流社群，涵蓋安裝設定、外掛生態、模型介面、Shizuku 自動化與開發討論。
 
 ## 專案數據
 

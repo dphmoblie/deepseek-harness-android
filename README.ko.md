@@ -11,6 +11,7 @@
 [![arm64-v8a](https://img.shields.io/badge/ABI-arm64--v8a-3DDC84?logo=arm&logoColor=white)](https://developer.android.com/ndk/guides/abis)
 [![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![QQ 그룹](https://img.shields.io/badge/QQ%20%EA%B7%B8%EB%A3%B9-1108895375-12B7F5?style=for-the-badge)](#qq-group)
+[![Discord](https://img.shields.io/badge/Discord-%EC%BB%A4%EB%AE%A4%EB%8B%88%ED%8B%B0-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/4fWdNYntve)
 
 <p align="center"><img src="docs/images/app-icon-512.png" width="256" alt="DeepSeek Harness Android 앱 아이콘"></p>
 
@@ -218,6 +219,7 @@ PR을 올리기 전에 변경 범위를 명확히 유지하고, 새 기능에 �
 ### 커뮤니티
 
 - **QQ 그룹: 1108895375** — 질문, 피드백 공유, 새 버전 릴리스 소식을 받아 보실 수 있습니다.
+- **Discord 커뮤니티: [DSA & AI Discussion Group](https://discord.gg/4fWdNYntve)** — 중국어/영어 이중 언어 커뮤니티로 설치 및 설정, 플러그인, 모델 API, Shizuku 자동화, 개발 논의를 다룹니다.
 
 ## 프로젝트 지표
 
