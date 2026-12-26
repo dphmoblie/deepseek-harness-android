@@ -6,6 +6,7 @@ import type {
   AutomationAppQueueConfig,
   AutomationWorkflowRevision,
   CropVirtualScreenTemplateOptions,
+  WorkflowCanvasSize,
   VirtualScreenStaticFrame,
   VirtualScreenTemplateResult,
   AccessibilityAutomationPackages,
@@ -23,11 +24,13 @@ import type {
   VirtualScreenRecordingState,
   VirtualScreenRecordingStopResult,
 } from './workflows'
+import type { AutomationSurfaceHost } from './automationMonitor'
 
 export type {
   AutomationAppQueueConfig,
   AutomationWorkflowRevision,
   CropVirtualScreenTemplateOptions,
+  WorkflowCanvasSize,
   VirtualScreenStaticFrame,
   VirtualScreenTemplateResult,
   AccessibilityAutomationPackages,
@@ -2254,9 +2257,9 @@ export interface RuntimeBridge {
   skipAutomationQueueCurrent: () => Promise<AutomationWorkflowRunState>
   previewWorkflowTemplate: (options: { workflowId: string; templateName: string }) => Promise<string>
   automationWorkflowDraft: (options: WorkflowDraftRequest) => Promise<ReturnType<typeof validateWorkflowDraft>>
-  captureVirtualScreenStaticFrame: (options: { packageName: string; startIfNeeded?: boolean }) => Promise<VirtualScreenStaticFrame>
+  captureVirtualScreenStaticFrame: (options: WorkflowCanvasSize & { packageName: string; startIfNeeded?: boolean }) => Promise<VirtualScreenStaticFrame>
   cropVirtualScreenTemplate: (options: CropVirtualScreenTemplateOptions) => Promise<VirtualScreenTemplateResult>
-  stepVirtualScreenCanvasAction: (options: { packageName: string; sessionId: string; step: WorkflowStep; captureNextFrame?: boolean }) => Promise<VirtualScreenStaticFrame | { performed: true }>
+  stepVirtualScreenCanvasAction: (options: WorkflowCanvasSize & { packageName: string; sessionId: string; step: WorkflowStep; captureNextFrame?: boolean }) => Promise<VirtualScreenStaticFrame | { performed: true }>
   /** 启动副屏操作录制（可选自动启动副屏、展示悬浮窗或打开原生预览页）。 */
   startVirtualScreenRecording: (options?: StartVirtualScreenRecordingOptions) => Promise<VirtualScreenRecordingState>
   /** 停止副屏录制，可选自动保存为工作流或放弃。 */
@@ -2273,6 +2276,8 @@ export interface RuntimeBridge {
   stopAutomationWorkflow: () => Promise<AutomationWorkflowRunState>
   /** 读取当前或最近一次工作流执行进度与每步识别详情。 */
   getAutomationWorkflowRunState: () => Promise<AutomationWorkflowRunState>
+  /** 切换副屏承载方式（页内 / 小窗 / 全屏 / 画中画）。 */
+  setVirtualScreenSurfaceHost: (options: { host: AutomationSurfaceHost }) => Promise<{ host: AutomationSurfaceHost; pauseInlinePreview: boolean; overlayVisible: boolean }>
   /**
    * 读某个包已保存的自动化规则（**只读**）。
    *

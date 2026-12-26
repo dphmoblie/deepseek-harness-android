@@ -96,17 +96,28 @@ const RECORDED_WORKFLOW: AutomationWorkflow = {
   ],
 }
 
-function Panel({ start }: { start: SettingsPage }) {
+function Panel({ start, active = true }: { start: SettingsPage; active?: boolean }) {
   const [page, setPage] = useState(start)
   const [pkg, setPkg] = useState(RECORDED_WORKFLOW.packageName)
   return <AutomationWorkflowPanel bridge={bridge as unknown as RuntimeBridge} candidatePackages={[pkg]}
     page={page} onOpen={setPage} onSelectApp={setPkg} rulePackages={[]} running paused={false}
-    activeVirtualScreenPackage={pkg} selectedPackage={pkg} whitelistEnabled allowedPackages={[pkg]} />
+    activeVirtualScreenPackage={active ? pkg : null} selectedPackage={pkg} whitelistEnabled allowedPackages={[pkg]} />
 }
 
 describe('AutomationWorkflowPanel', () => {
   beforeEach(beforeEachAppTest)
   afterEach(() => vi.restoreAllMocks())
+
+  it('无现有副屏时新建画布优先横屏，选择竖屏仅对这次录制生效', async () => {
+    bridge.startVirtualScreenRecording.mockRejectedValueOnce(new Error('测试结束'))
+    render(<Panel start="automation-create" active={false} />)
+    const size = await screen.findByLabelText('工作流副屏画布')
+    expect(size).toHaveDisplayValue('横屏 · 1280 × 720')
+    fireEvent.change(size, { target: { value: '1' } })
+    fireEvent.click(screen.getByText('从副屏录制操作步骤'))
+    fireEvent.click(screen.getByTestId('workflow-start-recording'))
+    await waitFor(() => expect(bridge.startVirtualScreenRecording).toHaveBeenCalledWith(expect.objectContaining({ screenWidth: 726, screenHeight: 1600 })))
+  })
 
   it('人工接手明确显示授权步数，队列可以跳过当前项', async () => {
     const paused = { active: true, workflowId: 'read', status: 'paused', steps: [], currentStepIndex: 0,
@@ -297,5 +308,49 @@ describe('AutomationWorkflowPanel', () => {
 
     fireEvent.click(screen.getByTestId('workflow-run-stop'))
     await waitFor(() => expect(bridge.stopAutomationWorkflow).toHaveBeenCalledTimes(1))
+  })
+
+  it('原生工作流应用默认以竖屏统一工作台展示，支持切换横竖屏并保存每应用默认画布', async () => {
+    bridge.listAutomationWorkflows.mockResolvedValue({
+      workflows: [{
+        id: RECORDED_WORKFLOW.id,
+        name: '每日签到流程',
+        description: '竖屏应用签到',
+        packageName: RECORDED_WORKFLOW.packageName,
+        componentName: null,
+        enabled: true,
+        surface: 'virtual_screen',
+        autoLoadOnStart: true,
+        stepCount: 2,
+        ocrStepCount: 2,
+        createdAtMs: 1_700_000_000_000,
+        updatedAtMs: 1_700_000_000_500,
+        lastRunStatus: null,
+        lastRunAtMs: null,
+      }],
+      corruptCount: 0,
+    })
+
+    render(<Panel start="automation-app" />)
+    const workbench = await screen.findByTestId('native-workflow-workbench')
+    expect(workbench).toHaveTextContent('720×1280')
+    expect(workbench).toHaveTextContent('默认竖屏')
+
+    fireEvent.click(screen.getByRole('button', { name: '竖屏' }))
+    expect(workbench).toHaveTextContent('1280×720')
+
+    fireEvent.click(screen.getByRole('tab', { name: '兜底与 AI' }))
+    expect(screen.getByLabelText('应用默认副屏尺寸')).toHaveValue('1280x720')
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }))
+
+    await waitFor(() => expect(bridge.saveAutomationAppQueue).toHaveBeenCalledOnce())
+    const savedQueue = bridge.saveAutomationAppQueue.mock.calls[0][0] as {
+      config: { packageName: string; preferredWidth?: number; preferredHeight?: number }
+    }
+    expect(savedQueue.config).toMatchObject({
+      packageName: RECORDED_WORKFLOW.packageName,
+      preferredWidth: 1280,
+      preferredHeight: 720,
+    })
   })
 })

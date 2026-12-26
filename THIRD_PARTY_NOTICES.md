@@ -18,6 +18,7 @@ PRoot, and Operit runtime materials.
 | Component | Purpose | License |
 | --- | --- | --- |
 | Capacitor | Android application shell and native bridge | MIT |
+| RE2/J 1.9 | 自动化文字识别的线性时间正则匹配 | BSD-3-Clause，见 `legal/licenses/re2j-LICENSE.txt` |
 | React | Management UI | MIT |
 | xterm.js | Terminal emulator | MIT |
 | Lucide | Interface icons | ISC |

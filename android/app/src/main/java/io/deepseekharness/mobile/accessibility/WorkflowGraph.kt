@@ -80,22 +80,34 @@ data class WorkflowNodePatch(
 data class AutomationAppQueueConfig(
     val packageName: String, val orderedWorkflowIds: List<String> = emptyList(), val selectedWorkflowIds: List<String> = emptyList(),
     val homingWorkflowId: String? = null, val onFailure: String = "homing_and_continue", val harnessCallable: Boolean = false,
+    val preferredWidth: Int = 0, val preferredHeight: Int = 0,
 ) {
     fun toJson() = workflowJson("packageName" to packageName, "orderedWorkflowIds" to JSONArray(orderedWorkflowIds),
         "selectedWorkflowIds" to JSONArray(selectedWorkflowIds), "homingWorkflowId" to homingWorkflowId,
-        "onFailure" to onFailure, "harnessCallable" to harnessCallable)
+        "onFailure" to onFailure, "harnessCallable" to harnessCallable).apply {
+        if (preferredWidth > 0 && preferredHeight > 0) {
+            put("preferredWidth", preferredWidth)
+            put("preferredHeight", preferredHeight)
+        }
+    }
     companion object {
         fun fromJson(json: JSONObject): AutomationAppQueueConfig {
             val fields = WorkflowFields(json, "应用队列", "packageName", "orderedWorkflowIds", "selectedWorkflowIds",
-                "homingWorkflowId", "onFailure", "harnessCallable")
+                "homingWorkflowId", "onFailure", "harnessCallable", "preferredWidth", "preferredHeight")
             val pkg = fields.string("packageName", 1, 255).takeIf(AccessibilityAutomationPolicy::validPackage) ?: fields.fail("packageName")
             val ordered = fields.names("orderedWorkflowIds", 0..AutomationWorkflowLimits.MAX_WORKFLOWS)
             val selected = fields.names("selectedWorkflowIds", 0..AutomationWorkflowLimits.MAX_WORKFLOWS)
             if (!ordered.containsAll(selected)) fields.fail("selectedWorkflowIds")
             val homing = fields.stringOrNull("homingWorkflowId", 1, 64)
             if (homing != null && !workflowIdPattern.matches(homing)) fields.fail("homingWorkflowId")
+            val pw = fields.int("preferredWidth", 0..2560, 0)
+            val ph = fields.int("preferredHeight", 0..2560, 0)
+            if ((pw == 0) != (ph == 0) || (pw > 0 && (pw < 320 || ph < 320 || pw.toLong() * ph > 2_073_600L))) {
+                fields.fail("preferredWidth")
+            }
             return AutomationAppQueueConfig(pkg, ordered, selected, homing, fields.choice("onFailure",
-                setOf("homing_and_continue", "pause_queue", "stop_queue"), "homing_and_continue"), fields.boolean("harnessCallable", false))
+                setOf("homing_and_continue", "pause_queue", "stop_queue"), "homing_and_continue"),
+                fields.boolean("harnessCallable", false), pw, ph)
         }
     }
 }

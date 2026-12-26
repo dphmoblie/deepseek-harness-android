@@ -65,18 +65,25 @@ internal object WorkflowCanvas {
         return workflowJson("imageDataUrl" to url(bytes))
     }
 
+    private fun AutomationWorkflow.withCanvas(fields: WorkflowFields): AutomationWorkflow {
+        val width = fields.int("screenWidth", 0..Int.MAX_VALUE, 0)
+        val height = fields.int("screenHeight", 0..Int.MAX_VALUE, 0)
+        if ((width == 0) != (height == 0)) fields.fail("screenWidth")
+        return copy(screenWidth = width, screenHeight = height)
+    }
+
     fun capture(app: Context, input: JSONObject): JSONObject {
-        val fields = WorkflowFields(input, "采样", "packageName", "startIfNeeded")
+        val fields = WorkflowFields(input, "采样", "packageName", "startIfNeeded", "screenWidth", "screenHeight")
         val pkg = packageName(fields)
         val start = fields.boolean("startIfNeeded", false)
         return AutomationWorkflowRunner.canvasAction(app, pkg) { control ->
             val host = AndroidWorkflowHost(app, false, control, existingOnly = !start)
-            frame(host, host.prepareSurface(screen(pkg, start)), pkg)
+            frame(host, host.prepareSurface(screen(pkg, start).withCanvas(fields)), pkg)
         }
     }
 
     fun step(app: Context, input: JSONObject): JSONObject {
-        val fields = WorkflowFields(input, "画布单步", "packageName", "sessionId", "step", "captureNextFrame")
+        val fields = WorkflowFields(input, "画布单步", "packageName", "sessionId", "step", "captureNextFrame", "screenWidth", "screenHeight")
         val expectedSession = fields.identifier("sessionId")
         val pkg = packageName(fields)
         val capture = fields.boolean("captureNextFrame", true)
@@ -84,7 +91,7 @@ internal object WorkflowCanvas {
         if (!raw.enabled) fields.fail("step")
         // 单步只执行本节点，不追逐草稿中的分支，也不在动作失败后自动重发。
         val flow = screen(pkg, step = raw.copy(nextSteps = emptyList(), onErrorStepId = null, optional = false,
-            onFailure = "stop", retries = 0, aiRecoveryMode = null)).validated()
+            onFailure = "stop", retries = 0, aiRecoveryMode = null)).withCanvas(fields).validated()
         return AutomationWorkflowRunner.canvasAction(app, pkg) { control ->
             val host = AndroidWorkflowHost(app, false, control, existingOnly = true)
             val session = host.prepareSurface(flow)

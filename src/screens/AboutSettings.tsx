@@ -95,7 +95,12 @@ export function AboutSettings({ runtime, onOpenDisclaimer, onOpenAutomationDiscl
         }}><RefreshCw size={18} />{t('重试')}</button>}
       </div>
       {copied !== undefined && <p role="status" className="settings-note">{copied ? t('已复制') : t('复制失败，请长按选择文本后复制')}</p>}
-      <p>QQ {t('交流群')}：1108895375</p>
+      <div className="settings-status-list">
+        <div className="settings-status-row">
+          <span>QQ {t('交流群')}</span>
+          <strong style={{ fontVariantNumeric: 'tabular-nums', userSelect: 'text', WebkitUserSelect: 'text' }}>1108895375</strong>
+        </div>
+      </div>
       <div className="settings-inline-actions">
         {onOpenDiagnostics !== undefined && (
           <button className="button button-primary" type="button" onClick={onOpenDiagnostics}>

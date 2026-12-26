@@ -1,0 +1,278 @@
+/* 响应式自动化工作台布局：竖屏顶宽副屏+分段标签，手机横屏左右分栏防裁切，平板宽屏任务列表/详情双栏。 */
+
+.automation-workbench {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.workbench-split {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 手机横屏（宽>高且高度受限）切换为左右分栏：左侧完整展示副屏，右侧独立滚动详情。 */
+@media (orientation: landscape) and (min-width: 560px) and (max-height: 520px) {
+  .automation-workbench {
+    gap: 6px;
+  }
+  .workbench-split {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .workbench-split-monitor {
+    flex: 0 0 46%;
+    position: sticky;
+    top: 4px;
+  }
+  .workbench-split-body {
+    flex: 1 1 54%;
+    min-width: 0;
+    max-height: calc(100vh - 88px);
+    overflow-y: auto;
+  }
+  .workbench-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+  .workbench-tab {
+    flex-shrink: 0;
+  }
+}
+
+/* 平板 / 宽屏：副屏置顶，任务与详情并排。 */
+@media (min-width: 960px) and (min-height: 521px) {
+  .workbench-split-body-cols {
+    display: grid;
+    grid-template-columns: 280px 1fr;
+    gap: 12px;
+    align-items: start;
+  }
+}
+
+.workbench-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.workbench-tab {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+  transition: transform 150ms ease-out, opacity 150ms ease-out;
+}
+
+.workbench-tab:active {
+  transform: scale(0.97);
+}
+
+.workbench-tab.is-active,
+.workflow-panel .workbench-tab.is-active {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: var(--on-blue, var(--on-accent));
+}
+
+.workbench-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 12px;
+}
+
+.workbench-task-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+}
+
+.workbench-task-row.is-selected {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.workbench-task-row.is-running {
+  border-color: var(--green);
+  background: var(--green-soft);
+}
+
+.workbench-task-row.native-task-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.native-task-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.native-task-actions {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.native-task-actions .auto-monitor-btn {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 7px;
+  justify-content: center;
+}
+
+.workbench-task-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--surface-sunken);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.workbench-feedback.is-error {
+  border-color: var(--red-line);
+  background: var(--red-soft);
+  color: var(--red-text);
+}
+
+.workbench-feedback.is-success {
+  border-color: var(--green-line-strong);
+  background: var(--green-soft);
+}
+
+.workbench-feedback .icon-button {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.workbench-search-input {
+  min-height: 36px;
+  padding: 6px 10px;
+  box-sizing: border-box;
+}
+
+.workbench-run-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.workbench-task-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 13px;
+}
+
+.workbench-task-name button {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--ink);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workbench-node-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-sunken);
+}
+
+.workbench-log-group {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  padding: 8px 10px;
+  background: var(--surface-sunken);
+}
+
+.workbench-log-group summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: var(--weight-semibold);
+}
+
+.workbench-log-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.workbench-log-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.workbench-log-list li.is-warn {
+  color: var(--ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench-tab {
+    transition: none;
+  }
+}

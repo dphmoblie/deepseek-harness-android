@@ -215,9 +215,11 @@
 
         <activity
             android:name=".virtualscreen.VirtualScreenActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
             android:exported="false"
             android:excludeFromRecents="true"
             android:screenOrientation="unspecified"
+            android:supportsPictureInPicture="true"
             android:theme="@style/AppTheme.NoActionBar" />
 
         <!-- 高危 / 极危 Root 命令原生警告确认页：仅由宿主进程内 RootApprovalCoordinator 拉起。 -->

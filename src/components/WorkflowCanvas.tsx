@@ -7,8 +7,8 @@ import {
   type VirtualScreenStaticFrame, type WorkflowLocateMode, type WorkflowRect, type WorkflowStep,
 } from '../platform/workflows'
 import { errorMessage } from '../ui/messages'
-import { cleanStepForSave, coordinatesOf, defaultOcrTarget, adjustRect, clamp, type Corner } from './workflowDraft'
-import { NumberField, WorkflowActionFields } from './AutomationWorkflowEditor'
+import { cleanStepForSave, coordinatesOf, adjustRect, clamp, type Corner } from './workflowDraft'
+import { NumberField, WorkflowActionFields, WorkflowOcrFields } from './AutomationWorkflowEditor'
 
 type Point = [number, number]
 const corners: Corner[] = ['nw', 'ne', 'sw', 'se']
@@ -198,7 +198,9 @@ export function WorkflowCanvas({ bridge, draft, disabled, retake, onChange, onAs
     try { await job() } catch (reason) { if (active.current) setError(errorMessage(reason)) }
     finally { lock.current = false; if (active.current) setBusy(false) }
   }
-  const capture = () => run(async () => display(await bridge.captureVirtualScreenStaticFrame({ packageName, startIfNeeded: true })))
+  const capture = () => run(async () => display(await bridge.captureVirtualScreenStaticFrame({
+    packageName, startIfNeeded: true, screenWidth: draft.screenWidth, screenHeight: draft.screenHeight,
+  })))
   useEffect(() => {
     active.current = true
     return () => { active.current = false }
@@ -213,14 +215,15 @@ export function WorkflowCanvas({ bridge, draft, disabled, retake, onChange, onAs
   // 动作与抓帧分开确认：动作成功便记入草稿，下一帧失败时只能刷新，不能误发第二次点击。
   async function perform(node: WorkflowStep, remember: boolean) {
     if (!frame || !active.current) return
-    await bridge.stepVirtualScreenCanvasAction({ packageName, sessionId: frame.sessionId, step: node, captureNextFrame: false })
+    const size = { screenWidth: frame.width, screenHeight: frame.height }
+    await bridge.stepVirtualScreenCanvasAction({ packageName, sessionId: frame.sessionId, step: node, captureNextFrame: false, ...size })
     if (!active.current) return
     if (remember) {
       onChange({ ...draft, screenWidth: frame.width, screenHeight: frame.height, steps: [...draft.steps, node] })
       setStep(newStep(index + 1))
     }
     setFrame(null)
-    display(await bridge.captureVirtualScreenStaticFrame({ packageName, startIfNeeded: false }))
+    display(await bridge.captureVirtualScreenStaticFrame({ packageName, startIfNeeded: false, ...size }))
   }
   function pass(start: Point, end: Point, duration: number) {
     if (!frame) return
@@ -237,13 +240,13 @@ export function WorkflowCanvas({ bridge, draft, disabled, retake, onChange, onAs
     const [l, top, r, b] = rect, { width: w, height: h } = frame
     const roi: WorkflowRect = [l / w, top / h, r / w, b / h]
     const node = cleanStepForSave(step, index)
+    if ((node.locateMode === 'ocr_only' || node.locateMode === 'template_and_ocr') && !node.ocrTarget) throw new Error(t('请填写 OCR 识别文字'))
     if (template) {
       const result = await bridge.cropVirtualScreenTemplate({ imageDataUrl: frame.imageDataUrl, cropRect: rect, greenMaskRects: masks, verifyMatch: true })
       if (!result.verified) throw new Error(t('图块未通过匹配验证，请调整选区或遮罩'))
       node.templateTarget = { templates: [result.templateName], greenMask: result.greenMask, threshold: step.templateTarget?.threshold ?? 0.82, roi: null }
     } else node.templateTarget = null
-    if (node.ocrTarget) node.ocrTarget = { ...node.ocrTarget, regionHint: roi }
-    if (node.locateMode === 'ocr_only' && !node.ocrTarget) throw new Error(t('请填写 OCR 识别文字'))
+    if (node.ocrTarget) node.ocrTarget = { ...node.ocrTarget, regionHint: roi, strictRegion: true, offsetXRatio: 0, offsetYRatio: 0 }
     const xy = target ?? (node.locateMode === 'coordinate' || node.action === 'swipe' ? [(l + r) / 2, (top + b) / 2] : null)
     const c = coordinatesOf(node)
     node.coordinates = { ...c, x: null, y: null, normX: xy ? xy[0] / w : null, normY: xy ? xy[1] / h : null }
@@ -277,11 +280,12 @@ export function WorkflowCanvas({ bridge, draft, disabled, retake, onChange, onAs
         </div>
         <label className="field"><span>{t('定位方式')}</span><select value={step.locateMode} onChange={e => setStep({ ...step, locateMode: e.target.value as WorkflowLocateMode })}>
           <option value="template_only">{t('仅模板匹配')}</option><option value="template_first">{t('模板优先')}</option>
+          <option value="template_and_ocr">{t('图块与 OCR 同时匹配')}</option>
           <option value="ocr_only">{t('仅 OCR 文字识别')}</option><option value="coordinate">{t('固定执行')}</option></select></label>
         {template && masksCleared && <p className="settings-note" role="status">{t('选区已变化，已清空原绿幕遮罩，请重新涂抹。')}</p>}
         {template && <MaskEditor frame={frame} rect={rect} masks={masks} update={next => { setMasks(next); if (next.length > 0) setMasksCleared(false) }} />}
-        {(step.locateMode === 'ocr_only' || step.locateMode === 'template_first' || step.action === 'ocr_assert') && <label className="field"><span>{t('OCR 识别文字')}</span>
-          <input value={step.ocrTarget?.text ?? ''} maxLength={200} onChange={e => setStep({ ...step, ocrTarget: { ...(step.ocrTarget ?? defaultOcrTarget()), text: e.target.value } })} /></label>}
+        {(step.locateMode === 'ocr_only' || step.locateMode === 'template_first' || step.locateMode === 'template_and_ocr' || step.action === 'ocr_assert') &&
+          <WorkflowOcrFields canvas step={step} index={index} update={patch => setStep({ ...step, ...patch })} />}
         <WorkflowActionFields step={step} index={index} update={patch => setStep({ ...step, ...patch })} />
         <NumberField label={t('画面静止检测（毫秒）')} min={0} max={5000} value={step.waitFreezesMs ?? 0} change={waitFreezesMs => setStep({ ...step, waitFreezesMs })} />
         <button type="button" className="button button-primary" disabled={mode !== 'select' || index >= AUTOMATION_WORKFLOW_LIMITS.maxStepsPerWorkflow} onClick={() => { void run(record) }}>

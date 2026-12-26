@@ -19,6 +19,7 @@ export function WorkflowAssistant({ bridge, draft, onFinish, onCancel }: {
   const [busy, setBusy] = useState(false)
   const live = useRef(false)
   const id = useRef<string | null>(null)
+  const size = useRef({ screenWidth: draft.screenWidth, screenHeight: draft.screenHeight })
   const limit = AUTOMATION_WORKFLOW_LIMITS.maxStepsPerWorkflow - draft.steps.length
   useEffect(() => {
     live.current = true
@@ -56,11 +57,12 @@ export function WorkflowAssistant({ bridge, draft, onFinish, onCancel }: {
         const result = await bridge.automationWorkflowDraft({ op: 'finish', id: id.current })
         if (!live.current || result.id !== id.current) return
         id.current = null
-        onFinish({ ...draft, steps: [...draft.steps, ...result.steps] })
+        onFinish({ ...draft, ...size.current, steps: [...draft.steps, ...result.steps] })
       } else {
-        const frame = await bridge.captureVirtualScreenStaticFrame({ packageName: draft.packageName, startIfNeeded: true })
+        const frame = await bridge.captureVirtualScreenStaticFrame({ packageName: draft.packageName, startIfNeeded: true, ...size.current })
         if (!live.current) return
         if (frame.packageName !== draft.packageName) throw new Error(t('副屏目标应用已切换'))
+        size.current = { screenWidth: frame.width, screenHeight: frame.height }
         const result = await bridge.automationWorkflowDraft({ op: 'start', sessionId, screenId: frame.sessionId, packageName: draft.packageName, goal: sanitizeWorkflowInlineText(goal, 500), limit })
         if (!live.current) { await bridge.automationWorkflowDraft({ op: 'cancel', id: result.id }); return }
         id.current = result.id

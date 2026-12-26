@@ -4009,7 +4009,12 @@ class MobileRuntimePlugin : Plugin() {
                     packageName == context.packageName || !AccessibilityAutomationStore.packageAllowed(context, packageName))) {
                 workflowInvalid("packageName")
             }
-            VirtualScreenWorkflowRecorder.startCurrent(context, name, packageName, startIfNeeded, showOverlay).let { state ->
+            val canvas = if (!call.data.has("screenWidth") && !call.data.has("screenHeight")) null else {
+                val width = call.data.opt("screenWidth") as? Int ?: workflowInvalid("screenWidth")
+                val height = call.data.opt("screenHeight") as? Int ?: workflowInvalid("screenHeight")
+                VirtualScreenStart.workflow(width, height, VirtualScreenPreferences.read(context)) ?: workflowInvalid("副屏画布尺寸")
+            }
+            VirtualScreenWorkflowRecorder.startCurrent(context, name, packageName, startIfNeeded, showOverlay, canvas).let { state ->
                 if (openPreview) activity?.runOnUiThread {
                     if (!destroying.get()) activity?.let { host ->
                         runCatching { host.startActivity(Intent(host, VirtualScreenActivity::class.java)) }
@@ -4064,6 +4069,46 @@ class MobileRuntimePlugin : Plugin() {
     @PluginMethod
     fun getAutomationWorkflowRunState(call: PluginCall) {
         executeWithoutRuntime(call) { jsObject(AutomationWorkflowRunner.snapshotJson()) }
+    }
+
+    @PluginMethod
+    fun setVirtualScreenSurfaceHost(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val hostName = call.data.optString("host", "inline")
+            val host = io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.entries
+                .firstOrNull { it.wire == hostName } ?: io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.INLINE
+            val transition = io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(host)
+            activity?.runOnUiThread {
+                val service = VirtualScreenService.current
+                when (host) {
+                    io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.OVERLAY -> {
+                        VirtualScreenActivity.dismissIfActive()
+                        service?.showOverlay()
+                    }
+                    io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.INLINE -> {
+                        service?.hideOverlay(host)
+                        VirtualScreenActivity.dismissIfActive()
+                    }
+                    io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.FULLSCREEN -> {
+                        service?.hideOverlay(host)
+                        activity?.startActivity(Intent(activity, VirtualScreenActivity::class.java))
+                    }
+                    io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP -> {
+                        service?.hideOverlay(host)
+                        if (!VirtualScreenActivity.requestPipIfActive()) {
+                            activity?.startActivity(
+                                Intent(activity, VirtualScreenActivity::class.java)
+                                    .putExtra(VirtualScreenActivity.EXTRA_ENTER_PIP, true),
+                            )
+                        }
+                    }
+                }
+            }
+            JSObject()
+                .put("host", transition.host.wire)
+                .put("pauseInlinePreview", transition.pauseInlinePreview)
+                .put("overlayVisible", VirtualScreenService.current?.isOverlayVisible() == true)
+        }
     }
 
     private fun activeWorkflowScreenPackage(): String? = VirtualScreenService.current?.state()

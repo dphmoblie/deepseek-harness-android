@@ -27,7 +27,10 @@ object VirtualScreenAgentStarter {
     private const val POLL_INTERVAL_MILLIS = 100L
     private const val INITIAL_TREE_WAIT_MILLIS = 400L
 
-    fun start(context: Context, param: String): DeviceCommandResult {
+    fun start(context: Context, param: String): DeviceCommandResult = start(context, param, null)
+
+    // 仅接受宿主已校验的会话规格，不从外部设备命令中读取覆盖项。
+    internal fun start(context: Context, param: String, workflowSpec: VirtualScreenSpec?): DeviceCommandResult {
         return try {
             require(Build.VERSION.SDK_INT >= 29) { "VIRTUAL_SCREEN_UNSUPPORTED" }
             val data = JSONObject(param)
@@ -105,13 +108,14 @@ object VirtualScreenAgentStarter {
             val height = metrics.heightPixels.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
             val density = metrics.density.takeIf { it > 0f } ?: context.resources.displayMetrics.density
             val request = VirtualScreenStartRequest(target = packageName)
-            val spec = VirtualScreenStart.resolve(request, settings, width, height, density)
+            val spec = workflowSpec ?: VirtualScreenStart.resolve(request, settings, width, height, density)
+            val orientation = if (workflowSpec == null) settings.orientation else if (spec.widthPx > spec.heightPx) "landscape" else "portrait"
             VirtualScreenService.clearLastError()
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, VirtualScreenService::class.java)
                     .putExtra("component", component)
-                    .putVirtualScreenStart(spec, settings.adaptive, settings.orientation),
+                    .putVirtualScreenStart(spec, workflowSpec == null && settings.adaptive, orientation),
             )
             if (waitReadyMs > 0) {
                 val settled = awaitReady(waitReadyMs)

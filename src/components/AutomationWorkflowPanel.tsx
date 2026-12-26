@@ -1,22 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CircleDot,
-  Copy,
   Loader2,
   Pause,
   Pencil,
   Play,
   RefreshCw,
+  Sparkles,
   Square,
-  Trash2,
   TriangleAlert,
-  Blocks, Scan, Library, ClipboardList, History, ListChecks, ChevronRight,
+  Blocks, Scan, Library, ClipboardList, ListChecks, ChevronRight,
 } from 'lucide-react'
 import { t } from '../i18n'
 import type { RuntimeBridge } from '../platform/types'
 import {
   AUTOMATION_WORKFLOW_LIMITS,
-  assertPackageName, createBlankWorkflow,
+  assertPackageName, createBlankWorkflow, workflowCanvasSize,
   createWorkflowId,
   sanitizeWorkflowInlineText,
   type AutomationWorkflow,
@@ -26,12 +25,13 @@ import {
   type VirtualScreenRecordingState,
 } from '../platform/workflows'
 import { ApplicationPicker } from './ApplicationPicker'
-import { AutomationWorkflowEditor } from './AutomationWorkflowEditor'
+import { AutomationWorkflowEditor, WorkflowSizeField } from './AutomationWorkflowEditor'
 import type { SettingsPage } from '../settingsDirectory'
 import { SettingsPageRow } from '../screens/settings/SettingsPage'
-import { WorkflowQueue, WorkflowReview, RecoverySession } from './WorkflowLibrary'
+import { WorkflowReview } from './WorkflowLibrary'
 import { WorkflowCanvas } from './WorkflowCanvas'
 import { WorkflowAssistant } from './WorkflowAssistant'
+import { NativeWorkflowWorkbench } from './NativeWorkflowWorkbench'
 import './AutomationWorkflowPanel.css'
 
 const RUN_STATUS_LABELS: Record<string, string> = {
@@ -113,6 +113,8 @@ export function AutomationWorkflowPanel({
 
   const [recordPackage, setRecordPackage] = useState(() => activeVirtualScreenPackage ?? selectedPackage)
   const [recordName, setRecordName] = useState('')
+  const [recordSize, setRecordSize] = useState(() => activeVirtualScreenPackage
+    ? { screenWidth: 0, screenHeight: 0 } : { screenWidth: 1280, screenHeight: 720 })
   const [showOverlay, setShowOverlay] = useState(true)
   const [openPreview, setOpenPreview] = useState(true)
   const [recording, setRecording] = useState<VirtualScreenRecordingState | null>(null)
@@ -330,6 +332,7 @@ export function AutomationWorkflowPanel({
     try {
       const cleanedName = sanitizeWorkflowInlineText(recordName, AUTOMATION_WORKFLOW_LIMITS.maxNameChars)
       const next = await bridge.startVirtualScreenRecording({
+        ...workflowCanvasSize(recordSize),
         packageName: target,
         ...(cleanedName === '' ? {} : { workflowName: cleanedName }),
         startVirtualScreenIfNeeded: true,
@@ -512,7 +515,7 @@ export function AutomationWorkflowPanel({
 
   function begin(method: 'canvas' | 'manual' | 'ai') {
     try {
-      const draft = createBlankWorkflow(assertPackageName(recordPackage.trim()))
+      const draft = { ...createBlankWorkflow(assertPackageName(recordPackage.trim())), ...recordSize }
       draft.name = sanitizeWorkflowInlineText(recordName, AUTOMATION_WORKFLOW_LIMITS.maxNameChars) || t('新建工作流')
       setRecordingError(null)
       if (method === 'manual') return editDraft(draft)
@@ -534,11 +537,12 @@ export function AutomationWorkflowPanel({
   const isRunning = runState?.active === true
   const blocked = !running || paused || (whitelistEnabled && !allowedPackages.includes(selectedPackage))
   const cannotRecord = !running || recordingBusy || isRunning || recordPackageBlocked || !recordPackage.trim()
+  const showUnifiedNative = detail && visibleWorkflows.length > 0
   if (page === 'automation-logs' || page === 'automation-rules') return null
 
   return (
     <div className="workflow-panel" data-testid="automation-workflow-panel">
-      {runState !== null && (runState.active || (detail && runState.status !== 'idle')) && (
+      {!showUnifiedNative && runState !== null && (runState.active || (detail && runState.status !== 'idle')) && (
         <div className="workflow-run-card" data-testid="workflow-run-card">
           <div className="workflow-card-head">
             <div>
@@ -699,6 +703,7 @@ export function AutomationWorkflowPanel({
                   }}
                 />
               </label>
+              <WorkflowSizeField size={recordSize} change={setRecordSize} />
               <label className="field">
                 <span>{t('工作流名称（可选）')}</span>
                 <input
@@ -729,10 +734,10 @@ export function AutomationWorkflowPanel({
                 {t('提示：{0} 当前不在无障碍白名单中；开启白名单限制时录制与回放会被拒绝，请先添加到白名单或关闭白名单限制。', recordPackage)}
               </p>
             )}
-            {!running && <p className="settings-note">{t('请先开启自动化总开关')}</p>}
-            <div className="workflow-actions-row">
+            {!running && <p className="workflow-status-pill" role="status">{t('请先开启自动化总开关')}</p>}
+            <div className="workflow-create-actions">
               <button type="button" className="button button-primary" disabled={cannotRecord} onClick={() => begin('canvas')}><Scan size={17} />{t('定格画面框选')}</button>
-              <button type="button" className="button button-secondary" disabled={cannotRecord} onClick={() => begin('ai')}>{t('AI 探索代录')}</button>
+              <button type="button" className="button button-secondary" disabled={cannotRecord} onClick={() => begin('ai')}><Sparkles size={17} />{t('AI 探索代录')}</button>
               <button type="button" className="button button-secondary" data-testid="workflow-create-button" disabled={recordingBusy} onClick={() => begin('manual')}><Blocks size={17} />{t('手动编排')}</button>
             </div>
             {canvas && canvas.packageName === recordPackage.trim() && !retake && canvas.steps.length > 0 && <button type="button" className="button button-secondary" onClick={() => onOpen('automation-recorder')}>{t('继续录制')} · {canvas.steps.length}</button>}
@@ -866,7 +871,7 @@ export function AutomationWorkflowPanel({
         onCancel={() => { setEditor(null); onOpen(editor.mode === 'create' ? 'automation-create' : 'automation-app') }} />}
       {showLibrary && <>
         <div className="workflow-card-head">
-          <strong>{detail ? selectedPackage : t('已保存的应用自动化')}</strong>
+          <strong>{detail ? selectedPackage : groups.length > 0 ? t('全部工作流（{0}）', workflows.length) : t('按应用查看工作流、队列与规则')}</strong>
           <button className="button button-secondary compact-button" type="button" disabled={listStatus === 'loading'}
             onClick={() => { void loadWorkflows(); onPackagesChanged?.() }}><RefreshCw size={16} />{t('刷新工作流')}</button>
         </div>
@@ -897,120 +902,45 @@ export function AutomationWorkflowPanel({
       {library && listStatus === 'ready' && groups.length === 0 && <p className="settings-note" data-testid="workflow-list-empty">{t('暂无已保存的自动化')}</p>}
       {detail && <>
       {blocked && <p className="settings-note" role="status">{t('运行前请检查总开关、应用暂停状态与白名单。')}</p>}
-      {visibleWorkflows.some(item => item.harnessCallable && (item.hasAiRecovery ?? (item.aiRecoveryMode && item.aiRecoveryMode !== 'off'))) &&
-        <RecoverySession bridge={bridge} value={recoverySessionId} onChange={setRecoverySessionId} />}
-      {listStatus === 'ready' && visibleWorkflows.length > 0 && <WorkflowQueue key={selectedPackage} recoverySessionId={recoverySessionId} bridge={bridge} items={visibleWorkflows}
-        disabled={isRunning || isRecording || runBusy} blocked={blocked} onRun={state => { runGeneration.current++; setRunState(state); setRunError(null) }} />}
       {review && <WorkflowReview bridge={bridge} workflowId={review} packageName={selectedPackage} onClose={() => setReview(null)} onChanged={() => { void loadWorkflows() }} />}
-      {visibleWorkflows.length > 0 && (
-        <ul className="workflow-list" data-testid="workflow-list">
-          {visibleWorkflows.map(item => {
-            const busyItem = pendingWorkflowId === item.id
-            return (
-              <li className="workflow-item-card" key={item.id} data-testid={`workflow-item-${item.id}`}>
-                <div className="workflow-card-head">
-                  <div>
-                    <p className="workflow-card-title">{item.name}</p>
-                    {item.description !== '' && <p className="workflow-card-sub">{item.description}</p>}
-                  </div>
-                  <label className="workflow-chip">
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      checked={item.enabled}
-                      disabled={busyItem || isRunning}
-                      aria-label={t('启用工作流 {0}', item.name)}
-                      onChange={event => { void toggleWorkflowEnabled(item, event.target.checked) }}
-                    />
-                    <span>{item.enabled ? t('已启用') : t('已停用')}</span>
-                  </label>
-                </div>
-
-                <div className="workflow-meta-row">
-                  {item.revision && <span className="workflow-chip">{t('版本 {0}', item.revision)}</span>}
-                  {item.isWatchdog && <span className="workflow-chip">{t('弹窗守护')}</span>}
-                  {item.isHoming && <span className="workflow-chip">{t('公共归位流')}</span>}
-                  {item.harnessCallable && <span className="workflow-chip">{t('允许 Harness 调用')}</span>}
-                  <span className="workflow-chip">{item.surface === 'virtual_screen' ? t('副屏执行') : t('主屏执行')}</span>
-                  <span className="workflow-chip">{t('共 {0} 步', item.stepCount)}</span>
-                  <span className={`workflow-chip${item.ocrStepCount > 0 ? ' is-accent' : ''}`}>{t('OCR 步骤 {0}', item.ocrStepCount)}</span>
-                  {item.autoLoadOnStart && <span className="workflow-chip">{t('自动加载应用')}</span>}
-                  {item.lastRunStatus !== null && (
-                    <span className={`workflow-chip${item.lastRunStatus === 'failed' ? ' is-danger' : ''}`}>
-                      {t('上次：{0}', t(RUN_STATUS_LABELS[item.lastRunStatus] ?? item.lastRunStatus))}
-                    </span>
-                  )}
-                </div>
-
-                <div className="workflow-actions-row">
-                  <button
-                    className="button compact-button"
-                    type="button"
-                    data-testid={`workflow-run-${item.id}`}
-                    disabled={blocked || !item.enabled || isRecording || isRunning || runBusy || busyItem}
-                    onClick={() => { void runWorkflow(item.id) }}
-                  >
-                    <Play size={15} />{t('执行工作流')}
-                  </button>
-                  <button
-                    className="button button-secondary compact-button"
-                    type="button"
-                    aria-label={t('编排工作流 {0}', item.name)}
-                    disabled={busyItem}
-                    onClick={() => { void openWorkflowEditor(item.id, false) }}
-                  >
-                    {busyItem ? <Loader2 className="spin" size={15} /> : <Pencil size={15} />}
-                    {t('编排步骤')}
-                  </button>
-                  <button
-                    className="button button-secondary compact-button"
-                    type="button"
-                    aria-label={t('复制工作流 {0}', item.name)}
-                    disabled={busyItem}
-                    onClick={() => { void openWorkflowEditor(item.id, true) }}
-                  >
-                    <Copy size={15} />{t('复制工作流')}
-                  </button>
-                  <button type="button" className="button button-secondary compact-button" disabled={busyItem}
-                    onClick={() => setReview(item.id)}><History size={15} />{t('版本与 AI 补丁')}</button>
-                  <button
-                    className="button button-secondary compact-button"
-                    type="button"
-                    aria-label={t('删除工作流 {0}', item.name)}
-                    disabled={busyItem || isRunning}
-                    onClick={() => setConfirmDeleteId(item.id)}
-                  >
-                    <Trash2 size={15} />{t('删除工作流')}
-                  </button>
-                </div>
-
-                {confirmDeleteId === item.id && (
-                  <div className="automation-rule-delete-confirm" data-testid="workflow-delete-confirm">
-                    <p role="alert">
-                      {t('确认删除工作流「{0}」？所有步骤与 OCR 配置将被永久移除。', item.name)}
-                    </p>
-                    <button
-                      className="button button-secondary compact-button"
-                      type="button"
-                      disabled={busyItem}
-                      onClick={() => { void deleteWorkflow(item.id) }}
-                    >
-                      <Trash2 size={15} />{t('确认删除工作流')}
-                    </button>
-                    <button
-                      className="button button-secondary compact-button"
-                      type="button"
-                      disabled={busyItem}
-                      onClick={() => setConfirmDeleteId(null)}
-                    >
-                      {t('取消删除')}
-                    </button>
-                  </div>
-                )}
-              </li>
-            )
-          })}
-        </ul>
+      {showUnifiedNative && (
+        <NativeWorkflowWorkbench
+          key={selectedPackage}
+          bridge={bridge}
+          packageName={selectedPackage}
+          items={visibleWorkflows}
+          runState={runState}
+          recoverySessionId={recoverySessionId}
+          onRecoverySessionChange={setRecoverySessionId}
+          blocked={blocked}
+          isRunning={isRunning}
+          isRecording={isRecording}
+          runBusy={runBusy}
+          pendingWorkflowId={pendingWorkflowId}
+          confirmDeleteId={confirmDeleteId}
+          onRunWorkflow={id => { void runWorkflow(id) }}
+          onQueueStarted={state => { runGeneration.current++; setRunState(state); setRunError(null) }}
+          onOpenEditor={(id, clone) => { void openWorkflowEditor(id, clone) }}
+          onOpenReview={id => setReview(id)}
+          onToggleEnabled={(item, enabled) => { void toggleWorkflowEnabled(item, enabled) }}
+          onRequestDelete={id => setConfirmDeleteId(id)}
+          onCancelDelete={() => setConfirmDeleteId(null)}
+          onConfirmDelete={id => { void deleteWorkflow(id) }}
+          onPause={() => { void controlRun('pause') }}
+          onResume={() => { void controlRun('resume') }}
+          onStop={() => { void controlRun('stop') }}
+          onSkip={() => { void controlRun('skip') }}
+        />
+      )}
+      {visibleWorkflows.length === 0 && listStatus === 'ready' && (
+        <div className="workbench-panel">
+          <strong>{t('未配置工作流')}</strong>
+          <div className="workflow-actions-row">
+            <button type="button" className="button button-secondary compact-button" onClick={() => onOpen('automation-create')}>
+              {t('前往创建工作流')}
+            </button>
+          </div>
+        </div>
       )}
       </>}
     </div>

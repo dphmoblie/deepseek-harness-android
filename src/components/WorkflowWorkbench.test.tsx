@@ -40,6 +40,57 @@ describe('工作流创作与审核', () => {
     expect(adjustRect([2, 4, 20, 40], 'sw', 4, 2, 80, 100)).toEqual([6, 4, 20, 42])
   })
 
+  it('选择横屏后保留框选限制和多候选，旧录制不自动启用严格区域', () => {
+    const flow = createBlankWorkflow(packageName)
+    flow.steps[0].ocrTarget = { ...defaultOcrTarget('目录'), regionHint: [0, 0, 0.4, 0.6] }
+    const save = edit(flow)
+    const strict = screen.getByLabelText('仅在框选区域识别，未命中不回退点击')
+    expect(strict).not.toBeChecked()
+    fireEvent.click(strict)
+    change('工作流副屏画布', '0')
+    change('其他候选文字（每行一个，任一命中）', '列表\n首页\n')
+    click('保存工作流')
+    expect(save.mock.calls[0][0]).toMatchObject({ screenWidth: 1280, screenHeight: 720,
+      steps: [{ ocrTarget: { strictRegion: true, text: '目录', alternatives: ['列表', '首页'] } }] })
+  })
+
+  it('画布把本次尺寸和严格区域一起送给单步，不从副屏设置猜测方向', async () => {
+    const wide = { ...frame, width: 1280, height: 720 }
+    bridge.captureVirtualScreenStaticFrame.mockResolvedValue(wide)
+    bridge.stepVirtualScreenCanvasAction.mockResolvedValue({ performed: true })
+    const draft = { ...createBlankWorkflow(packageName), screenWidth: 1280, screenHeight: 720, steps: [] }
+    render(<WorkflowCanvas bridge={runtime} draft={draft} disabled={false} retake={null} onChange={vi.fn()} onFinish={vi.fn()} onAssistant={vi.fn()} />)
+    await screen.findByTestId('workflow-frame')
+    expect(bridge.captureVirtualScreenStaticFrame).toHaveBeenCalledWith({ packageName, startIfNeeded: true, screenWidth: 1280, screenHeight: 720 })
+    change('定位方式', 'ocr_only')
+    change('OCR 识别文字', '目录')
+    change('其他候选文字（每行一个，任一命中）', '首页\n列表')
+    click('记录并执行此步')
+    await waitFor(() => expect(bridge.stepVirtualScreenCanvasAction).toHaveBeenCalledOnce())
+    expect(bridge.stepVirtualScreenCanvasAction.mock.calls[0][0]).toMatchObject({ screenWidth: 1280, screenHeight: 720,
+      step: { ocrTarget: { strictRegion: true, alternatives: ['首页', '列表'], regionHint: [0.2, 316 / 720, 0.8, 404 / 720] } } })
+  })
+
+  it('图文复核缺少文字时不裁图或执行，补全后将同一区域与识别条件传给单步', async () => {
+    bridge.captureVirtualScreenStaticFrame.mockResolvedValue(frame)
+    bridge.cropVirtualScreenTemplate.mockResolvedValue({ templateName, greenMask: false, verified: true, previewDataUrl: frame.imageDataUrl })
+    bridge.stepVirtualScreenCanvasAction.mockResolvedValue({ performed: true })
+    render(<Canvas finish={vi.fn()} />)
+    await screen.findByTestId('workflow-frame')
+    change('定位方式', 'template_and_ocr')
+    click('记录并执行此步')
+    await screen.findByText('请填写 OCR 识别文字')
+    expect(bridge.cropVirtualScreenTemplate).not.toHaveBeenCalled()
+    expect(bridge.stepVirtualScreenCanvasAction).not.toHaveBeenCalled()
+    change('OCR 识别文字', '0')
+    change('OCR 匹配方式', 'exact')
+    click('记录并执行此步')
+    await waitFor(() => expect(bridge.stepVirtualScreenCanvasAction).toHaveBeenCalledOnce())
+    expect(bridge.stepVirtualScreenCanvasAction.mock.calls[0][0]).toMatchObject({ screenWidth: 400, screenHeight: 800,
+      step: { locateMode: 'template_and_ocr', templateTarget: { templates: [templateName] },
+        ocrTarget: { strictRegion: true, text: '0', matchMode: 'exact', regionHint: [0.2, 0.44, 0.8, 0.56] } } })
+  })
+
   it('数字允许暂时清空和逐位输入，提交时拦截越界，重填文字不丢锚点', () => {
     const flow = createBlankWorkflow(packageName)
     flow.steps[0].ocrTarget = { ...defaultOcrTarget('入口'), contextAnchors: ['首页'] }

@@ -291,6 +291,7 @@ class OverlayBallService : Service() {
             conversationView?.let { runCatching { windowManager.updateViewLayout(it, params) } }
             // 小窗尺寸变了，手柄必须跟着挪，否则它会悬在小窗外面（那里已经没有可拖的边角）。
             updateResizeHandlePosition()
+            applyDualOverlayAvoidanceIfOpen()
         }
     }
 
@@ -1282,6 +1283,7 @@ class OverlayBallService : Service() {
         conversationParams = params
         conversationAccess = access
         attachResizeHandle()
+        applyDualOverlayAvoidanceIfOpen()
         if (access == null || origin == null || cookie == null) return
         val web = conversationWebView ?: return
         val entry = runCatching {
@@ -1892,10 +1894,74 @@ class OverlayBallService : Service() {
      */
     private fun openVirtualScreen() {
         val screen = VirtualScreenService.current
-        val shown = runCatching { screen?.showOverlay() }
-        if (screen == null || shown.isFailure) {
+        if (screen == null) {
+            toastCurrentThread(overlayString(R.string.overlay_ball_secondary_virtual_screen_unavailable_toast))
+            return
+        }
+        val toggled = runCatching {
+            if (screen.isOverlayVisible()) screen.hideOverlay() else {
+                screen.showOverlay()
+                applyDualOverlayAvoidanceIfOpen()
+            }
+        }
+        if (toggled.isFailure) {
             toastCurrentThread(overlayString(R.string.overlay_ball_secondary_virtual_screen_unavailable_toast))
         }
+    }
+
+    private fun applyDualOverlayAvoidanceIfOpen() {
+        val screen = VirtualScreenService.current ?: return
+        val convParams = conversationParams ?: return
+        val convView = conversationView ?: return
+        if (!screen.isOverlayVisible()) return
+        val metrics = resources.displayMetrics
+        val state = screen.state()
+        val aspect = io.deepseekharness.mobile.virtualscreen.VirtualScreenSpec.decodeState(state).aspectRatio
+        val avoidance = io.deepseekharness.mobile.overlay.OverlayCoordinator.avoidanceLayout(
+            screenWidth = metrics.widthPixels,
+            screenHeight = metrics.heightPixels,
+            topInset = overlayReserveTop(),
+            bottomInset = overlayReserveBottom(),
+            virtualAspectRatio = aspect,
+            chromeHeightPx = (io.deepseekharness.mobile.virtualscreen.VirtualScreenWindow.CHROME_HEIGHT_DP * metrics.density).toInt().coerceAtLeast(1),
+            gapPx = dp(8),
+            marginPx = dp(8),
+        )
+        screen.applyAvoidanceRect(avoidance.virtualOverlay)
+        convParams.x = avoidance.conversationOverlay.x
+        convParams.y = avoidance.conversationOverlay.y
+        convParams.width = avoidance.conversationOverlay.width
+        convParams.height = avoidance.conversationOverlay.height
+        runCatching { windowManager.updateViewLayout(convView, convParams) }
+        updateResizeHandlePosition()
+        bringBallToFrontInternal()
+    }
+
+    private fun bringBallToFrontInternal() {
+        val view = ballView ?: return
+        if (!ballAttached || !this::layoutParams.isInitialized) return
+        runCatching {
+            windowManager.removeViewImmediate(view)
+            windowManager.addView(view, layoutParams)
+        }
+    }
+
+    private fun applyAutomationRingVisual(ring: io.deepseekharness.mobile.overlay.OverlayBallRingState) {
+        val color = when (ring) {
+            io.deepseekharness.mobile.overlay.OverlayBallRingState.RUNNING -> 0xFF22C55E.toInt()
+            io.deepseekharness.mobile.overlay.OverlayBallRingState.PAUSED_OR_AI -> 0xFFF59E0B.toInt()
+            io.deepseekharness.mobile.overlay.OverlayBallRingState.IDLE -> 0x00000000
+        }
+        ballWhaleRim?.background = if (color == 0) {
+            ballWhaleRim?.background
+        } else {
+            GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x00000000)
+                setStroke(dp(2), color)
+            }
+        }
+        if (color != 0) ballLineView?.setBackgroundColor(color)
     }
 
     /**
@@ -2180,6 +2246,42 @@ class OverlayBallService : Service() {
 
         internal fun refreshAppearance() {
             Handler(Looper.getMainLooper()).post { activeService?.refreshVisibleAppearance() }
+        }
+
+        /** 让悬浮球主球重新挂到同层最顶层，确保副屏小窗展开时不遮挡急停/返回入口。 */
+        internal fun bringBallToFront() {
+            val service = activeService ?: return
+            service.mainHandler.post { service.bringBallToFrontInternal() }
+        }
+
+        /** 同步自动化运行态到悬浮球外环（运行绿 / 暂停或等 AI 黄 / 空闲还原）。 */
+        internal fun updateAutomationRing(ring: io.deepseekharness.mobile.overlay.OverlayBallRingState) {
+            val service = activeService ?: return
+            service.mainHandler.post {
+                service.applyAutomationRingVisual(ring)
+                if (ring == io.deepseekharness.mobile.overlay.OverlayBallRingState.IDLE) {
+                    service.refreshVisibleAppearance()
+                }
+            }
+        }
+
+        /** 自动化触发 L2 人工暂停 / 告警时复用任务完成气泡给出轻量提醒。 */
+        internal fun showAutomationAlert(context: Context, message: String) {
+            val service = activeService ?: return
+            service.mainHandler.post {
+                if (activeService !== service || !service.ballAttached) return@post
+                service.toastCurrentThread(message)
+                runCatching {
+                    service.completionBubble.show(
+                        anchor = service.layoutParams,
+                        receivedAt = System.currentTimeMillis(),
+                        top = service.overlayReserveTop(),
+                        bottom = service.overlayReserveBottom(),
+                        mode = service.preferences.readCompletionMode(),
+                        onDismissed = { service.setCompletionPeekOut(false) },
+                    )
+                }
+            }
         }
 
         /** A full-page logout invalidates the shared one-time session immediately. */

@@ -11,6 +11,7 @@ import {
   assertPatchAction,
   assertWorkflowRevision,
   optionalWorkflowFlag,
+  workflowCanvasSize,
   validateAppQueue,
   validateCanvasStep,
   validateStaticFrame,
@@ -19,6 +20,7 @@ import {
   validateWorkflowStep,
   type AutomationAppQueueConfig,
   type CropVirtualScreenTemplateOptions,
+  type WorkflowCanvasSize,
   type WorkflowStep,
   assertAutomationWorkflowInput,
   assertRunAutomationWorkflowOptions,
@@ -40,6 +42,7 @@ import {
   type StartVirtualScreenRecordingOptions,
   type StopVirtualScreenRecordingOptions,
 } from './workflows'
+import { assertAutomationSurfaceHost, type AutomationSurfaceHost } from './automationMonitor'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import type { PluginListenerHandle } from '@capacitor/core'
 import { validateSyncedTheme } from '../adaptiveAccent'
@@ -308,9 +311,9 @@ interface NativeRuntimePlugin {
   skipAutomationQueueCurrent(): Promise<unknown>
   previewWorkflowTemplate(options: { workflowId: string; templateName: string }): Promise<unknown>
   automationWorkflowDraft(options: WorkflowDraftRequest): Promise<unknown>
-  captureVirtualScreenStaticFrame(options: { packageName: string; startIfNeeded?: boolean }): Promise<unknown>
+  captureVirtualScreenStaticFrame(options: WorkflowCanvasSize & { packageName: string; startIfNeeded?: boolean }): Promise<unknown>
   cropVirtualScreenTemplate(options: CropVirtualScreenTemplateOptions): Promise<unknown>
-  stepVirtualScreenCanvasAction(options: { packageName: string; sessionId: string; step: WorkflowStep; captureNextFrame?: boolean }): Promise<unknown>
+  stepVirtualScreenCanvasAction(options: WorkflowCanvasSize & { packageName: string; sessionId: string; step: WorkflowStep; captureNextFrame?: boolean }): Promise<unknown>
   /** 启动副屏录制。 */
   startVirtualScreenRecording(options?: StartVirtualScreenRecordingOptions): Promise<unknown>
   /** 停止副屏录制并可选保存为工作流。 */
@@ -327,6 +330,7 @@ interface NativeRuntimePlugin {
   stopAutomationWorkflow(): Promise<unknown>
   /** 读取工作流执行实时状态。 */
   getAutomationWorkflowRunState(): Promise<unknown>
+  setVirtualScreenSurfaceHost(options: { host: AutomationSurfaceHost }): Promise<{ host: AutomationSurfaceHost; pauseInlinePreview: boolean; overlayVisible: boolean }>
   /** 读某个包已保存的自动化规则（只读，不打开任何东西）；包名必填。 */
   getAccessibilityAutomationRules(options: { packageName: string }): Promise<unknown>
   /** 读一条规则的全文（选择器与动作参数），给编辑表单预填；只读，白名单外的包也读得出。 */
@@ -844,13 +848,13 @@ function createNativeBridge(): RuntimeBridge {
       workflowId: assertWorkflowId(options.workflowId), templateName: templateName(options.templateName),
     })),
     automationWorkflowDraft: async options => validateWorkflowDraft(await NativeRuntime.automationWorkflowDraft(assertWorkflowDraftRequest(options))),
-    captureVirtualScreenStaticFrame: async ({ packageName, startIfNeeded }) => validateStaticFrame(
-      await NativeRuntime.captureVirtualScreenStaticFrame({ packageName: assertPackageName(packageName), startIfNeeded: optionalWorkflowFlag(startIfNeeded) })),
+    captureVirtualScreenStaticFrame: async ({ packageName, startIfNeeded, ...size }) => validateStaticFrame(
+      await NativeRuntime.captureVirtualScreenStaticFrame({ packageName: assertPackageName(packageName), startIfNeeded: optionalWorkflowFlag(startIfNeeded), ...workflowCanvasSize(size) })),
     cropVirtualScreenTemplate: async options => validateTemplateResult(await NativeRuntime.cropVirtualScreenTemplate(assertCropOptions(options))),
-    stepVirtualScreenCanvasAction: async ({ packageName, sessionId, step, captureNextFrame }) => validateCanvasStep(
+    stepVirtualScreenCanvasAction: async ({ packageName, sessionId, step, captureNextFrame, ...size }) => validateCanvasStep(
       await NativeRuntime.stepVirtualScreenCanvasAction({
         packageName: assertPackageName(packageName), sessionId: assertWorkflowId(sessionId),
-        step: validateWorkflowStep(step), captureNextFrame: optionalWorkflowFlag(captureNextFrame),
+        step: validateWorkflowStep(step), captureNextFrame: optionalWorkflowFlag(captureNextFrame), ...workflowCanvasSize(size),
       }), captureNextFrame !== false),
     startVirtualScreenRecording: options => Promise.resolve()
       .then(() => assertStartVirtualScreenRecordingOptions(options))
@@ -871,6 +875,7 @@ function createNativeBridge(): RuntimeBridge {
     resumeAutomationWorkflow: () => NativeRuntime.resumeAutomationWorkflow().then(validateAutomationWorkflowRunState),
     stopAutomationWorkflow: () => NativeRuntime.stopAutomationWorkflow().then(validateAutomationWorkflowRunState),
     getAutomationWorkflowRunState: () => NativeRuntime.getAutomationWorkflowRunState().then(validateAutomationWorkflowRunState),
+    setVirtualScreenSurfaceHost: options => NativeRuntime.setVirtualScreenSurfaceHost({ host: assertAutomationSurfaceHost(options.host) }),
     // 规则：只读某个包已保存的规则；包名必填且先按同一套格式自检（不提供「省略即前台包」的兜底）。
     getAccessibilityAutomationRules: packageName => Promise.resolve()
       .then(() => ({ packageName: assertAccessibilityPackageName(packageName) }))

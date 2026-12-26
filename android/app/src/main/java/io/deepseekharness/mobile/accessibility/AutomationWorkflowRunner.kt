@@ -18,8 +18,13 @@ import io.deepseekharness.mobile.runtime.audit.AuditResult
 import io.deepseekharness.mobile.runtime.audit.PrivateAuditLog
 import io.deepseekharness.mobile.virtualscreen.MlKitVirtualScreenOcrEngine
 import io.deepseekharness.mobile.virtualscreen.OcrRecognitionResult
+import io.deepseekharness.mobile.virtualscreen.OcrRect
+import io.deepseekharness.mobile.virtualscreen.recognizeRegion
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenAgentStarter
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenService
+import io.deepseekharness.mobile.virtualscreen.VirtualScreenPreferences
+import io.deepseekharness.mobile.virtualscreen.VirtualScreenStart
+import io.deepseekharness.mobile.virtualscreen.VirtualScreenSpec
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenPolicy
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenTree
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenTreeDiff
@@ -287,11 +292,42 @@ internal object AutomationWorkflowRunner {
     }
 }
 
+/** 每轮分支只取一帧，局部识别结果按原始像素区域复用，关闭时交还这一帧的位图。 */
+internal class WorkflowFrameSample(
+    private val session: SurfaceSession, timeoutMs: Long, acquire: () -> Bitmap?,
+    private val nodeProbe: (WorkflowNodeSelector) -> A11yActionOutcome? = { null },
+) : WorkflowSample {
+    private val deadline = SystemClock.elapsedRealtime() + timeoutMs
+    private val image = lazy(acquire)
+    private val regions = mutableMapOf<OcrRect, OcrRecognitionResult>()
+    override val pixels by lazy { image.value?.workflowPixels() }
+    override val ocr by lazy {
+        image.value?.let { MlKitVirtualScreenOcrEngine.recognize(it, (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1)) }
+            ?: OcrRecognitionResult(false, emptyList(), session.width, session.height, MlKitVirtualScreenOcrEngine.ENGINE,
+                if (session.displayId != 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "AUTOMATION_WORKFLOW_FRAME_PENDING" else null)
+    }
+    override fun ocrIn(area: OcrRect): OcrRecognitionResult = regions.getOrPut(area) {
+        val source = image.value
+        // 取帧失败时共用失败结果；有帧就只能识别选区，不向整屏回退。
+        if (source == null) ocr else MlKitVirtualScreenOcrEngine.recognizeRegion(source, area, deadline - SystemClock.elapsedRealtime())
+    }
+    override fun outlinedOcrIn(area: OcrRect) = image.value?.let {
+        MlKitVirtualScreenOcrEngine.recognizeRegion(it, area, deadline - SystemClock.elapsedRealtime(), outlined = true)
+    }
+    override fun probe(selector: WorkflowNodeSelector) = nodeProbe(selector)
+    override fun close() {
+        regions.clear()
+        if (image.isInitialized()) image.value?.recycle()
+    }
+}
+
 internal class AndroidWorkflowHost(
     private val context: Context, private val showOverlay: Boolean, private val control: WorkflowExecutionControl,
     private val existingOnly: Boolean = false,
+    private val preferredSpec: VirtualScreenSpec? = null,
 ) : WorkflowExecutionHost {
     private lateinit var targetPackage: String
+    private var canvas: VirtualScreenSpec? = null
 
     override fun prepareSurface(workflow: AutomationWorkflow): SurfaceSession {
         targetPackage = workflow.packageName
@@ -308,12 +344,21 @@ internal class AndroidWorkflowHost(
             } while (nowMs() < deadline && sleepInterruptible(150))
             surfaceError("主屏目标应用未就绪")
         }
+        canvas = if (workflow.screenWidth > 0 && workflow.screenHeight > 0) {
+            VirtualScreenStart.workflow(workflow.screenWidth, workflow.screenHeight, VirtualScreenPreferences.read(context))
+                ?: throw AutomationWorkflowException("AUTOMATION_WORKFLOW_SCREEN_MISMATCH", "录制画布超出副屏尺寸限制，请重新框选")
+        } else null
+        val startSpec = canvas ?: preferredSpec
         var state = VirtualScreenService.current?.state()
+        if (state?.optBoolean("active") == true) {
+            if (packageOf(state) != targetPackage) surfaceError("其他应用正在使用副屏，请结束原副屏后重试")
+            canvas?.requireWorkflowSize(state.optInt("width"), state.optInt("height"))
+        }
         if (state?.optBoolean("active") != true || packageOf(state) != targetPackage || showOverlay ||
             state.optString(VirtualScreenPolicy.VIRTUAL_FOREGROUND_PACKAGE_FIELD).let { it.isNotEmpty() && it != targetPackage }) {
             if (existingOnly || state?.optBoolean("active") != true && !workflow.autoLoadOnStart) surfaceError("副屏尚未启动")
             val result = VirtualScreenAgentStarter.start(context, workflowJson("packageName" to targetPackage,
-                "switchIfActive" to true, "showOverlay" to showOverlay, "waitReadyMs" to 10000).toString())
+                "switchIfActive" to false, "showOverlay" to showOverlay, "waitReadyMs" to 10000).toString(), startSpec)
             if (!result.ok) surfaceError("无法启动或切换副屏目标应用")
         }
         val frameDeadline = maxOf(deadline, nowMs() + 2000)
@@ -328,6 +373,7 @@ internal class AndroidWorkflowHost(
             if (service != null && state != null && state.optBoolean("active") && packageOf(state) == targetPackage) {
                 val session = sessionOf(state)
                 if (session.displayId > 0 && session.sessionId.isNotBlank()) {
+                    canvas?.requireWorkflowSize(session.width, session.height)
                     if (explicitLaunch) {
                         if (!launchApp(session, targetPackage, workflow.componentName)) surfaceError("无法打开指定副屏组件")
                         explicitLaunch = false
@@ -351,6 +397,7 @@ internal class AndroidWorkflowHost(
         checkAccess()
         if (session.displayId == 0) return mainSession()
         val live = sessionOf(virtualService(session).state())
+        canvas?.requireWorkflowSize(live.width, live.height)
         return live.takeIf { it.width > 0 && it.height > 0 } ?: session
     }
 
@@ -359,7 +406,22 @@ internal class AndroidWorkflowHost(
         if (session.displayId == 0) return mainScreenshot(timeoutMs)
         val service = virtualService(session)
         if (!virtualWindowAllowed(session)) return null
-        val bytes = runCatching { service.screenshot(session.sessionId, fromAi = false) }.getOrNull() ?: return null
+        var bytes: ByteArray? = null
+        var lastError: String? = null
+        for (attempt in 0 until 3) {
+            try {
+                bytes = service.screenshot(session.sessionId, fromAi = false)
+                break
+            } catch (e: Exception) {
+                lastError = "${e.javaClass.simpleName}:${e.message.orEmpty().take(80)}"
+                val transient = e.message.orEmpty().let { "尚未完成" in it || "未就绪" in it || "STALE_FRAME" in it || "VIRTUAL_SCREEN_BUSY" in it }
+                if (!transient || attempt == 2 || !sleepInterruptible(60)) break
+            }
+        }
+        if (bytes == null) {
+            runCatching { android.util.Log.i("WorkflowRunner", "event=FRAME_NULL reason=$lastError") }
+            return null
+        }
         if (!virtualWindowAllowed(session)) return null
         virtualService(session)
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
@@ -376,18 +438,11 @@ internal class AndroidWorkflowHost(
     override fun captureOcr(session: SurfaceSession): OcrRecognitionResult = captureOcr(session, 5_000)
     override fun captureOcr(session: SurfaceSession, timeoutMs: Long) = sample(session, timeoutMs).use { it.ocr }
 
-    override fun sample(session: SurfaceSession, timeoutMs: Long): WorkflowSample = object : WorkflowSample {
-        private val deadline = nowMs() + timeoutMs
-        private val image = lazy { bitmap(session, timeoutMs) }
-        override val pixels by lazy { image.value?.workflowPixels() }
-        override val ocr by lazy {
-            image.value?.let { MlKitVirtualScreenOcrEngine.recognize(it, (deadline - nowMs()).coerceAtLeast(1)) }
-                ?: OcrRecognitionResult(false, emptyList(), session.width, session.height, MlKitVirtualScreenOcrEngine.ENGINE,
-                    if (session.displayId != 0 || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "AUTOMATION_WORKFLOW_FRAME_PENDING" else null)
+    override fun sample(session: SurfaceSession, timeoutMs: Long): WorkflowSample {
+        val nodes by lazy { snapshotNodes(session) }
+        return WorkflowFrameSample(session, timeoutMs, { bitmap(session, timeoutMs) }) { selector ->
+            nodes.firstOrNull { it.first.matches(selector) }?.second
         }
-        private val nodes by lazy { snapshotNodes(session) }
-        override fun probe(selector: WorkflowNodeSelector) = nodes.firstOrNull { it.first.matches(selector) }?.second
-        override fun close() { if (image.isInitialized()) image.value?.recycle() }
     }
 
     private fun WorkflowNodeSelector.matches(wanted: WorkflowNodeSelector) =
@@ -536,11 +591,14 @@ internal class AndroidWorkflowHost(
         val state = service.state()
         if (state.optString("sessionId") != session.sessionId || state.optInt("displayId") != session.displayId ||
             packageOf(state) != targetPackage || !service.canObserve()) surfaceError("副屏目标或授权已变化")
+        canvas?.requireWorkflowSize(state.optInt("width"), state.optInt("height"))
         return service
     }
 
     private fun virtualAction(session: SurfaceSession, action: String, vararg parameters: Pair<String, Any?>): Boolean {
         val service = virtualService(session)
+        val live = sessionOf(service.state())
+        if (live.width != session.width || live.height != session.height) surfaceError("识别后副屏尺寸已改变，已取消动作")
         if (action != "launch" && !virtualWindowAllowed(session)) return false
         return runCatching {
             val result = service.action(workflowJson(*parameters, "sessionId" to session.sessionId, "action" to action, "observe" to false))

@@ -3598,9 +3598,13 @@ html[data-effects='minimal'] :is(.session-manager-embedded, .runtime-overview, .
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
+    max-width: 960px;
   }
 
-  .settings-section:first-child {
+  .settings-section:first-child,
+  .settings-section:nth-child(2):last-child,
+  .settings-subsection:only-child,
+  .settings-model-fieldset {
     grid-column: 1 / -1;
   }
 
@@ -4140,24 +4144,24 @@ html[data-effects='minimal'] :is(.session-manager-embedded, .runtime-overview, .
 html[lang="en"] .button, html[lang="ko"] .button, html[lang="ja"] .button { white-space: normal; }
 html[lang="en"] .screen-heading h1, html[lang="ko"] .screen-heading h1, html[lang="ja"] .screen-heading h1 { overflow-wrap: anywhere; }
 
-/* 外观设置：三个选项并排，窄屏或大字号下自动换行成两行，不会把文字压出容器。 */
-.appearance-settings h2 { font-size: 1.125rem; margin: 8px 0; }
-.appearance-settings p { color: var(--muted); line-height: 1.6; }
+/* 外观设置：三个选项等宽并排，窄屏或极窄设备下才降级换行，避免 2+1 孤立残行。 */
+.appearance-settings h2 { font-size: 1rem; margin: 0; }
+.appearance-settings p { color: var(--muted); line-height: 1.5; }
 .appearance-options {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin-top: 14px;
 }
 .appearance-option {
   position: relative;
   display: inline-flex;
-  flex: 1 1 96px;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
+  min-width: 0;
   min-height: 2.75rem;
-  padding: 8px 12px;
+  padding: 8px 6px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-control);
   background: var(--surface);
@@ -4166,6 +4170,11 @@ html[lang="en"] .screen-heading h1, html[lang="ko"] .screen-heading h1, html[lan
   font-weight: var(--weight-semibold);
   text-align: center;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+@media (max-width: 300px) {
+  .appearance-options { grid-template-columns: minmax(0, 1fr); }
 }
 .appearance-option.active {
   border-color: var(--blue);
@@ -5745,4 +5754,41 @@ html[data-effects='minimal'] .launch-panel-sheen::before {
 @keyframes silkGlowPulse {
   0%, 100% { opacity: 0.52; }
   50% { opacity: 1; }
+}
+
+/* 全局设置报错条与触控反馈收敛：避免裸红字漂浮，并消除触屏点击高亮与延迟。 */
+.settings-screen .settings-section > p[role='alert'],
+.settings-screen .settings-subsection > p[role='alert'],
+.settings-screen .inline-error-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--danger-line);
+  border-radius: var(--radius-control);
+  background: var(--red-soft);
+  color: var(--red-text);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+.settings-screen .inline-error-row > .button {
+  flex: none;
+}
+.button,
+.icon-button,
+.management-row {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+@media (prefers-reduced-motion: reduce) {
+  .management-row,
+  .management-row > svg,
+  .appearance-option,
+  .appearance-accent-option,
+  .model-catalog-item {
+    transition: none;
+  }
 }

@@ -911,6 +911,33 @@ export function VirtualScreenSettings({
             <p className="settings-note">
               {t('宽高 {0}–{1} px，DPI {2}–{3}（超限自动夹取）', VIRTUAL_SCREEN_MIN_EDGE, VIRTUAL_SCREEN_MAX_EDGE, VIRTUAL_SCREEN_MIN_DPI, VIRTUAL_SCREEN_MAX_DPI)}
             </p>
+            <div className="virtual-screen-actions">
+              <button
+                className="button button-secondary compact-button"
+                type="button"
+                disabled={locked}
+                onClick={() => {
+                  const next = { ...draft, adaptive: false, orientation: 'landscape' as const, widthPx: 1280, heightPx: 720, densityDpi: 240 }
+                  setDraft(next); setSpecText(specValues(next)); setSpecHint('')
+                }}
+              >
+                {t('横屏 16:9 (1280×720)')}
+              </button>
+              <button
+                className="button button-secondary compact-button"
+                type="button"
+                disabled={locked}
+                onClick={() => {
+                  const next = { ...draft, adaptive: false, orientation: 'portrait' as const, widthPx: 720, heightPx: 1280, densityDpi: 240 }
+                  setDraft(next); setSpecText(specValues(next)); setSpecHint('')
+                }}
+              >
+                {t('竖屏 9:16 (720×1280)')}
+              </button>
+            </div>
+            <p className="settings-note">
+              {t('全屏预览页支持系统画中画（PiP），进入 PiP 时自动收起悬浮小窗防止重影。')}
+            </p>
             <div className="virtual-screen-spec">
               {SPEC_FIELDS.map(field => (
                 <label key={field} className="field">

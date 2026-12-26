@@ -8,6 +8,17 @@ internal data class WorkflowQueuePlan(
     val first get() = items.first()
     val all get() = items + listOfNotNull(homing) + watchdogs
 
+    /** 队列共用一块副屏，首项未录制尺寸时继承队列画布或应用偏好方向；冲突必须在第一条动作前暴露。 */
+    fun surfaceRequest(): AutomationWorkflow {
+        if (first.surface != "virtual_screen") return first
+        val sizes = all.filter { it.screenWidth > 0 && it.screenHeight > 0 }.map { it.screenWidth to it.screenHeight }.distinct()
+        if (sizes.size > 1) throw AutomationWorkflowException("AUTOMATION_WORKFLOW_SCREEN_MISMATCH", "队列、归位流或守护流的副屏画布尺寸不一致")
+        val (width, height) = sizes.firstOrNull()
+            ?: config?.takeIf { it.preferredWidth > 0 && it.preferredHeight > 0 }?.let { it.preferredWidth to it.preferredHeight }
+            ?: return first
+        return first.copy(screenWidth = width, screenHeight = height)
+    }
+
     companion object {
         fun load(store: AutomationWorkflowStorage, id: String?, pkg: String?, external: Boolean): WorkflowQueuePlan =
             synchronized(AutomationWorkflowStore.lock) {
@@ -37,7 +48,8 @@ internal class WorkflowQueueExecutor(private val host: WorkflowExecutionHost, pr
                 entered: (Int, AutomationWorkflow, Boolean, SurfaceSession) -> Unit = { _, _, _, _ -> },
                 outcome: (WorkflowStepOutcome) -> Unit = {},
                 finished: (AutomationWorkflow, WorkflowExecutionResult) -> Unit = { _, _ -> }): WorkflowExecutionResult {
-        val session = control.prepareQueue { host.prepareSurface(plan.first) }
+        plan.all.forEach { it.checkExecutionTargets() }
+        val session = control.prepareQueue { host.prepareSurface(plan.surfaceRequest()) }
         var result = WorkflowExecutionResult("completed")
         var forceHoming = false
         for ((index, item) in plan.items.withIndex()) {

@@ -536,6 +536,11 @@ export function createBrowserBridge(): RuntimeBridge {
     saveAutomationAppQueue: () => Promise.reject(new Error('浏览器预览不支持应用自动化队列操作')),
     runAutomationAppQueue: () => Promise.reject(new Error('浏览器预览不支持应用自动化队列操作')),
     skipAutomationQueueCurrent: () => Promise.reject(new Error('浏览器预览不支持应用自动化队列操作')),
+    setVirtualScreenSurfaceHost: options => Promise.resolve({
+      host: options.host,
+      pauseInlinePreview: options.host !== 'inline',
+      overlayVisible: options.host === 'overlay',
+    }),
     previewWorkflowTemplate: () => Promise.reject(new Error('浏览器预览没有工作流模板')),
     automationWorkflowDraft: () => Promise.reject(new Error('浏览器预览不支持副屏代录')),
     captureVirtualScreenStaticFrame: () => Promise.reject(new Error('浏览器预览不支持副屏画布操作')),

@@ -402,9 +402,13 @@ export function AppearanceSettings({ scope = 'all', loadBackground = readBackgro
           className="settings-section appearance-settings"
           aria-labelledby="appearance-title"
         >
-          <Palette size={28} aria-hidden="true" />
-          <h2 id="appearance-title">{t('界面主题')}</h2>
-          <p>{t('立即生效并保存')}</p>
+          <div className="section-title">
+            <span className="section-icon"><Palette size={19} aria-hidden="true" /></span>
+            <div>
+              <h2 id="appearance-title">{t('界面主题')}</h2>
+              <p>{t('立即生效并保存')}</p>
+            </div>
+          </div>
           <div className="appearance-options" role="radiogroup" aria-labelledby="appearance-title">
             {OPTIONS.map(({ value, label, Icon }) => (
               <label key={value} className={mode === value ? 'appearance-option active' : 'appearance-option'}>

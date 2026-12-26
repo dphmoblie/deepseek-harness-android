@@ -53,6 +53,30 @@ internal class VirtualScreenFrame(context: Context) : FrameLayout(context) {
 
     /** 画面控件：取帧、上屏、触摸透传与「长按后再拖」的判定都在它里面。 */
     val preview = VirtualScreenPreview(context)
+    /** 轻量 ROI / 命中框 / 点击涟漪叠加视图，不拦截触摸。 */
+    val overlayCanvas = VirtualScreenOverlayCanvas(context)
+    /** 自动化运行中锁定直接手操，防止与注入冲突。 */
+    @Volatile private var touchLocked = false
+    private val touchLockShield = View(context).apply {
+        visibility = View.GONE
+        isClickable = true
+        setOnClickListener {
+            val msg = AppLanguage.localizedContext(context).getString(R.string.virtual_screen_touch_locked_toast)
+            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    private val statusBadge = TextView(context).apply {
+        textSize = 11f
+        setTextColor(CONTROL_TEXT_COLOR)
+        setPadding(dp(8), dp(2), dp(8), dp(2))
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        visibility = View.GONE
+        background = GradientDrawable().apply {
+            setColor(0x9916A34A.toInt())
+            cornerRadius = dp(10).toFloat()
+        }
+    }
 
     private val density = resources.displayMetrics.density
     private val handleSizePx = (VirtualScreenWindow.RESIZE_HANDLE_DP * density).toInt().coerceAtLeast(24)
@@ -91,16 +115,61 @@ internal class VirtualScreenFrame(context: Context) : FrameLayout(context) {
     }
 
     init {
-        // 画面从顶栏下面开始；手柄最后加入 ⇒ 在右下角压在画面之上，只吃它自己那一小块触摸。
+        // 画面从顶栏下面开始；叠加画布与防误触层同尺寸覆盖；手柄最后加入保证总可拖动。
         addView(preview, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
             topMargin = chromeHeightPx
         })
+        addView(overlayCanvas, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+            topMargin = chromeHeightPx
+        })
+        addView(touchLockShield, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+            topMargin = chromeHeightPx
+        })
         chromeBar.addView(controlRow, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+        chromeBar.addView(statusBadge, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+            leftMargin = dp(6)
+        })
         addView(chromeBar, LayoutParams(LayoutParams.MATCH_PARENT, chromeHeightPx, Gravity.TOP))
         addView(handle, LayoutParams(handleSizePx, handleSizePx, Gravity.END or Gravity.BOTTOM).apply {
             rightMargin = handleInsetPx
             bottomMargin = handleInsetPx
         })
+    }
+
+    /** 画中画等迷你窗口下隐藏顶栏与缩放手柄，让画面 100% 铺满且零遮挡。 */
+    fun setMinimalMode(minimal: Boolean) {
+        chromeBar.visibility = if (minimal) View.GONE else View.VISIBLE
+        handle.visibility = if (minimal) View.GONE else View.VISIBLE
+        val margin = if (minimal) 0 else chromeHeightPx
+        listOf(preview, overlayCanvas, touchLockShield).forEach { child ->
+            val lp = child.layoutParams as? LayoutParams ?: return@forEach
+            if (lp.topMargin != margin) {
+                lp.topMargin = margin
+                child.layoutParams = lp
+            }
+        }
+    }
+
+    /** 更新自动化状态胶囊、ROI/命中叠加与执行防误触锁。 */
+    fun updateAutomationState(status: String, label: String, telemetry: org.json.JSONObject?) {
+        val locked = VirtualScreenDisplayPolicy.shouldTouchLock(status)
+        touchLocked = locked
+        touchLockShield.visibility = if (locked) View.VISIBLE else View.GONE
+        if (label.isBlank() || status == "idle") {
+            statusBadge.visibility = View.GONE
+            overlayCanvas.clear()
+        } else {
+            statusBadge.text = if (locked) "🔒 $label" else label
+            (statusBadge.background as? GradientDrawable)?.setColor(
+                when (status) {
+                    "running" -> 0xB816A34A.toInt()
+                    "paused", "waiting_ai" -> 0xCCF59E0B.toInt()
+                    else -> 0x99475569.toInt()
+                },
+            )
+            statusBadge.visibility = View.VISIBLE
+            overlayCanvas.updateFromTelemetry(telemetry)
+        }
     }
 
     /** 顶栏拖动：按住顶栏即可移动窗口，不必先长按画面（画面区域的触摸仍透传）。 */
@@ -153,12 +222,12 @@ internal class VirtualScreenFrame(context: Context) : FrameLayout(context) {
         const val HANDLE_COLOR = 0x66000000
         const val HANDLE_BORDER_COLOR = 0xCCFFFFFF.toInt()
 
-        /** 芯片底色：半透明黑 + 白字，深浅两种画面上都能看清。 */
-        const val CONTROL_BACKGROUND_COLOR = 0x8C000000.toInt()
+        /** 芯片底色：高不透明深色胶囊 + 白字，深浅两种画面上都能看清。 */
+        const val CONTROL_BACKGROUND_COLOR = 0xCC1E293B.toInt()
         const val CONTROL_TEXT_COLOR = 0xFFFFFFFF.toInt()
 
-        /** 顶栏底色：半透明黑，既能看清芯片，也不至于像一条实心黑边。 */
-        const val CHROME_COLOR = 0x4D000000
+        /** 顶栏底色：深石板色高不透明条，避免与下层网页文字重叠导致按钮不可读。 */
+        const val CHROME_COLOR = 0xE60F172A.toInt()
     }
 }
 

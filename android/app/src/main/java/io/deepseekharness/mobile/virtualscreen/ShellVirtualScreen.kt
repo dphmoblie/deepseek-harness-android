@@ -174,33 +174,36 @@ class ShellVirtualScreen {
             val ctor = DisplayManager::class.java.getDeclaredConstructor(Context::class.java).apply { isAccessible = true }
             val manager = ctor.newInstance(shell)
             // 自有内容禁止主屏镜像；移除副屏时销毁内容，避免任务迁回主屏。
-            var flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or (1 shl 6) or (1 shl 8)
             val trusted = Build.VERSION.SDK_INT >= 33 && shell.checkPermission(
                 "android.permission.ADD_TRUSTED_DISPLAY", android.os.Process.myPid(), android.os.Process.myUid(),
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            if (trusted) flags = flags or (1 shl 10)
-            independentFocus = trusted && Build.VERSION.SDK_INT >= 34
-            if (independentFocus) flags = flags or (1 shl 14) or (1 shl 16)
+            val tiers = VirtualScreenDisplayPolicy.flagTiers(Build.VERSION.SDK_INT, trusted)
             // 触摸直传：进程内通道可用则逐事件注入；按下事件没被接受时改走离散通道，逐事件 input motionevent。
             // 显示器要等下面才创建，所以手势只持有取编号的函数；真正注入时编号仍为 0 或 -1 就拒绝，绝不落到主屏。
             gesture = VirtualScreenInjector.Gesture({ id() }, w, h) { args ->
                 command(listOf("/system/bin/input", "-d", id().toString()) + args)
             }
-            // 下列标志属于 AOSP 的隐藏副屏能力，公开 SDK 的 IntDef 未列出；仅特权进程按系统版本使用。
+            // 按能力分档尝试创建虚拟屏；部分 ROM 缺少特权位或拒绝组合 flag 时自动回退到基础档位。
             @android.annotation.SuppressLint("WrongConstant")
-            // VirtualDisplayConfig 与 createVirtualDisplay(VirtualDisplayConfig) 都是 API 34 才有的，
-            // 低版本必须走下面的旧重载，否则会在 API 31–33 真机上抛 NoClassDefFoundError。
-            val created = if (Build.VERSION.SDK_INT >= 34) {
-                // 请求刷新率按当前档位求值（limited → 60f，其余按档位名）。
-                // 系统**可能忽略**这个请求（本机该虚拟屏的 supportedModes 只有 60.0 一档），
-                // 所以请求值只是「意图」；真实值一律以创建后读回的 display.refreshRate 为准（见 state）。
-                val refresh = VirtualScreenPolicy.requestedRefreshRate(frameMode)
-                val config = android.hardware.display.VirtualDisplayConfig.Builder("DSH 目标应用", w, h, dpi)
-                    .setSurface(capture.surface).setFlags(flags).setRequestedRefreshRate(refresh).build()
-                manager.createVirtualDisplay(config)
-            } else manager.createVirtualDisplay("DSH 目标应用", w, h, dpi, capture.surface, flags)
-            display = created
+            var created: VirtualDisplay? = null
+            var lastCreateError: Throwable? = null
+            for (tier in tiers) {
+                try {
+                    created = if (Build.VERSION.SDK_INT >= 34) {
+                        val refresh = VirtualScreenPolicy.requestedRefreshRate(frameMode)
+                        val config = android.hardware.display.VirtualDisplayConfig.Builder("DSH 目标应用", w, h, dpi)
+                            .setSurface(capture.surface).setFlags(tier.flags).setRequestedRefreshRate(refresh).build()
+                        manager.createVirtualDisplay(config)
+                    } else manager.createVirtualDisplay("DSH 目标应用", w, h, dpi, capture.surface, tier.flags)
+                    independentFocus = tier.independentFocus
+                    break
+                } catch (err: Throwable) {
+                    lastCreateError = err
+                }
+            }
+            display = created ?: throw (lastCreateError ?: IllegalStateException("系统未创建独立副屏"))
             check(id() > 0) { "系统未创建独立副屏" }
+            fixVirtualDisplayRotation(created.display, w, h)
             synchronized(frameLock) {
                 frameSession = session
                 frameDisplayId = id()
@@ -213,6 +216,32 @@ class ShellVirtualScreen {
         } catch (e: Exception) {
             close()
             throw IllegalStateException("无法启动目标应用副屏：${e.javaClass.simpleName}", e)
+        }
+    }
+
+    /** 若建屏后系统给二级显示加了非零旋转角（部分横屏掌机/平板 ROM），尝试冻结回 0 并强制目标尺寸。 */
+    private fun fixVirtualDisplayRotation(vdDisplay: android.view.Display?, targetW: Int, targetH: Int) {
+        if (vdDisplay == null || vdDisplay.rotation == android.view.Surface.ROTATION_0) return
+        runCatching {
+            val sm = Class.forName("android.os.ServiceManager")
+            val getService = sm.getMethod("getService", String::class.java)
+            val binder = getService.invoke(null, "window") as? IBinder ?: return
+            val stub = Class.forName("android.view.IWindowManager\$Stub")
+            val wm = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: return
+            runCatching {
+                wm.javaClass.getMethod("freezeDisplayRotation", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                    .invoke(wm, vdDisplay.displayId, android.view.Surface.ROTATION_0)
+            }
+            if (vdDisplay.rotation != android.view.Surface.ROTATION_0) {
+                runCatching {
+                    wm.javaClass.getMethod(
+                        "setForcedDisplaySize",
+                        Int::class.javaPrimitiveType,
+                        Int::class.javaPrimitiveType,
+                        Int::class.javaPrimitiveType,
+                    ).invoke(wm, vdDisplay.displayId, targetW, targetH)
+                }
+            }
         }
     }
 
@@ -468,6 +497,11 @@ class ShellVirtualScreen {
         when (p.getString("action")) {
             // 会话控制。
             "stop" -> close()
+            "stop_app" -> {
+                val pkg = p.optString("package", targetPackage).trim()
+                check(pkg == targetPackage && pkg.isNotEmpty()) { "仅允许停止当前副屏目标应用" }
+                command(listOf("/system/bin/am", "force-stop", pkg))
+            }
             // 文本输入：纯 ASCII 走设备 Shell 的 input 命令，含中文/emoji 的文本必须回到主进程的无障碍通道。
             // 必须在 INPUT_ACTIONS 之前匹配：策略层的分发集合里也有 "text"，否则这里的分支永远进不来。
             "text" -> return textAction(p)

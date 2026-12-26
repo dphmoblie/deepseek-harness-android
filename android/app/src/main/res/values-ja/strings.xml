@@ -231,4 +231,7 @@
     <string name="overlay_reply_copied">コピーしました</string>
     <string name="overlay_reply_followup">小窓で続けて質問</string>
     <string name="overlay_reply_close">閉じる</string>
+    <string name="virtual_screen_pip">ピクチャーインピクチャー</string>
+    <string name="virtual_screen_pip_unavailable">現在の端末または状態ではピクチャーインピクチャーを利用できません</string>
+    <string name="virtual_screen_touch_locked_toast">自動化を実行中です。手動操作する前に一時停止してください。</string>
 </resources>

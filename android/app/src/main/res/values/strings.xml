@@ -232,4 +232,7 @@
     <string name="overlay_reply_copied">已复制回复</string>
     <string name="overlay_reply_followup">小窗追问</string>
     <string name="overlay_reply_close">收起</string>
+    <string name="virtual_screen_pip">画中画</string>
+    <string name="virtual_screen_pip_unavailable">当前设备或状态不支持画中画</string>
+    <string name="virtual_screen_touch_locked_toast">自动化运行中，请先暂停再手动操作</string>
 </resources>

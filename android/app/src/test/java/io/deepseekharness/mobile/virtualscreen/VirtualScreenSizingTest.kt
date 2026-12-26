@@ -16,6 +16,26 @@ import org.junit.Test
  * 全部是纯算术与 JVM 可测的 Android 类型，不需要设备。真机观感（黑边是否真的消失）未在此验证。
  */
 class VirtualScreenSizingTest {
+    @Test fun `工作流的横屏规格压过竖屏自适应但不改设置，非法规格不能裁扁`() {
+        val settings = VirtualScreenSettings("overlay", "off", "portrait", true, 0, 0, 0)
+        val original = VirtualScreenStart.resolve(settings, 1272, 2800, 3.5f)
+        val spec = VirtualScreenStart.workflow(1280, 720, settings)!!
+        assertEquals(VirtualScreenSpec(1280, 720, 240), spec)
+        spec.requireWorkflowSize(1280, 720)
+        val conflict = org.junit.Assert.assertThrows(io.deepseekharness.mobile.accessibility.AutomationWorkflowException::class.java) {
+            spec.requireWorkflowSize(720, 1280)
+        }
+        assertEquals("AUTOMATION_WORKFLOW_SCREEN_MISMATCH", conflict.code)
+        val request = VirtualScreenStartRequest("com.example.reader", false, "landscape", spec.widthPx, spec.heightPx, spec.densityDpi)
+        assertEquals(spec, VirtualScreenStart.resolve(request, settings, 1272, 2800, 3.5f))
+        assertEquals(original, VirtualScreenStart.resolve(settings, 1272, 2800, 3.5f))
+        assertEquals(VirtualScreenSpec.PORTRAIT, VirtualScreenStart.workflow(726, 1600, settings))
+        assertEquals(280, VirtualScreenStart.workflow(1280, 720, settings.copy(widthPx = 1280, heightPx = 720, densityDpi = 280))?.densityDpi)
+        for ((w, h) in listOf(0 to 0, 1800 to 1000, 1440 to 2560, Int.MAX_VALUE to Int.MAX_VALUE)) {
+            assertEquals(null, VirtualScreenStart.workflow(w, h, settings))
+        }
+    }
+
 
     // ---------------------------------------------------------------- 预设数值
 

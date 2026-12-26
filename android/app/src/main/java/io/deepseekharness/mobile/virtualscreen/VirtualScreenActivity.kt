@@ -37,14 +37,20 @@ import java.util.concurrent.TimeUnit
 class VirtualScreenActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    private lateinit var rootLayout: LinearLayout
+    private lateinit var headerRow: LinearLayout
+    private lateinit var controlsRow: LinearLayout
     private lateinit var status: TextView
     private lateinit var picker: LinearLayout
     private lateinit var content: FrameLayout
     private lateinit var back: Button
     private lateinit var floating: Button
+    private lateinit var pipButton: Button
     private lateinit var stop: Button
     private lateinit var record: Button
     private lateinit var modes: HorizontalScrollView
+    private var inPipMode = false
+    private var pendingEnterPip = false
     private val modeButtons = mutableMapOf<String, Button>()
     /**
      * 「读取应用列表」未授予、且清单确实读空时的提示条。
@@ -108,15 +114,21 @@ class VirtualScreenActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(surface)
         }
+        rootLayout = root
+        pendingEnterPip = intent?.getBooleanExtra(EXTRA_ENTER_PIP, false) == true
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            view.setPadding(dp(12) + safe.left, safe.top, dp(12) + safe.right, safe.bottom)
+            if (inPipMode) {
+                view.setPadding(0, 0, 0, 0)
+            } else {
+                val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                view.setPadding(dp(12) + safe.left, safe.top, dp(12) + safe.right, safe.bottom)
+            }
             insets
         }
-        val header = LinearLayout(this)
-        header.addView(Button(this).apply { setText(R.string.virtual_screen_back); setOnClickListener { finish() } })
-        header.addView(TextView(this).apply { text = getString(R.string.virtual_screen_title); textSize = 17f; setTextColor(ink) }, LinearLayout.LayoutParams(0, -2, 1f))
-        root.addView(header)
+        headerRow = LinearLayout(this)
+        headerRow.addView(Button(this).apply { setText(R.string.virtual_screen_back); setOnClickListener { finish() } })
+        headerRow.addView(TextView(this).apply { text = getString(R.string.virtual_screen_title); textSize = 17f; setTextColor(ink) }, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(headerRow)
         status = TextView(this).apply { setTextColor(ink); textSize = 12f; maxLines = if (shortScreen) 1 else 3 }
         root.addView(status)
         content = FrameLayout(this)
@@ -256,7 +268,7 @@ class VirtualScreenActivity : Activity() {
                 status.setText(R.string.virtual_screen_creating)
             } catch (_: Exception) { launchPendingUntil = 0; toast(getString(R.string.virtual_screen_start_failed)) }
         }
-        val controls = LinearLayout(this)
+        controlsRow = LinearLayout(this)
         back = Button(this).apply { setText(R.string.virtual_screen_app_back); setOnClickListener { sendBack() } }
         floating = Button(this).apply {
             setText(R.string.virtual_screen_floating)
@@ -265,12 +277,24 @@ class VirtualScreenActivity : Activity() {
                 catch (_: Exception) { toast(getString(R.string.virtual_screen_overlay_required)) }
             }
         }
+        pipButton = Button(this).apply {
+            setText(R.string.virtual_screen_pip)
+            visibility = if (VirtualScreenPipController.isSupported(this@VirtualScreenActivity)) View.VISIBLE else View.GONE
+            setOnClickListener { tryEnterPip() }
+        }
         stop = Button(this).apply {
             setText(R.string.virtual_screen_stop)
             setOnClickListener { stopVirtualScreen() }
         }
         record = Button(this).apply { setText(R.string.virtual_screen_record_start); setOnClickListener { toggleRecording() } }
-        listOf(back, floating, record, stop).forEach { controls.addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
+        listOf(back, floating, pipButton, record, stop).forEach {
+            it.textSize = 11f
+            it.maxLines = 1
+            it.ellipsize = android.text.TextUtils.TruncateAt.END
+            it.setPadding(dp(2), 0, dp(2), 0)
+            it.minimumWidth = 0
+            controlsRow.addView(it, LinearLayout.LayoutParams(0, -2, 1f))
+        }
         // 预览帧率切换：与 AI 侧的 mobile_virtual_screen_config 走同一条 config 动作，
         // 会话不重启；实际帧率受目标渲染与设备负载限制，状态行里的 fps 才是实测值。
         val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -288,7 +312,7 @@ class VirtualScreenActivity : Activity() {
         }
         // 独占一行并允许横向滚动：小屏不挤压按钮，也不挡住目标应用的底部内容。
         root.addView(modes, LinearLayout.LayoutParams(-1, -2))
-        root.addView(controls)
+        root.addView(controlsRow)
         setContentView(root)
         // 传入与页面同一枚令牌：状态栏/导航栏与页面底色同源，不会在安全区露出一条色带。
         AppThemePreference.applySafely(this, surface)
@@ -424,12 +448,17 @@ class VirtualScreenActivity : Activity() {
                             it.installResize(pageResizeGesture)
                             // 与小窗同一排芯片：画面上的出口位置与样式两处一致（本页的其余控制仍在页面上）。
                             it.installControls(VirtualScreenChrome.page(onBack = { finish() }, backLabel = getString(R.string.virtual_screen_back)))
+                            it.setMinimalMode(inPipMode)
                             // 控制栏在 content 外；此处仅放画面，保留与小窗共用的缩放与坐标换算。
                             it.layoutParams = pagePreviewParams(pageWidthPreferencePx())
                             content.addView(it)
                         }
                         preview = frame
                     }
+                }
+                if (running && preview != null && pendingEnterPip && !inPipMode) {
+                    pendingEnterPip = false
+                    tryEnterPip()
                 }
                 updateControls(snapshot)
                 if (!running) status.text = when {
@@ -474,6 +503,9 @@ class VirtualScreenActivity : Activity() {
      * 用户拖出来的宽度两处一致，切换页面 / 小窗不会看到两种尺寸。
      */
     private fun pagePreviewParams(widthPx: Int): FrameLayout.LayoutParams {
+        if (inPipMode) {
+            return FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, android.view.Gravity.CENTER)
+        }
         val metrics = resources.displayMetrics
         val containerWidth = content.width.takeIf { it > 0 } ?: metrics.widthPixels
         val containerHeight = content.height.takeIf { it > 0 } ?: metrics.heightPixels
@@ -523,15 +555,81 @@ class VirtualScreenActivity : Activity() {
             return
         }
         resumed = true
+        activeInstance = this
         // 从系统设置页回来时权限可能已经变了：只在「上次未授予、这次已授予」时重读清单。
         refreshAppListNotice()
-        VirtualScreenService.current?.hideOverlay()
+        val host = if (inPipMode) io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP
+        else io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.FULLSCREEN
+        io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(host)
+        VirtualScreenService.current?.hideOverlay(host)
+        val spec = pageSpec()
+        VirtualScreenPipController.updateParams(this, VirtualScreenService.current != null && !selecting, spec.widthPx, spec.heightPx)
         main.post(refresh)
     }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val service = VirtualScreenService.current ?: return
+        if (!selecting) {
+            val spec = pageSpec()
+            service.hideOverlay(io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP)
+            io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(
+                io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP,
+            )
+            VirtualScreenPipController.enterOnUserLeaveHint(this, shouldEnter = true, width = spec.widthPx, height = spec.heightPx)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent?.getBooleanExtra(EXTRA_ENTER_PIP, false) == true) {
+            pendingEnterPip = true
+        }
+    }
+
+    private fun tryEnterPip() {
+        val spec = pageSpec()
+        VirtualScreenService.current?.hideOverlay(io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP)
+        io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(
+            io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP,
+        )
+        if (!VirtualScreenPipController.enterNow(this, spec.widthPx, spec.heightPx)) {
+            toast(getString(R.string.virtual_screen_pip_unavailable))
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipMode = isInPictureInPictureMode
+        val chromeVisibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
+        headerRow.visibility = chromeVisibility
+        status.visibility = chromeVisibility
+        controlsRow.visibility = chromeVisibility
+        modes.visibility = if (isInPictureInPictureMode || selecting) View.GONE else View.VISIBLE
+        preview?.setMinimalMode(isInPictureInPictureMode)
+        if (isInPictureInPictureMode) {
+            rootLayout.setPadding(0, 0, 0, 0)
+        } else {
+            ViewCompat.requestApplyInsets(rootLayout)
+        }
+        val host = if (isInPictureInPictureMode) io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP
+        else io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.FULLSCREEN
+        io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(host)
+        if (isInPictureInPictureMode) VirtualScreenService.current?.hideOverlay(host)
+        applyPagePreviewSize()
+    }
+
     override fun onPause() {
         resumed = false; main.removeCallbacks(refresh)
         if (isFinishing) {
             preview?.let { content.removeView(it) }; preview = null
+            if (activeInstance === this) activeInstance = null
+            if (io.deepseekharness.mobile.overlay.OverlayCoordinator.activeHost != io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.OVERLAY) {
+                io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(
+                    io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.INLINE,
+                )
+            }
         }
         super.onPause()
     }
@@ -592,8 +690,31 @@ class VirtualScreenActivity : Activity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
-    private companion object {
+    internal companion object {
         /** 本页自己的权限请求码；其他请求不会走 [onRequestPermissionsResult] 的这条分支。 */
         const val APP_LIST_PERMISSION_REQUEST = 4101
+        const val EXTRA_ENTER_PIP = "enterPip"
+        @Volatile private var activeInstance: VirtualScreenActivity? = null
+
+        internal fun notifyAutomationOverlay(status: String, label: String, telemetry: JSONObject?) {
+            val activity = activeInstance ?: return
+            activity.main.post {
+                activity.preview?.updateAutomationState(status, label, telemetry)
+            }
+        }
+
+        internal fun dismissIfActive() {
+            val activity = activeInstance ?: return
+            activity.main.post {
+                if (!activity.isFinishing && !activity.isDestroyed) activity.finish()
+            }
+        }
+
+        internal fun requestPipIfActive(): Boolean {
+            val activity = activeInstance ?: return false
+            if (activity.isFinishing || activity.isDestroyed) return false
+            activity.main.post { activity.tryEnterPip() }
+            return true
+        }
     }
 }

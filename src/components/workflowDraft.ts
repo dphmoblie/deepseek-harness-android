@@ -46,6 +46,7 @@ export function cleanStepForSave(step: WorkflowStep, index: number): WorkflowSte
     : {
         ...(step.ocrTarget ?? defaultOcrTarget(ocrText)),
         text: ocrText,
+        alternatives: step.ocrTarget?.alternatives?.map(text => text.trim()).filter(Boolean),
       }
   const selector = emptySelectorToNull(step.selector)
   const expectOcrText = sanitizeWorkflowInlineText(step.expectOcrText ?? '', AUTOMATION_WORKFLOW_LIMITS.maxOcrTextChars) || null
@@ -67,7 +68,7 @@ export function cleanStepForSave(step: WorkflowStep, index: number): WorkflowSte
       durationMs: 350,
     }
   }
-  const locateMode = step.action === 'ocr_assert' ? 'ocr_only' : step.locateMode
+  const locateMode = step.action === 'ocr_assert' && step.locateMode !== 'template_and_ocr' ? 'ocr_only' : step.locateMode
   return {
     ...step,
     title,

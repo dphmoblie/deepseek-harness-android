@@ -143,6 +143,7 @@ export const bridge = {
   saveAutomationAppQueue: vi.fn(),
   runAutomationAppQueue: vi.fn(),
   skipAutomationQueueCurrent: vi.fn(),
+  setVirtualScreenSurfaceHost: vi.fn(),
   previewWorkflowTemplate: vi.fn(),
   automationWorkflowDraft: vi.fn(),
   captureVirtualScreenStaticFrame: vi.fn(),
@@ -574,6 +575,7 @@ export function beforeEachAppTest(): void {
   bridge.cropVirtualScreenTemplate.mockRejectedValue(new Error('没有可裁剪的画面'))
   bridge.stepVirtualScreenCanvasAction.mockRejectedValue(new Error('副屏尚未启动'))
   bridge.getAutomationWorkflowRunState.mockResolvedValue({ ...idleRunState })
+  bridge.setVirtualScreenSurfaceHost.mockResolvedValue({ host: 'inline', pauseInlinePreview: false, overlayVisible: false })
   bridge.runAutomationWorkflow.mockResolvedValue({ ...idleRunState, active: true, status: 'running' as const })
   bridge.pauseAutomationWorkflow.mockResolvedValue({ ...idleRunState, active: true, status: 'paused' as const })
   bridge.resumeAutomationWorkflow.mockResolvedValue({ ...idleRunState, active: true, status: 'running' as const })

@@ -27,6 +27,7 @@ export const WORKFLOW_LOCATE_MODES = [
   'coordinate',
   'template_only',
   'template_first',
+  'template_and_ocr',
 ] as const
 export type WorkflowLocateMode = (typeof WORKFLOW_LOCATE_MODES)[number]
 
@@ -77,6 +78,7 @@ export const AUTOMATION_WORKFLOW_LIMITS = {
   maxDescriptionChars: 500,
   maxTextInputChars: 512,
   maxOcrTextChars: 200,
+  maxOcrAlternatives: 15,
   maxContextAnchors: 4,
   waitBeforeMs: { min: 0, max: 30_000 },
   timeoutMs: { min: 500, max: 60_000 },
@@ -94,6 +96,8 @@ export interface AccessibilityAutomationPackages {
 
 export interface WorkflowOcrTarget {
   text: string
+  alternatives?: string[]
+  strictRegion?: boolean
   matchMode: WorkflowOcrMatchMode
   occurrence: number
   preferNearest: boolean
@@ -177,6 +181,8 @@ export interface AutomationAppQueueConfig {
   homingWorkflowId: string | null
   onFailure: 'homing_and_continue' | 'pause_queue' | 'stop_queue'
   harnessCallable: boolean
+  preferredWidth?: number
+  preferredHeight?: number
 }
 
 export interface VirtualScreenStaticFrame {
@@ -300,7 +306,7 @@ export interface AutomationWorkflowDeleteResult {
   deleted: boolean
 }
 
-export interface StartVirtualScreenRecordingOptions {
+export interface StartVirtualScreenRecordingOptions extends WorkflowCanvasSize {
   packageName?: string
   workflowName?: string
   startVirtualScreenIfNeeded?: boolean
@@ -504,6 +510,15 @@ function validateOcrTarget(value: unknown, label: string): WorkflowOcrTarget {
     if (coords[0] > coords[2] || coords[1] > coords[3]) throw new Error(`${label}区域提示范围无效`)
     regionHint = [coords[0], coords[1], coords[2], coords[3]]
   }
+  const strictRegion = requireBool(record.strictRegion ?? false, `${label}仅限选区`)
+  if (strictRegion && (!regionHint || regionHint[0] >= regionHint[2] || regionHint[1] >= regionHint[3])) {
+    throw new Error(`${label}需要非空识别区域`)
+  }
+  const alternatives = boundedArray(record.alternatives ?? [], AUTOMATION_WORKFLOW_LIMITS.maxOcrAlternatives, `${label}候选文字`)
+    .map(item => requireText(item, `${label}候选文字`, 1, AUTOMATION_WORKFLOW_LIMITS.maxOcrTextChars))
+  if ([text, ...alternatives].some(item => !item.replace(/[\u200b-\u200d\u2060\ufeff]/gu, '').trim())) {
+    throw new Error(`${label}识别文字不能为空`)
+  }
   const offsetXRatio = requireFinite(record.offsetXRatio ?? 0, `${label}横向偏移`, -0.5, 0.5)
   const offsetYRatio = requireFinite(record.offsetYRatio ?? 0, `${label}纵向偏移`, -0.5, 0.5)
   const rawAnchors = record.contextAnchors ?? []
@@ -517,6 +532,8 @@ function validateOcrTarget(value: unknown, label: string): WorkflowOcrTarget {
   })
   return {
     text,
+    ...(alternatives.length > 0 ? { alternatives } : {}),
+    ...(strictRegion ? { strictRegion } : {}),
     matchMode,
     occurrence,
     preferNearest,
@@ -683,6 +700,7 @@ export function validateWorkflowStep(value: unknown, index = 0): WorkflowStep {
   const ocrTarget = record.ocrTarget === null || record.ocrTarget === undefined
     ? null
     : validateOcrTarget(record.ocrTarget, `${label} OCR 目标`)
+  if (locateMode === 'template_and_ocr' && !ocrTarget?.strictRegion) throw new Error(`${label}模板与文字复核需要框选识别区域`)
   const selector = record.selector === null || record.selector === undefined
     ? null
     : validateNodeSelector(record.selector, `${label}无障碍选择器`)
@@ -726,7 +744,7 @@ export function validateWorkflowStep(value: unknown, index = 0): WorkflowStep {
   if (action === 'set_text' && (textInput === null || textInput === '')) {
     throw new Error(`${label}输入文字步骤必须填写要输入的文本`)
   }
-  if ((action === 'ocr_assert' || (locateMode === 'ocr_only' && (action === 'tap' || action === 'long_press'))) && ocrTarget === null) {
+  if ((action === 'ocr_assert' || locateMode === 'ocr_only') && ocrTarget === null) {
     throw new Error(`${label}需要填写 OCR 识别目标`)
   }
   if (locateMode === 'a11y_only' && (action === 'tap' || action === 'long_press') && selector === null) {
@@ -988,7 +1006,7 @@ export function assertStartVirtualScreenRecordingOptions(
 ): StartVirtualScreenRecordingOptions {
   if (options === undefined) return {}
   const record = asObject(options, '开始副屏录制参数')
-  const payload: StartVirtualScreenRecordingOptions = {}
+  const payload: StartVirtualScreenRecordingOptions = workflowCanvasSize(options)
   if (record.packageName !== undefined) payload.packageName = assertPackageName(record.packageName, '录制目标应用')
   if (record.workflowName !== undefined) {
     payload.workflowName = requireText(record.workflowName, '工作流名称', 1, AUTOMATION_WORKFLOW_LIMITS.maxNameChars)
@@ -1128,11 +1146,18 @@ export function assertAppQueue(value: unknown): AutomationAppQueueConfig {
   const orderedWorkflowIds = uniqueIds(record.orderedWorkflowIds, 100, '队列顺序')
   const selectedWorkflowIds = uniqueIds(record.selectedWorkflowIds, 100, '已选工作流')
   if (selectedWorkflowIds.some(id => !orderedWorkflowIds.includes(id))) throw new Error('选中项不在队列中')
+  const preferredWidth = requireInt(record.preferredWidth ?? 0, '应用副屏默认宽度', 0, 2560)
+  const preferredHeight = requireInt(record.preferredHeight ?? 0, '应用副屏默认高度', 0, 2560)
+  if ((preferredWidth === 0) !== (preferredHeight === 0)) throw new Error('应用副屏默认尺寸必须成对设置')
+  if (preferredWidth > 0 && (preferredWidth < 320 || preferredHeight < 320 || preferredWidth * preferredHeight > 2_073_600)) {
+    throw new Error('应用副屏默认尺寸无效')
+  }
   return {
     packageName: assertPackageName(record.packageName), orderedWorkflowIds, selectedWorkflowIds,
     homingWorkflowId: record.homingWorkflowId == null ? null : assertWorkflowId(record.homingWorkflowId),
     onFailure: requireChoice(record.onFailure ?? 'homing_and_continue', '队列失败策略', ['homing_and_continue', 'pause_queue', 'stop_queue'] as const),
     harnessCallable: requireBool(record.harnessCallable ?? false, '队列外部调用授权'),
+    ...(preferredWidth > 0 ? { preferredWidth, preferredHeight } : {}),
   }
 }
 
@@ -1142,6 +1167,20 @@ export function validateAppQueue(value: unknown) {
 
 export function assertPatchAction(value: unknown) {
   return requireChoice(value, '补丁操作', ['merge', 'discard'] as const)
+}
+
+export interface WorkflowCanvasSize {
+  screenWidth?: number
+  screenHeight?: number
+}
+
+/** 未录制尺寸的旧草稿仍跟随副屏设置；禁止部分覆盖或把大画布悄悄裁扁。 */
+export function workflowCanvasSize({ screenWidth, screenHeight }: WorkflowCanvasSize): WorkflowCanvasSize {
+  const w = requireInt(screenWidth ?? 0, '副屏画布宽度', 0, 1440)
+  const h = requireInt(screenHeight ?? 0, '副屏画布高度', 0, 2560)
+  if (w === 0 && h === 0) return {}
+  if (w < 320 || h < 320 || w * h > 2_073_600) throw new Error('副屏画布尺寸无效')
+  return { screenWidth: w, screenHeight: h }
 }
 
 export function optionalWorkflowFlag(value: unknown) {

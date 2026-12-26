@@ -123,7 +123,7 @@ internal object VirtualScreenWorkflowRecorder {
     }
 
     fun startCurrent(context: Context, workflowName: String? = null, requestedPackage: String? = null,
-                     startIfNeeded: Boolean = false, showOverlay: Boolean = false): JSONObject {
+                     startIfNeeded: Boolean = false, showOverlay: Boolean = false, canvas: VirtualScreenSpec? = null): JSONObject {
         val ticket = synchronized(workflowActivityLock) {
             if (isBusy() || AutomationWorkflowRunner.isRunning()) workflowBusy()
             preparing = true
@@ -132,27 +132,34 @@ internal object VirtualScreenWorkflowRecorder {
         try {
             val state = VirtualScreenService.current?.state()
             val currentPackage = state?.optString("targetPackage", state.optString("packageName"))
-            if (state?.optBoolean("active") != true || requestedPackage != null && requestedPackage != currentPackage) {
+            if (state?.optBoolean("active") == true && requestedPackage != null && requestedPackage != currentPackage) {
+                workflowInvalid("其他应用正在使用副屏，请结束原副屏后重试")
+            }
+            if (state?.optBoolean("active") != true) {
                 if (!startIfNeeded || requestedPackage == null) workflowInvalid("当前副屏")
                 val started = VirtualScreenAgentStarter.start(context, workflowJson("packageName" to requestedPackage,
-                    "switchIfActive" to true, "showOverlay" to showOverlay, "waitReadyMs" to 10000).toString())
+                    "switchIfActive" to false, "showOverlay" to showOverlay, "waitReadyMs" to 10000).toString(), canvas)
                 if (!started.ok) workflowInvalid("无法启动目标副屏")
-            } else if (showOverlay) main.post { runCatching { VirtualScreenService.current?.showOverlay() } }
+            } else {
+                canvas?.requireWorkflowSize(state.optInt("width"), state.optInt("height"))
+                if (showOverlay) main.post { runCatching { VirtualScreenService.current?.showOverlay() } }
+            }
             return synchronized(workflowActivityLock) {
                 if (ticket != generation) workflowInvalid("录制已取消")
                 preparing = false
-                startCurrentSession(context, workflowName, requestedPackage)
+                startCurrentSession(context, workflowName, requestedPackage, canvas)
             }
         } finally {
             synchronized(workflowActivityLock) { if (ticket == generation) preparing = false }
         }
     }
 
-    private fun startCurrentSession(context: Context, workflowName: String?, requestedPackage: String?): JSONObject {
+    private fun startCurrentSession(context: Context, workflowName: String?, requestedPackage: String?, canvas: VirtualScreenSpec?): JSONObject {
         val service = VirtualScreenService.current ?: workflowInvalid("当前副屏")
         val state = service.state()
         val target = state.optString("targetPackage", state.optString("packageName"))
         if (!state.optBoolean("active") || !service.canObserve() || requestedPackage != null && requestedPackage != target) workflowInvalid("当前副屏")
+        canvas?.requireWorkflowSize(state.optInt("width"), state.optInt("height"))
         val component = state.optString("component").takeIf { it.startsWith("$target/") }
             ?: context.packageManager.getLaunchIntentForPackage(target)?.component?.flattenToShortString()
         return start(context, state.optString("sessionId"), target, component, state.optInt("displayId"),

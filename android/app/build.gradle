@@ -66,6 +66,7 @@ def appSourceRoot = rootProject.projectDir.parentFile.canonicalFile
 def legalAssetSources = [
     'legal/LICENSE'                             : new File(appSourceRoot, 'LICENSE'),
     'legal/THIRD_PARTY_NOTICES.md'              : new File(appSourceRoot, 'THIRD_PARTY_NOTICES.md'),
+    'legal/licenses/re2j-LICENSE.txt'            : new File(appSourceRoot, 'legal/licenses/re2j-LICENSE.txt'),
     'legal/licenses/react-LICENSE.txt'           : new File(appSourceRoot, 'node_modules/react/LICENSE'),
     'legal/licenses/react-dom-LICENSE.txt'       : new File(appSourceRoot, 'node_modules/react-dom/LICENSE'),
     'legal/licenses/dsh-web-frontend-LICENSE.txt': new File(appSourceRoot, 'harness-web/node_modules/@deepseek-ai/dsh-web-frontend/LICENSE'),
@@ -433,6 +434,7 @@ tasks.configureEach { task ->
 
 dependencies {
     implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+    implementation 'com.google.re2j:re2j:1.9'
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     implementation project(':capacitor-android')
     implementation 'androidx.activity:activity-ktx:1.10.1'

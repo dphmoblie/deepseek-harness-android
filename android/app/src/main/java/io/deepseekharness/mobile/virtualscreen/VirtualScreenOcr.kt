@@ -1,8 +1,10 @@
 package io.deepseekharness.mobile.virtualscreen
 
+import com.google.re2j.Pattern
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
-import java.util.regex.Pattern
 
 data class OcrRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     val width get() = (right - left).coerceAtLeast(0)
@@ -27,7 +29,16 @@ data class WorkflowOcrTarget(
     val preferNearest: Boolean = true, val regionHint: List<Double>? = null,
     val offsetXRatio: Double = 0.0, val offsetYRatio: Double = 0.0,
     val contextAnchors: List<String> = emptyList(),
-)
+    val alternatives: List<String> = emptyList(), val strictRegion: Boolean = false,
+) {
+    /** 旧录制区域只是排序提示；明确框选后才限制识别范围。右、下边界不含在内。 */
+    fun searchRect(width: Int, height: Int): OcrRect? {
+        val r = regionHint ?: return null
+        if (!strictRegion || width <= 0 || height <= 0 || r.size != 4 || r.any { it !in 0.0..1.0 } || r[0] >= r[2] || r[1] >= r[3]) return null
+        return OcrRect(floor(r[0] * width + 1e-8).toInt(), floor(r[1] * height + 1e-8).toInt(),
+            ceil(r[2] * width - 1e-8).toInt(), ceil(r[3] * height - 1e-8).toInt()).takeIf { it.area > 0 }
+    }
+}
 data class PickedOcrTarget(val target: WorkflowOcrTarget, val block: OcrTextBlock)
 data class OcrTargetMatch(val block: OcrTextBlock, val resolvedX: Int, val resolvedY: Int)
 
@@ -38,6 +49,18 @@ object WorkflowOcrMatcher {
     private val readingOrder = compareBy<OcrTextBlock> { it.bounds.top }.thenBy { it.bounds.left }
 
     fun normalize(text: String) = text.replace(invisible, "").replace(whitespace, " ").trim()
+
+    /** 局部文字容忍全角排版和汉字间的分词空格，不合并相邻数字，也不改写正则元字符。 */
+    internal fun label(text: String): String {
+        val clean = normalize(text)
+        fun isHan(c: Char) = c in '\u3400'..'\u9fff'
+        return buildString(clean.length) {
+            for ((index, c) in clean.withIndex()) {
+                if (c == ' ' && index > 0 && index < clean.lastIndex && isHan(clean[index - 1]) && isHan(clean[index + 1])) continue
+                append(if (c in '\uff01'..'\uff5e') c - 0xfee0 else c)
+            }
+        }
+    }
 
     fun pickTargetForPoint(x: Int, y: Int, result: OcrRecognitionResult): PickedOcrTarget? {
         val width = result.frameWidth
@@ -67,8 +90,11 @@ object WorkflowOcrMatcher {
         val width = result.frameWidth
         val height = result.frameHeight
         if (!result.ok || width <= 0 || height <= 0) return null
-        val matches = matching(target.text, target.matchMode, result).sortedWith(readingOrder)
-        val expected = normalize(target.text)
+        val area = if (target.strictRegion) target.searchRect(width, height) ?: return null else null
+        val options = listOf(target.text) + target.alternatives
+        val matches = matching(options, target.matchMode, result, area).sortedWith(readingOrder)
+        val fold = area != null && target.matchMode != "regex"
+        val expected = options.map { if (fold) label(it) else normalize(it) }
         val region = target.regionHint?.takeIf { it.size == 4 }
         val block = if (!target.preferNearest && target.occurrence >= 0) matches.getOrNull(target.occurrence) else {
             matches.minByOrNull { candidate ->
@@ -81,44 +107,72 @@ object WorkflowOcrMatcher {
                     result.blocks.any { other -> other != candidate && normalize(other.text) == normalize(anchor) &&
                         other.bounds.distanceTo(rect.centerX, rect.centerY) <= minOf(width, height) * 0.25 }
                 }
-                distance - (if (normalize(candidate.text) == expected) 0.10 else 0.0) - anchors * 0.12
+                // 置信度只给同一选区的近似平局加权，不与模板阈值混用，也不改变按序号查找的顺序。
+                val confidence = if (area == null) 0f else candidate.confidence?.coerceIn(0f, 1f) ?: 0f
+                val actual = if (fold) label(candidate.text) else normalize(candidate.text)
+                distance - (if (actual in expected) 0.10 else 0.0) - anchors * 0.12 - confidence * 0.01
             }
         } ?: return null
-        return OcrTargetMatch(block,
-            (block.bounds.centerX + target.offsetXRatio * width).roundToInt().coerceIn(0, width - 1),
-            (block.bounds.centerY + target.offsetYRatio * height).roundToInt().coerceIn(0, height - 1))
+        val x = (block.bounds.centerX + target.offsetXRatio * width).roundToInt()
+        val y = (block.bounds.centerY + target.offsetYRatio * height).roundToInt()
+        // 越界偏移不能夹到屏幕边缘误点；单独指定的动作点由执行器在识别成功后处理。
+        if (area != null && !area.contains(x, y)) return null
+        return OcrTargetMatch(block, x.coerceIn(0, width - 1), y.coerceIn(0, height - 1))
     }
 
     fun matchesExpectation(expectedText: String, matchMode: String, result: OcrRecognitionResult): OcrTextBlock? =
-        matching(expectedText, matchMode, result).minWithOrNull(readingOrder)
+        matching(listOf(expectedText), matchMode, result, null).minWithOrNull(readingOrder)
 
-    private fun matching(text: String, mode: String, result: OcrRecognitionResult): List<OcrTextBlock> {
-        val expected = normalize(text)
-        if (!result.ok || expected.isEmpty()) return emptyList()
-        val regex = if (mode == "regex") runCatching { Regex(text) }.getOrNull() ?: return emptyList() else null
+    // Android 的系统正则会把自定义字符序列转成对象字符串，既丢失原文又绕过逐字符预算。
+    // 使用线性时间引擎，限制每个表达式和待匹配行的长度。不支持的语法不能退回回溯引擎。
+    private fun pattern(text: String): Pattern? {
+        if (text.length !in 1..200) return null
+        return try {
+            Pattern.compile(text).takeIf { it.programSize() <= 4096 }
+        } catch (_: com.google.re2j.PatternSyntaxException) { null }
+    }
+
+    fun supportsPattern(text: String) = pattern(text) != null
+
+    private fun matching(texts: List<String>, mode: String, result: OcrRecognitionResult, area: OcrRect?): List<OcrTextBlock> {
+        if (!result.ok || texts.size !in 1..16) return emptyList()
+        val fold = area != null && mode != "regex"
+        val expected = texts.map { if (fold) label(it) else normalize(it) }
+        if (expected.any { it.isEmpty() }) return emptyList()
+        val patterns = if (mode == "regex") texts.map { pattern(it) ?: return emptyList() } else emptyList()
         return result.blocks.filter { block ->
-            val normalized = normalize(block.text).take(512)
+            val box = block.bounds
+            if (box.area <= 0 || block.confidence?.isFinite() == false || area != null &&
+                (box.left < area.left || box.top < area.top || box.right > area.right || box.bottom > area.bottom)) return@filter false
+            val normalized = if (fold) label(block.text.take(512)) else normalize(block.text).take(512)
+            if (normalized.isEmpty()) return@filter false
+            // 分词结果中的单个数字不能掩盖整行的多位数，例如把 10 的末位当成 0。
+            if (area != null && !block.isLine && normalized.all(Char::isDigit) && result.blocks.any { line ->
+                    line.isLine && line.bounds.contains(box.centerX, box.centerY) && line.text.count(Char::isDigit) > normalized.length
+                }) return@filter false
+            fun completeNumber(start: Int, end: Int): Boolean = area == null ||
+                !(normalized[start].isDigit() && normalized.getOrNull(start - 1)?.isDigit() == true ||
+                    normalized[end - 1].isDigit() && normalized.getOrNull(end)?.isDigit() == true)
             when (mode) {
-                "exact" -> normalized == expected
-                "contains" -> normalized.contains(expected)
-                "regex" -> regex != null && boundedMatch(regex.toPattern(), normalized)
+                "exact" -> normalized in expected
+                "contains" -> expected.any { word ->
+                    var index = normalized.indexOf(word)
+                    while (index >= 0) {
+                        if (completeNumber(index, index + word.length)) return@any true
+                        index = normalized.indexOf(word, index + 1)
+                    }
+                    false
+                }
+                "regex" -> patterns.any { expression ->
+                    val matcher = expression.matcher(normalized)
+                    // 零宽命中不是文字证据；不能把空分支当成任意按钮。
+                    while (matcher.find()) {
+                        if (matcher.end() > matcher.start() && completeNumber(matcher.start(), matcher.end())) return@any true
+                    }
+                    false
+                }
                 else -> false
             }
         }.distinctBy { normalize(it.text) to it.bounds }
     }
-
-    private fun boundedMatch(pattern: Pattern, text: String): Boolean {
-        var remaining = 20_000
-        val input = object : CharSequence {
-            override val length = text.length
-            override fun get(index: Int): Char {
-                if (--remaining < 0) throw MatchBudgetExceeded()
-                return text[index]
-            }
-            override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = text.subSequence(startIndex, endIndex)
-        }
-        return try { pattern.matcher(input).find() } catch (_: MatchBudgetExceeded) { false } catch (_: StackOverflowError) { false }
-    }
-
-    private class MatchBudgetExceeded : RuntimeException(null, null, false, false)
 }

@@ -1,6 +1,7 @@
 package io.deepseekharness.mobile.accessibility
 
 import io.deepseekharness.mobile.virtualscreen.OcrRecognitionResult
+import io.deepseekharness.mobile.virtualscreen.OcrRect
 import io.deepseekharness.mobile.virtualscreen.WorkflowOcrMatcher
 import kotlin.math.roundToInt
 
@@ -30,6 +31,8 @@ interface WorkflowExecutionHost {
 /** 每次分支扫描共享同一帧，按需识别；探测无障碍条件时不能发送动作。 */
 interface WorkflowSample : AutoCloseable {
     val ocr: OcrRecognitionResult
+    fun ocrIn(area: OcrRect): OcrRecognitionResult = ocr
+    fun outlinedOcrIn(area: OcrRect): OcrRecognitionResult? = null
     val pixels: WorkflowPixels? get() = null
     fun probe(selector: WorkflowNodeSelector): A11yActionOutcome? = null
     override fun close() = Unit
@@ -109,10 +112,11 @@ class WorkflowExecutionEngine(
     private val watchdogs: List<AutomationWorkflow> = emptyList(),
 ) {
     private var lastWatchdog = -1500L
+    private var probeError: String? = null
     private var runningSurface: SurfaceSession? = null
     private data class Attempt(
         val matchedBy: String? = null, val text: String? = null, val x: Int? = null, val y: Int? = null,
-        val error: String? = null, val performed: Boolean = false,
+        val error: String? = null, val performed: Boolean = false, val frame: SurfaceSession? = null,
     )
 
     fun run(
@@ -121,6 +125,7 @@ class WorkflowExecutionEngine(
     ): WorkflowExecutionResult {
         return try {
             val validated = workflow.validated()
+            validated.checkExecutionTargets()
             if (!validated.enabled || startFromStepIndex !in validated.steps.indices) workflowInvalid("运行起点或启用状态")
             control.checkpoint()
             val session = prepared ?: host.prepareSurface(validated)
@@ -174,12 +179,13 @@ class WorkflowExecutionEngine(
             var next: Route? = null
             if (!stop && outcome.error == null && edges.isNotEmpty() && branches) {
                 next = scan(session, steps, edges, step.timeoutMs, control)
-                if (next == null) outcome = outcome.copy(error = TARGET_TIMEOUT)
+                if (next == null) outcome = outcome.copy(error = probeError ?: TARGET_TIMEOUT)
             }
             val error = outcome.error
-            val timeout = error == TARGET_TIMEOUT || error == EXPECTATION_TIMEOUT
+            val targetMiss = error == TARGET_TIMEOUT || error == REGION_MISS || error == CONFIRM_MISS || error == OCR_UNAVAILABLE
+            val timeout = targetMiss || error == EXPECTATION_TIMEOUT
             val fallback = step.onErrorStepId?.let(byId::getValue)?.takeIf { available(it) && timeout }
-            val skip = error != null && fallback == null && (step.onFailure == "skip" || step.optional && error == TARGET_TIMEOUT)
+            val skip = error != null && fallback == null && (step.onFailure == "skip" || step.optional && targetMiss)
             val mode = step.aiRecoveryMode ?: flow.aiRecoveryMode
             val recover = timeout && fallback == null && !skip && mode != "off"
             val pause = error != null && fallback == null && !skip && !recover && step.onFailure == "pause"
@@ -254,7 +260,7 @@ class WorkflowExecutionEngine(
     }
 
     private fun identifiable(step: WorkflowStep) = when (step.locateMode) {
-        "template_only", "template_first" -> step.templateTarget != null
+        "template_only", "template_first", "template_and_ocr" -> step.templateTarget != null
         "ocr_only" -> step.ocrTarget != null
         "a11y_only" -> step.selector != null
         "coordinate" -> step.action == "ocr_assert" && step.ocrTarget != null
@@ -272,6 +278,7 @@ class WorkflowExecutionEngine(
 
     private fun scan(session: SurfaceSession, steps: List<WorkflowStep>, routes: List<Route>, timeout: Int,
                      control: WorkflowExecutionControl): Route? {
+        probeError = null
         val deadline = host.nowMs() + timeout
         do {
             control.checkpoint()
@@ -279,9 +286,10 @@ class WorkflowExecutionEngine(
             host.sample(live, if (timeout == 0) 1500L else (deadline - host.nowMs()).coerceAtLeast(1)).use { sample ->
                 for (route in routes) {
                     control.checkpoint()
+                    if (timeout > 0 && host.nowMs() > deadline) return null
                     val match = probe(sample, steps[route.index], live, control) ?: continue
                     control.checkpoint()
-                    if (timeout == 0 || host.nowMs() <= deadline) return route.copy(match = match)
+                    if (timeout == 0 || host.nowMs() <= deadline) return route.copy(match = match.copy(frame = live))
                 }
             }
             val remaining = deadline - host.nowMs()
@@ -293,32 +301,57 @@ class WorkflowExecutionEngine(
 
     private fun probe(sample: WorkflowSample, step: WorkflowStep, session: SurfaceSession, control: WorkflowExecutionControl): Attempt? {
         if (!identifiable(step)) return Attempt("direct")
-        fun text() = step.ocrTarget?.let { target ->
-            val result = sample.ocr
-            if (!result.ok) null else WorkflowOcrMatcher.locateTarget(target, result)?.let {
-                Attempt("ocr", it.block.text.take(200), it.resolvedX, it.resolvedY)
+        val strict = step.ocrTarget?.strictRegion == true
+        fun text(limit: List<Double>? = null) = step.ocrTarget?.let { original ->
+            val target = if (limit == null) original else original.copy(regionHint = limit)
+            val area = target.searchRect(session.width, session.height)
+            val result = if (!strict) sample.ocr else if (area != null) sample.ocrIn(area) else return@let null
+            if (!result.ok) {
+                if (result.error == OCR_UNAVAILABLE) probeError = OCR_UNAVAILABLE
+                return@let null
             }
+            if (strict && (result.frameWidth != session.width || result.frameHeight != session.height)) {
+                throw AutomationWorkflowException("AUTOMATION_WORKFLOW_SCREEN_MISMATCH", "截图尺寸与执行画面不一致，已取消动作")
+            }
+            val anchor = if (step.separateTarget) target.copy(offsetXRatio = 0.0, offsetYRatio = 0.0) else target
+            val match = WorkflowOcrMatcher.locateTarget(anchor, result)
+            if (match == null && strict) probeError = if (step.locateMode == "template_and_ocr") CONFIRM_MISS else REGION_MISS
+            match?.let { Attempt("ocr", it.block.text.take(200), it.resolvedX, it.resolvedY) }
         }
         fun node() = step.selector?.let { sample.probe(it) }?.takeIf { it.ok }?.let { Attempt("a11y", it.matchedText, it.x, it.y) }
         return when (step.locateMode) {
-            "template_first", "template_only" -> {
+            "template_first", "template_only", "template_and_ocr" -> {
                 val target = checkNotNull(step.templateTarget)
+                val combined = step.locateMode == "template_and_ocr"
+                val limit = if (strict && step.locateMode != "template_only") step.ocrTarget?.regionHint else null
+                val roi = if (limit == null || target.roi == null) limit ?: target.roi else listOf(
+                    maxOf(limit[0], target.roi[0]), maxOf(limit[1], target.roi[1]),
+                    minOf(limit[2], target.roi[2]), minOf(limit[3], target.roi[3]),
+                )
                 val best = sample.pixels?.let { frame ->
                     target.templates.mapNotNull { name -> host.template(name)?.let {
-                        WorkflowTemplateMatcher.find(frame, it, target.roi, target.threshold, target.greenMask, control::checkpoint)
+                        WorkflowTemplateMatcher.find(frame, it, roi, target.threshold, target.greenMask, checkpoint = control::checkpoint)
                     } }.maxByOrNull { it.score }
                 }
                 if (best == null) {
-                    if (step.locateMode == "template_first") text() ?: node() else null
+                    if (step.locateMode == "template_first") text() ?: (if (strict) null else node()) else null
                 } else {
+                    // 双重确认必须是同一帧、同一选区。没有文字证据时，像素高分也不能判定成功。
+                    if (combined && text(roi) == null) return null
                     val point = step.coordinates?.let { point(it, session, false) }
-                    Attempt("template", x = point?.first ?: (best.x + (step.targetOffset?.x ?: 0)).coerceIn(0, session.width - 1),
-                        y = point?.second ?: (best.y + (step.targetOffset?.y ?: 0)).coerceIn(0, session.height - 1))
+                    val x = point?.first ?: (best.x + (step.targetOffset?.x ?: 0))
+                    val y = point?.second ?: (best.y + (step.targetOffset?.y ?: 0))
+                    if (limit != null && !(step.separateTarget && point != null) &&
+                        step.ocrTarget?.searchRect(session.width, session.height)?.contains(x, y) != true) {
+                        probeError = REGION_MISS
+                        return null
+                    }
+                    Attempt("template", x = x.coerceIn(0, session.width - 1), y = y.coerceIn(0, session.height - 1))
                 }
             }
             "a11y_only" -> node()
-            "a11y_first" -> node() ?: text()
-            "ocr_first" -> text() ?: node()
+            "a11y_first" -> if (strict) text() else node() ?: text()
+            "ocr_first" -> if (strict) text() else text() ?: node()
             else -> text()
         }
     }
@@ -356,11 +389,15 @@ class WorkflowExecutionEngine(
                         initial: Attempt?): Attempt {
         val judgment = step.action == "do_nothing" || step.action == "stop_task"
         val conditionOnly = step.action in setOf("back", "wait", "launch", "swipe") && identifiable(step)
-        val found = initial?.takeUnless { it.matchedBy == "direct" } ?: if (step.locateMode.startsWith("template_") || conditionOnly || judgment && identifiable(step)) {
-            scan(session, listOf(step), listOf(Route(0)), step.timeoutMs, control)?.match ?: return Attempt(error = TARGET_TIMEOUT)
+        val strict = step.ocrTarget?.strictRegion == true && (step.locateMode in setOf("ocr_first", "a11y_first", "ocr_only") || step.action == "ocr_assert")
+        val found = initial?.takeUnless { it.matchedBy == "direct" } ?: if (strict || step.locateMode.startsWith("template_") || conditionOnly || judgment && identifiable(step)) {
+            scan(session, listOf(step), listOf(Route(0)), step.timeoutMs, control)?.match ?: return Attempt(error = probeError ?: TARGET_TIMEOUT)
         } else null
+        if (found?.frame != null && found.frame != host.liveSurface(session)) {
+            throw AutomationWorkflowException("AUTOMATION_WORKFLOW_SCREEN_MISMATCH", "识别后画面尺寸或会话已改变，已取消动作")
+        }
         if (judgment) return found ?: direct(true)
-        if (found != null && step.action == "ocr_assert" && found.matchedBy == "ocr") return found
+        if (found != null && step.action == "ocr_assert" && (found.matchedBy == "ocr" || step.locateMode == "template_and_ocr")) return found
         control.checkpoint()
         when (step.action) {
             "back" -> return direct(host.pressBack(session))
@@ -421,6 +458,10 @@ class WorkflowExecutionEngine(
 
     private fun ocr(session: SurfaceSession, step: WorkflowStep, control: WorkflowExecutionControl): Attempt? {
         val target = step.ocrTarget ?: return null
+        if (target.strictRegion) {
+            val check = step.copy(locateMode = "ocr_only")
+            return scan(session, listOf(check), listOf(Route(0)), step.timeoutMs, control)?.match
+        }
         return poll(session, step.timeoutMs, control) { WorkflowOcrMatcher.locateTarget(target, it) }
             ?.let { Attempt("ocr", it.block.text.take(200), it.resolvedX, it.resolvedY) }
     }
@@ -496,8 +537,14 @@ class WorkflowExecutionEngine(
         const val ACTION_FAILED = "AUTOMATION_WORKFLOW_ACTION_FAILED"
         const val TARGET_TIMEOUT = "AUTOMATION_WORKFLOW_TARGET_TIMEOUT"
         const val EXPECTATION_TIMEOUT = "AUTOMATION_WORKFLOW_EXPECTATION_TIMEOUT"
+        const val REGION_MISS = "AUTOMATION_WORKFLOW_OCR_REGION_MISS"
+        const val CONFIRM_MISS = "AUTOMATION_WORKFLOW_TEMPLATE_OCR_MISMATCH"
+        const val OCR_UNAVAILABLE = "AUTOMATION_WORKFLOW_OCR_UNAVAILABLE"
         fun errorMessage(code: String) = when (code) {
             TARGET_TIMEOUT -> "等待工作流目标超时"
+            REGION_MISS -> "在指定区域内未找到可用的文字目标，请检查选区、候选词和偏移"
+            CONFIRM_MISS -> "图块已命中，但同帧选区内的文字未通过复核"
+            OCR_UNAVAILABLE -> "文字识别引擎不可用或识别超时"
             EXPECTATION_TIMEOUT -> "等待步骤完成标记超时"
             else -> "工作流动作执行失败"
         }

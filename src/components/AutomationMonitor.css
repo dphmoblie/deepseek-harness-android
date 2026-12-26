@@ -1,0 +1,303 @@
+/* 横屏副屏优先监控区样式；全部 color-mix() 包裹于 @supports，动画仅用 transform/opacity 且 <300ms。 */
+
+.auto-monitor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  color: var(--ink);
+  padding: 10px;
+}
+
+.auto-monitor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.auto-monitor-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: var(--weight-semibold);
+  min-width: 0;
+}
+
+.auto-monitor-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--dot-idle);
+  flex-shrink: 0;
+}
+
+.auto-monitor-status-dot.is-running {
+  background: var(--green);
+}
+
+.auto-monitor-status-dot.is-paused {
+  background: var(--amber-dot);
+}
+
+.auto-monitor-status-dot.is-failed {
+  background: var(--red);
+}
+
+.auto-monitor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.auto-monitor-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-size: 11px;
+  cursor: pointer;
+  transition: opacity 160ms ease-out, transform 160ms ease-out;
+}
+
+.auto-monitor-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.auto-monitor-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.auto-monitor-btn.is-active {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: var(--on-blue, var(--on-accent));
+}
+
+.auto-monitor-btn.is-danger {
+  border-color: var(--red-line);
+  color: var(--red-text);
+}
+
+.auto-monitor-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.auto-monitor-dims,
+.auto-monitor-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.auto-monitor-progress {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+.auto-monitor-progress-fill {
+  width: 100%;
+  height: 100%;
+  background: var(--green);
+  transform-origin: left center;
+  transition: transform 220ms ease-out;
+}
+
+.auto-monitor-pkg {
+  font-size: 13px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.auto-monitor-sub {
+  font-size: 11px;
+  opacity: 0.85;
+  max-width: 92%;
+  line-height: 1.4;
+}
+
+.auto-monitor-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.auto-monitor-meta-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-size: 10px;
+}
+
+.auto-monitor-stage {
+  position: relative;
+  width: 100%;
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  background: var(--terminal-bg);
+}
+
+.auto-monitor-portrait-wrap {
+  width: 100%;
+  max-width: 204px;
+  margin: 0 auto;
+}
+
+.auto-monitor-ratio-box {
+  position: relative;
+  width: 100%;
+  height: 0;
+  padding-bottom: 56.25%;
+}
+
+.auto-monitor-ratio-box.is-portrait {
+  padding-bottom: 148%;
+}
+
+@media (orientation: landscape) and (min-width: 560px) and (max-height: 520px) {
+  .auto-monitor-portrait-wrap {
+    max-width: 146px;
+  }
+}
+
+.auto-monitor-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  box-sizing: border-box;
+  color: #e2e8f0;
+  text-align: center;
+  gap: 6px;
+}
+
+.auto-monitor-svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.auto-monitor-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #131b26;
+  color: #f8fafc;
+  font-size: 11px;
+  max-width: calc(100% - 16px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+  .auto-monitor-badge {
+    background: color-mix(in srgb, #131b26 78%, transparent);
+  }
+}
+
+.auto-monitor-lock {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #157f52;
+  color: #ffffff;
+  font-size: 11px;
+}
+
+.auto-monitor-lock.is-unlocked {
+  background: #273244;
+  color: #e2e8f0;
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+  .auto-monitor-lock.is-unlocked {
+    background: color-mix(in srgb, #273244 82%, transparent);
+  }
+}
+
+.auto-monitor-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.auto-monitor-handoff {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--blue-soft);
+  border: 1px solid var(--blue-line);
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.auto-monitor-hub-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+}
+
+.auto-monitor-hub-bar.is-running {
+  border-color: var(--green-line-strong);
+  background: var(--green-soft);
+}
+
+.auto-monitor-hub-bar.is-paused {
+  border-color: var(--amber-line-strong);
+  background: var(--amber-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auto-monitor-btn,
+  .auto-monitor-progress-fill {
+    transition: none;
+  }
+}

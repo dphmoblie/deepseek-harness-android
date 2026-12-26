@@ -3,6 +3,8 @@ import { createBrowserBridge } from './browser'
 import { validateAccessibilityAutomationRuns } from './validation'
 import {
   assertAppQueue,
+  workflowCanvasSize,
+  validateWorkflowStep,
   assertCropOptions,
   validateWorkflowRevisions,
   validateTemplateResult,
@@ -20,6 +22,33 @@ import {
 } from './workflows'
 
 describe('automation workflow validators and browser bridge', () => {
+  it('画布只允许完整可用的尺寸，默认不覆盖副屏设置', () => {
+    expect(workflowCanvasSize({ screenWidth: 0, screenHeight: 0 })).toEqual({})
+    const wide = { screenWidth: 1280, screenHeight: 720 }
+    expect(assertStartVirtualScreenRecordingOptions(wide)).toEqual(wide)
+    expect(() => assertStartVirtualScreenRecordingOptions({ screenWidth: 800 })).toThrow()
+    expect(workflowCanvasSize({ screenWidth: 1280, screenHeight: 720 })).toEqual({ screenWidth: 1280, screenHeight: 720 })
+    for (const size of [{ screenWidth: 1280 }, { screenWidth: 1600, screenHeight: 720 }, { screenWidth: 1440, screenHeight: 2560 }]) {
+      expect(() => workflowCanvasSize(size)).toThrow()
+    }
+  })
+
+  it('保留旧提示范围与多个候选；严格模式不接受空框、过多候选或图文复核缺字', () => {
+    const step = createBlankWorkflow('com.example.reader').steps[0]
+    const text = { ...step.ocrTarget!, text: '目录', regionHint: [0.2, 0.25, 0.4, 0.6] }
+    expect(validateWorkflowStep({ ...step, ocrTarget: text }).ocrTarget).toEqual(text)
+    const strict = { ...text, strictRegion: true, alternatives: ['首页', '列表'] }
+    expect(validateWorkflowStep({ ...step, ocrTarget: strict }).ocrTarget).toEqual(strict)
+    for (const bad of [{ regionHint: null }, { regionHint: [0, 0, 0, 1] }, { alternatives: [' '] },
+      { alternatives: Array(16).fill('入口') }, { alternatives: ['a'.repeat(201)] }, { strictRegion: 1 }]) {
+      expect(() => validateWorkflowStep({ ...step, ocrTarget: { ...strict, ...bad } })).toThrow()
+    }
+    expect(() => validateWorkflowStep({ ...step, action: 'stop_task', locateMode: 'ocr_only', ocrTarget: null })).toThrow()
+    const combined = { ...step, locateMode: 'template_and_ocr', templateTarget: { templates: ['tpl_123456abcdef.png'] } }
+    expect(() => validateWorkflowStep({ ...combined, ocrTarget: text })).toThrow()
+    expect(validateWorkflowStep({ ...combined, ocrTarget: strict }).locateMode).toBe('template_and_ocr')
+  })
+
   it('sanitizes control characters and newlines for Kotlin validation parity', () => {
     expect(sanitizeWorkflowInlineText('第一行\n第二行\t\u0007第三行', 40)).toBe('第一行 第二行 第三行')
     expect(sanitizeWorkflowInlineText('   abc   ', 2)).toBe('ab')
@@ -188,6 +217,13 @@ describe('工作流图、修订、队列与画布协议', () => {
   it('队列只接收有序列表中的唯一项，保留修订来源及下游锚点', () => {
     const queue = { packageName, orderedWorkflowIds: ['read', 'home'], selectedWorkflowIds: ['home'] }
     expect(assertAppQueue(queue)).toMatchObject({ harnessCallable: false, onFailure: 'homing_and_continue' })
+    expect(assertAppQueue(queue)).not.toHaveProperty('preferredWidth')
+    expect(assertAppQueue({ ...queue, preferredWidth: 720, preferredHeight: 1280 }))
+      .toMatchObject({ preferredWidth: 720, preferredHeight: 1280 })
+    expect(assertAppQueue({ ...queue, preferredWidth: 0, preferredHeight: 0 })).not.toHaveProperty('preferredWidth')
+    expect(() => assertAppQueue({ ...queue, preferredWidth: 720, preferredHeight: 0 })).toThrow()
+    expect(() => assertAppQueue({ ...queue, preferredWidth: 200, preferredHeight: 400 })).toThrow()
+    expect(() => assertAppQueue({ ...queue, preferredWidth: 2560, preferredHeight: 2560 })).toThrow()
     expect(() => assertAppQueue({ ...queue, selectedWorkflowIds: ['other'] })).toThrow()
     expect(() => assertAppQueue({ ...queue, selectedWorkflowIds: ['read', 'read'] })).toThrow()
     const revisions = [{ revision: 'r2', parentRevision: 'r1', createdAtMs: 200, author: 'ai_patch', summary: '更新入口', changedStepIds: ['entry'] }]

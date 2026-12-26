@@ -272,6 +272,11 @@ export function RootEngineCard({ bridge = runtimeBridge }: { bridge?: RuntimeBri
       {powerError !== null && <p role="alert">{t('设备电源操作失败：{0}', powerError)}</p>}
     </>}
 
-    {load.status === 'failed' && <p role="alert">{t('无法读取 Root 通道状态')} <button className="button button-quiet" type="button" onClick={() => { void refresh() }}>{t('重试')}</button></p>}
+    {load.status === 'failed' && (
+      <div className="inline-error-row" role="alert">
+        <span>{t('无法读取 Root 通道状态')}</span>
+        <button className="button button-secondary compact-button" type="button" onClick={() => { void refresh() }}>{t('重试')}</button>
+      </div>
+    )}
   </div>
 }

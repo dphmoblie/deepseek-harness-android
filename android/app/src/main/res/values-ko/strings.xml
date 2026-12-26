@@ -232,4 +232,7 @@
     <string name="overlay_reply_copied">응답을 복사했습니다</string>
     <string name="overlay_reply_followup">미니창에서 이어서 묻기</string>
     <string name="overlay_reply_close">닫기</string>
+    <string name="virtual_screen_pip">화면 속 화면</string>
+    <string name="virtual_screen_pip_unavailable">현재 기기 또는 상태에서는 화면 속 화면을 사용할 수 없습니다</string>
+    <string name="virtual_screen_touch_locked_toast">자동화가 실행 중입니다. 직접 조작하기 전에 일시 중지하세요.</string>
 </resources>

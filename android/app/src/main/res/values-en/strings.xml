@@ -208,4 +208,7 @@
     <string name="overlay_reply_copied">Reply copied</string>
     <string name="overlay_reply_followup">Follow up</string>
     <string name="overlay_reply_close">Close</string>
+    <string name="virtual_screen_pip">PiP</string>
+    <string name="virtual_screen_pip_unavailable">Picture-in-Picture is unavailable on this device or state</string>
+    <string name="virtual_screen_touch_locked_toast">Automation is running. Pause it before manual touch.</string>
 </resources>

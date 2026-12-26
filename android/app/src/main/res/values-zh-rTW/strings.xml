@@ -217,4 +217,7 @@
     <string name="overlay_reply_copied">已複製回覆</string>
     <string name="overlay_reply_followup">小窗追問</string>
     <string name="overlay_reply_close">收起</string>
+    <string name="virtual_screen_pip">子母畫面</string>
+    <string name="virtual_screen_pip_unavailable">目前裝置或狀態不支援子母畫面</string>
+    <string name="virtual_screen_touch_locked_toast">自動化執行中，請先暫停再手動操作</string>
 </resources>

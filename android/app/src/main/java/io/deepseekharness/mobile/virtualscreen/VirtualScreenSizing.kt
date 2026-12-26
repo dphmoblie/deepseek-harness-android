@@ -27,6 +27,12 @@ import org.json.JSONObject
  */
 data class VirtualScreenSpec(val widthPx: Int, val heightPx: Int, val densityDpi: Int) {
 
+    internal fun requireWorkflowSize(width: Int, height: Int) {
+        if (width != widthPx || height != heightPx) throw io.deepseekharness.mobile.accessibility.AutomationWorkflowException(
+            "AUTOMATION_WORKFLOW_SCREEN_MISMATCH", "副屏为 ${width}×${height}，工作流需要 ${widthPx}×${heightPx}。请结束原副屏后重试。",
+        )
+    }
+
     /** 虚拟屏宽 / 高。调用方（小窗）用它换算面板尺寸，不必自己再判一遍除零。 */
     val aspectRatio: Double get() = widthPx.toDouble() / heightPx
 
@@ -50,6 +56,14 @@ data class VirtualScreenSpec(val widthPx: Int, val heightPx: Int, val densityDpi
          * 数值与改造前 `VirtualScreenService.kt:81` 的横屏分支逐字一致，**不得调整**。
          */
         val LANDSCAPE = VirtualScreenSpec(1280, 580, 256)
+
+        /** 标准 16:9 横屏推荐规格（适配主流横屏应用与工作流画布），不覆盖用户既有偏好。 */
+        val LANDSCAPE_16_9 = VirtualScreenSpec(1280, 720, 240)
+
+        /** 标准 9:16 竖屏推荐规格，不覆盖用户既有偏好。 */
+        val PORTRAIT_9_16 = VirtualScreenSpec(720, 1280, 240)
+
+        fun recommended(landscape: Boolean): VirtualScreenSpec = if (landscape) LANDSCAPE_16_9 else PORTRAIT_9_16
 
         /** 按可用屏幕比例生成受内存预算约束的规格；方向可自动或显式指定。 */
         fun adaptive(screenWidth: Int, screenHeight: Int, density: Float, orientation: String): VirtualScreenSpec {
@@ -220,6 +234,19 @@ internal object VirtualScreenStart {
         } else {
             null
         }
+
+    /** 工作流按录制画布启动，绝不改写偏好。像素图块不能被非等比压缩，越界的规格由调用方拒绝。 */
+    fun workflow(width: Int, height: Int, settings: VirtualScreenSettings): VirtualScreenSpec? {
+        if (width !in MIN_GATE_EDGE..MAX_GATE_WIDTH || height !in MIN_GATE_EDGE..MAX_GATE_HEIGHT ||
+            width.toLong() * height > MAX_GATE_PIXELS) return null
+        val dpi = when {
+            settings.widthPx == width && settings.heightPx == height && settings.densityDpi in MIN_GATE_DPI..VirtualScreenSpec.MAX_DPI -> settings.densityDpi
+            width == 1280 && height == 720 -> 240
+            width > height -> VirtualScreenSpec.LANDSCAPE.densityDpi
+            else -> VirtualScreenSpec.PORTRAIT.densityDpi
+        }
+        return VirtualScreenSpec(width, height, dpi)
+    }
 
     /** 一次启动请求 + 一份偏好 + 真实屏幕参数 → 本次会话规格。 */
     fun resolve(

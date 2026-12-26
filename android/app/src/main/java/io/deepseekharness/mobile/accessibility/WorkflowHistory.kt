@@ -17,6 +17,7 @@ internal fun WorkflowNodePatch.mergeInto(step: WorkflowStep): WorkflowStep {
         (step.ocrTarget ?: WorkflowOcrTarget(text)).copy(text = text, matchMode = "contains", regionHint = candidateRoi ?: step.ocrTarget?.regionHint)
     } ?: step.ocrTarget?.let { if (template == null && candidateRoi != null) it.copy(regionHint = candidateRoi) else it }
     val mode = when {
+        step.locateMode == "template_and_ocr" -> step.locateMode
         template != null && (candidateOcrText != null || !step.locateMode.startsWith("template_")) -> "template_first"
         template == null && candidateOcrText != null && !step.locateMode.startsWith("ocr_") -> "ocr_first"
         else -> step.locateMode

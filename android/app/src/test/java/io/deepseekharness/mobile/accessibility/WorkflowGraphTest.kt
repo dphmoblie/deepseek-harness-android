@@ -269,11 +269,139 @@ class WorkflowGraphTest {
         assertEquals(1, calls)
     }
 
+    @Test fun `队列继承横屏规格，归位流或守护画面冲突不得先发动作`() {
+        val legacy = flow(guard)
+        val wide = legacy.copy(screenWidth = 1280, screenHeight = 720)
+        val tall = legacy.copy(screenWidth = 726, screenHeight = 1600)
+        val plan = WorkflowQueuePlan(listOf(legacy, wide))
+        assertEquals(wide, plan.surfaceRequest())
+        assertEquals(legacy, WorkflowQueuePlan(listOf(legacy)).surfaceRequest())
+        assertEquals("AUTOMATION_WORKFLOW_SCREEN_MISMATCH", WorkflowExecutionEngine(Host()).run(wide.copy(screenHeight = 0)).errorCode)
+        val host = Host()
+        for (conflict in listOf(plan.copy(homing = tall), plan.copy(watchdogs = listOf(tall)), plan.copy(items = listOf(wide, tall)))) {
+            val problem = assertThrows(AutomationWorkflowException::class.java) {
+                WorkflowQueueExecutor(host, WorkflowExecutionControl()).execute(conflict)
+            }
+            assertEquals("AUTOMATION_WORKFLOW_SCREEN_MISMATCH", problem.code)
+        }
+        assertEquals(0, host.prepared)
+    }
+
+    @Test fun `同帧文字复核不通过时不能把相似数字图块当成完成`() {
+        val area = listOf(0.0, 0.0, 1.0, 1.0)
+        val terminal = exit.copy(locateMode = "template_and_ocr", templateTarget = WorkflowTemplateTarget(listOf(image), greenMask = true),
+            ocrTarget = WorkflowOcrTarget("0", "exact", regionHint = area, strictRegion = true))
+        val wrong = Host().apply { texts.addAll(listOf("3", "3", "3")) }
+        assertEquals("AUTOMATION_WORKFLOW_TEMPLATE_OCR_MISMATCH", WorkflowExecutionEngine(wrong).run(flow(terminal)).errorCode)
+        assertTrue(wrong.actions.isEmpty())
+        val good = Host().apply { texts.add("0") }
+        assertEquals("completed", WorkflowExecutionEngine(good).run(flow(terminal)).status)
+        assertEquals(1, good.ocrCount)
+        assertThrows(AutomationWorkflowException::class.java) { flow(terminal.copy(ocrTarget = null)).validated() }
+    }
+
+    @Test fun `严格文字框外不可退回坐标，失败分支可达且只有显式独立落点才可越框`() {
+        val text = WorkflowOcrTarget("目录", regionHint = listOf(0.5, 0.0, 1.0, 1.0), strictRegion = true, alternatives = listOf("首页"))
+        val step = target("start", "目录").copy(locateMode = "ocr_first", ocrTarget = text, coordinates = WorkflowCoordinates(x = 5, y = 3))
+        val wrong = Host().apply { texts.addAll(listOf("目录", "首页")) }
+        val failed = WorkflowExecutionEngine(wrong).run(flow(step))
+        assertEquals("AUTOMATION_WORKFLOW_OCR_REGION_MISS", failed.errorCode)
+        assertTrue(wrong.actions.isEmpty())
+        val fallback = Host().apply { texts.addAll(listOf("首页", "目录")) }
+        val branch = exit.copy(id = "miss", action = "back")
+        assertEquals("completed", WorkflowExecutionEngine(fallback).run(flow(step.copy(onErrorStepId = branch.id), branch)).status)
+        assertEquals(listOf("返回"), fallback.actions)
+        val good = Host().apply { texts.add("首页") }
+        val picked = step.copy(ocrTarget = text.copy(regionHint = listOf(0.0, 0.0, 0.5, 1.0)), separateTarget = true)
+        assertEquals(picked, flow(picked).validated().steps.single())
+        assertEquals("completed", WorkflowExecutionEngine(good).run(flow(guard.copy(nextSteps = listOf(WorkflowNextEdge(picked.id))), picked)).status)
+        assertEquals(listOf("5:3"), good.actions)
+    }
+
+    @Test fun `拒绝无效区域及候选，不支持的旧正则允许读取但在第一个动作前拦截`() {
+        val base = target("entry", "入口")
+        val ocr = checkNotNull(base.ocrTarget)
+        for (invalid in listOf(ocr.copy(strictRegion = true), ocr.copy(strictRegion = true, regionHint = listOf(0.0, 0.0, 0.0, 1.0)),
+            ocr.copy(alternatives = List(16) { "目录" }), ocr.copy(alternatives = listOf("  ")), ocr.copy(alternatives = listOf("["), matchMode = "regex"))) {
+            assertThrows(AutomationWorkflowException::class.java) { flow(base.copy(ocrTarget = invalid)).validated() }
+        }
+        val host = Host()
+        val missing = exit.copy(locateMode = "ocr_only", ocrTarget = null)
+        assertEquals("failed", WorkflowExecutionEngine(host).run(flow(missing)).status)
+        val legacy = flow(guard.copy(id = "first", action = "back"), base.copy(ocrTarget = ocr.copy(text = "(?=目录)", matchMode = "regex"))).validated()
+        assertEquals("AUTOMATION_WORKFLOW_PATTERN_UNSUPPORTED", WorkflowExecutionEngine(host).run(legacy).errorCode)
+        assertTrue(host.actions.isEmpty())
+        assertEquals(0, host.prepared)
+    }
+
+    @Test fun `图文复核只读两框交集，区域外同名值与引擎失效均不得执行`() {
+        val area = listOf(0.0, 0.0, 1.0, 1.0)
+        val right = listOf(0.5, 0.0, 1.0, 1.0)
+        val step = target("click", "目录").copy(locateMode = "template_and_ocr",
+            templateTarget = WorkflowTemplateTarget(listOf(image), roi = right, greenMask = true),
+            ocrTarget = WorkflowOcrTarget("目录", regionHint = area, strictRegion = true))
+        val outside = Host().apply { repeat(4) { texts.add("目录") } }
+        assertEquals("AUTOMATION_WORKFLOW_TEMPLATE_OCR_MISMATCH", WorkflowExecutionEngine(outside).run(flow(step)).errorCode)
+        assertTrue(outside.areas.isNotEmpty() && outside.areas.all { it == OcrRect(3, 0, 6, 4) })
+        assertTrue(outside.actions.isEmpty())
+        val busy = Host().apply { error = "AUTOMATION_WORKFLOW_OCR_UNAVAILABLE" }
+        assertEquals(busy.error, WorkflowExecutionEngine(busy).run(flow(step)).errorCode)
+        assertTrue(busy.actions.isEmpty())
+    }
+
+    @Test fun `严格模式拒绝所有隐式回退，识别后改变显示规格也不下发操作`() {
+        val strict = WorkflowOcrTarget("目录", regionHint = listOf(0.0, 0.0, 0.5, 1.0), strictRegion = true)
+        val step = target("click", "目录").copy(ocrTarget = strict, selector = WorkflowNodeSelector(text = "目录"),
+            coordinates = WorkflowCoordinates(x = 5, y = 3))
+        for (mode in listOf("a11y_first", "ocr_first", "ocr_only", "template_first")) {
+            val host = Host()
+            val entry = step.copy(locateMode = mode, templateTarget = WorkflowTemplateTarget(listOf(image), greenMask = true))
+            assertEquals("AUTOMATION_WORKFLOW_OCR_REGION_MISS", WorkflowExecutionEngine(host).run(flow(entry)).errorCode)
+            assertEquals(0, host.probed)
+            assertTrue(host.actions.isEmpty())
+        }
+        val resized = Host().apply { texts.add("目录"); resizeAfterRead = true }
+        assertEquals("AUTOMATION_WORKFLOW_SCREEN_MISMATCH", WorkflowExecutionEngine(resized).run(flow(step)).errorCode)
+        assertTrue(resized.actions.isEmpty())
+    }
+
+    @Test fun `应用队列支持每应用默认竖横屏尺寸，未设时省略且不覆盖已有工作流尺寸`() {
+        val defaultCfg = AutomationAppQueueConfig(pkg, listOf("read"), listOf("read"))
+        assertFalse(defaultCfg.toJson().has("preferredWidth"))
+        assertFalse(defaultCfg.toJson().has("preferredHeight"))
+
+        val portraitCfg = defaultCfg.copy(preferredWidth = 720, preferredHeight = 1280)
+        val parsed = AutomationAppQueueConfig.fromJson(portraitCfg.toJson())
+        assertEquals(720, parsed.preferredWidth)
+        assertEquals(1280, parsed.preferredHeight)
+
+        for ((pw, ph) in listOf(720 to 0, 200 to 800, 2560 to 2560)) {
+            val badJson = defaultCfg.toJson().put("preferredWidth", pw).put("preferredHeight", ph)
+            assertThrows(AutomationWorkflowException::class.java) { AutomationAppQueueConfig.fromJson(badJson) }
+        }
+
+        val unsizedFlow = flow(guard.copy(action = "back"))
+        val planPortrait = WorkflowQueuePlan(listOf(unsizedFlow), portraitCfg, null)
+        assertEquals(720 to 1280, planPortrait.surfaceRequest().let { it.screenWidth to it.screenHeight })
+
+        val sizedFlow = unsizedFlow.copy(screenWidth = 1080, screenHeight = 2400)
+        val planSized = WorkflowQueuePlan(listOf(sizedFlow), portraitCfg, null)
+        assertEquals(1080 to 2400, planSized.surfaceRequest().let { it.screenWidth to it.screenHeight })
+
+        val planDefault = WorkflowQueuePlan(listOf(unsizedFlow), defaultCfg, null)
+        assertEquals(0 to 0, planDefault.surfaceRequest().let { it.screenWidth to it.screenHeight })
+    }
+
     private inner class Host : WorkflowExecutionHost {
         val texts = ArrayDeque<String>()
         var prepared = 0
         var clock = 0L
         var ocrCount = 0
+        var error: String? = null
+        var probed = 0
+        var resizeAfterRead = false
+        val areas = mutableListOf<OcrRect>()
+        override fun liveSurface(session: SurfaceSession) = if (resizeAfterRead && ocrCount > 0) session.copy(width = 4, height = 6) else session
         var onSleep: () -> Unit = {}
         val actions = mutableListOf<String>()
         override fun prepareSurface(workflow: AutomationWorkflow): SurfaceSession {
@@ -284,11 +412,19 @@ class WorkflowGraphTest {
         override fun sample(session: SurfaceSession, timeoutMs: Long) = object : WorkflowSample {
             override val pixels = screen
             override val ocr by lazy { captureOcr(session) }
+            override fun ocrIn(area: OcrRect): OcrRecognitionResult {
+                areas.add(area)
+                return ocr
+            }
+            override fun probe(selector: WorkflowNodeSelector): A11yActionOutcome? {
+                probed++
+                return null
+            }
         }
         override fun captureOcr(session: SurfaceSession): OcrRecognitionResult {
             ocrCount++
             val blocks = texts.removeFirstOrNull()?.let { listOf(OcrTextBlock(it, OcrRect(1, 1, 3, 3))) }.orEmpty()
-            return OcrRecognitionResult(true, blocks, 6, 4, "测试")
+            return OcrRecognitionResult(error == null, blocks, 6, 4, "测试", error)
         }
         override fun performA11yAction(session: SurfaceSession, selector: WorkflowNodeSelector, action: String) = A11yActionOutcome(false)
         override fun injectTap(session: SurfaceSession, x: Int, y: Int) = actions.add("$x:$y")

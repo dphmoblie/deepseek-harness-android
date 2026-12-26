@@ -791,8 +791,10 @@ class VirtualScreenService : Service() {
             // 免得下一次拖动拿的是上一次会话、上一次旋转之前的边界去做夹取。
             overlayParams = params
             overlayMachine.viewAdded()
-            // 启动即置前：悬浮球等本应用的其它悬浮窗可能比小窗后加入，同层窗口只按加入顺序叠放，
-            // 不主动重挂一次的话，用户会看到副屏小窗被压在下面，还得先点一下画面才浮上来。
+            io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(
+                io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.OVERLAY,
+            )
+            // 启动即置前，并通知悬浮球重挂到最顶层以免盖住急停出口。
             bringOverlayToFront()
         } catch (e: Exception) {
             preview = null
@@ -917,7 +919,10 @@ class VirtualScreenService : Service() {
             overlayMachine.viewReAdded()
             return
         }
-        if (applyOverlayEffects(effects, image)) overlayMachine.viewReAdded() else forgetOverlayWindow()
+        if (applyOverlayEffects(effects, image)) {
+            overlayMachine.viewReAdded()
+            io.deepseekharness.mobile.OverlayBallService.bringBallToFront()
+        } else forgetOverlayWindow()
     }
 
     /**
@@ -1015,8 +1020,40 @@ class VirtualScreenService : Service() {
      * 收起小窗。顺序仍是「先撤掉保留取帧循环的开关，再摘窗口」（见 [OverlayEffect.ReleaseFrameLoop]）；
      * 窗口句柄与窗口参数在 effect 跑完之后才清 —— 置前重建失败那一支要靠它们把窗口再摘一次。
      */
+    fun isOverlayVisible(): Boolean = overlay != null
+
+    fun applyAvoidanceRect(rect: io.deepseekharness.mobile.overlay.OverlayRect) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { applyAvoidanceRect(rect) }
+            return
+        }
+        val view = overlay ?: return
+        val params = overlayParams ?: return
+        params.x = rect.x
+        params.y = rect.y
+        params.width = rect.width
+        params.height = rect.height
+        runCatching { getSystemService(WindowManager::class.java).updateViewLayout(view, params) }
+    }
+
+    fun updateAutomationOverlay(status: String, label: String, telemetry: JSONObject?) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { updateAutomationOverlay(status, label, telemetry) }
+            return
+        }
+        (overlay as? VirtualScreenFrame)?.updateAutomationState(status, label, telemetry)
+        VirtualScreenActivity.notifyAutomationOverlay(status, label, telemetry)
+    }
+
     fun hideOverlay() {
+        hideOverlay(io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.INLINE)
+    }
+
+    fun hideOverlay(nextHost: io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost) {
         releaseOverlayWindow(overlayMachine.hide())
+        if (nextHost == io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.INLINE) {
+            io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(nextHost)
+        }
     }
 
     /**
@@ -1077,6 +1114,14 @@ class VirtualScreenService : Service() {
 
         private const val CHANNEL = "target-virtual-screen"
         @Volatile var current: VirtualScreenService? = null; private set
+
+        /** 有序停屏并等待显示真正释放（供跨分辨率重建副屏时使用）。 */
+        internal fun requestStopAndAwait(context: Context, timeoutMs: Long = 6_000L): Boolean {
+            val service = current ?: return true
+            val future = service.stopped
+            service.main.post { service.stopSelf() }
+            return runCatching { future.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        }
         @Volatile private var errorContext: Context? = null
         @Volatile private var lastErrorResource = 0
         @Volatile internal var lastErrorCode = ""

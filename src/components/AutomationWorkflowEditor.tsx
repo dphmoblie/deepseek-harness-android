@@ -56,6 +56,7 @@ const LOCATE_LABELS: Record<WorkflowLocateMode, string> = {
   coordinate: '仅等比坐标',
   template_only: '仅模板匹配',
   template_first: '模板优先',
+  template_and_ocr: '图块与 OCR 同时匹配',
 }
 
 const OCR_MATCH_LABELS: Record<WorkflowOcrMatchMode, string> = {
@@ -139,6 +140,46 @@ export function WorkflowActionFields({ step, index, update }: {
   </div>
 }
 
+type CanvasSize = Pick<AutomationWorkflow, 'screenWidth' | 'screenHeight'>
+
+export function WorkflowSizeField({ size, change, original }: {
+  size: CanvasSize; change: (value: CanvasSize) => void; original?: CanvasSize
+}) {
+  const presets = [
+    { screenWidth: 1280, screenHeight: 720, label: `${t('横屏')} · 1280 × 720` },
+    { screenWidth: 726, screenHeight: 1600, label: `${t('竖屏')} · 726 × 1600` },
+    { screenWidth: 0, screenHeight: 0, label: t('跟随副屏设置') },
+  ]
+  if (original && !presets.some(p => p.screenWidth === original.screenWidth && p.screenHeight === original.screenHeight)) {
+    presets.push({ screenWidth: original.screenWidth, screenHeight: original.screenHeight, label: `${original.screenWidth} × ${original.screenHeight}` })
+  }
+  return <label className="field"><span>{t('工作流副屏画布')}</span>
+    <select value={presets.findIndex(p => p.screenWidth === size.screenWidth && p.screenHeight === size.screenHeight)} onChange={e => {
+      const { screenWidth, screenHeight } = presets[Number(e.target.value)]
+      change({ screenWidth, screenHeight })
+    }}>{presets.map((p, i) => <option key={p.label} value={i}>{p.label}</option>)}</select>
+  </label>
+}
+
+export function WorkflowOcrFields({ step, index, update, canvas = false }: {
+  step: WorkflowStep; index: number; update: (patch: Partial<WorkflowStep>) => void; canvas?: boolean
+}) {
+  const ocr = step.ocrTarget ?? defaultOcrTarget()
+  return <>
+    <div className="workflow-step-grid">
+      <label className="field"><span>{t('OCR 识别文字')}</span><input maxLength={200} aria-label={canvas ? undefined : t('步骤 {0} OCR 识别文字', index + 1)} value={ocr.text}
+        onChange={e => update({ ocrTarget: { ...ocr, text: e.target.value } })} /></label>
+      <label className="field"><span>{t('OCR 匹配方式')}</span><select value={ocr.matchMode} onChange={e => update({ ocrTarget: { ...ocr, matchMode: e.target.value as WorkflowOcrMatchMode } })}>
+        {WORKFLOW_OCR_MATCH_MODES.map(key => <option key={key} value={key}>{t(OCR_MATCH_LABELS[key])}</option>)}</select></label>
+    </div>
+    <label className="field"><span>{t('其他候选文字（每行一个，任一命中）')}</span>
+      <textarea rows={2} value={ocr.alternatives?.join('\n') ?? ''} maxLength={AUTOMATION_WORKFLOW_LIMITS.maxOcrAlternatives * 201}
+        onChange={e => update({ ocrTarget: { ...ocr, alternatives: e.target.value.split('\n') } })} /></label>
+    {canvas && <small>{t('仅在框选区域识别，未命中不回退点击')}</small>}
+    {step.locateMode === 'template_and_ocr' && <small>{t('只有同一帧内的图块和文字都命中才执行。')}</small>}
+  </>
+}
+
 function NodeFields({ step, index, steps, update, retake, defaultLimit }: {
   step: WorkflowStep; index: number; steps: WorkflowStep[]; defaultLimit: number; update: (patch: Partial<WorkflowStep>) => void; retake?: () => void
 }) {
@@ -158,7 +199,7 @@ function NodeFields({ step, index, steps, update, retake, defaultLimit }: {
         onChange={e => {
           const locateMode = e.target.value as WorkflowLocateMode
           const fixed = locateMode === 'coordinate' && ['tap', 'long_press'].includes(step.action) && c.x == null && c.normX == null
-          update({ locateMode, ...(fixed ? { coordinates: { ...c, normX: 0.5, normY: 0.5 } } : {}) })
+          update({ locateMode, ...(locateMode === 'template_and_ocr' ? { ocrTarget: { ...ocr, strictRegion: true } } : {}), ...(fixed ? { coordinates: { ...c, normX: 0.5, normY: 0.5 } } : {}) })
         }}>
         {WORKFLOW_LOCATE_MODES.map(key => <option key={key} value={key}>{t(LOCATE_LABELS[key])}</option>)}
       </select></label>
@@ -169,12 +210,11 @@ function NodeFields({ step, index, steps, update, retake, defaultLimit }: {
       </> : <p className="settings-note">{t('请先框选模板图块')}</p>)}
       {retake && <button className="button button-secondary" type="button" onClick={retake}>{t('重新框选识别区域')}</button>}
       {(step.locateMode !== 'coordinate' || step.action === 'ocr_assert') && <>
-        <div className="workflow-step-grid">
-          <label className="field"><span>{t('OCR 识别文字')}</span><input maxLength={200} aria-label={t('步骤 {0} OCR 识别文字', index + 1)} value={ocr.text}
-            onChange={e => update({ ocrTarget: { ...ocr, text: e.target.value } })} /></label>
-          <label className="field"><span>{t('OCR 匹配方式')}</span><select value={ocr.matchMode} onChange={e => update({ ocrTarget: { ...ocr, matchMode: e.target.value as WorkflowOcrMatchMode } })}>
-            {WORKFLOW_OCR_MATCH_MODES.map(key => <option key={key} value={key}>{t(OCR_MATCH_LABELS[key])}</option>)}</select></label>
-        </div>
+        <WorkflowOcrFields step={step} index={index} update={update} />
+        {ocr.regionHint && ['ocr_only', 'ocr_first', 'a11y_first', 'template_first', 'template_and_ocr'].includes(step.locateMode) &&
+          <label><input type="checkbox" checked={step.locateMode === 'template_and_ocr' || !!ocr.strictRegion}
+            disabled={step.locateMode === 'template_and_ocr'}
+            onChange={e => update({ ocrTarget: { ...ocr, strictRegion: e.target.checked } })} />{t('仅在框选区域识别，未命中不回退点击')}</label>}
         <label><input type="checkbox" checked={ocr.preferNearest} onChange={e => update({ ocrTarget: { ...ocr, preferNearest: e.target.checked } })} />{t('优先匹配录制区域附近')}</label>
         {ocr.regionHint && <small>{t('录制区域：')}{ocr.regionHint.join(', ')}</small>}
         {!!ocr.contextAnchors.length && <small>{t('周边锚点：{0}', ocr.contextAnchors.join('、'))}</small>}
@@ -294,6 +334,7 @@ export function AutomationWorkflowEditor({ mode, initialWorkflow, busy, error, o
       <div className="workflow-editor-meta">
         <label className="field"><span>{t('执行画面')}</span><select value={draft.surface} onChange={e => patch({ surface: e.target.value as WorkflowSurface })}>
           {WORKFLOW_SURFACES.map(key => <option key={key} value={key}>{t(SURFACE_LABELS[key])}</option>)}</select></label>
+        {draft.surface === 'virtual_screen' && <WorkflowSizeField size={draft} change={patch} original={initialWorkflow} />}
         <label className="field"><span>{t('入口组件（可选）')}</span><input maxLength={512} value={draft.componentName ?? ''} onChange={e => patch({ componentName: e.target.value })} /></label>
         <label className="field"><span>{t('超时接手')}</span><select value={draft.aiRecoveryMode ?? 'off'} onChange={e => patch({ aiRecoveryMode: e.target.value as AutomationWorkflow['aiRecoveryMode'] })}>
           <option value="off">{t('关闭')}</option><option value="manual">{t('暂停等待确认')}</option><option value="auto">{t('自动接手')}</option></select></label>

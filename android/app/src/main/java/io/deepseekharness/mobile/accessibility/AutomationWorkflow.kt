@@ -16,6 +16,7 @@ object AutomationWorkflowLimits {
     const val MAX_DESCRIPTION_CHARS = 500
     const val MAX_TEXT_INPUT_CHARS = 512
     const val MAX_OCR_TEXT_CHARS = 200
+    const val MAX_OCR_ALTERNATIVES = 15
     const val MAX_CONTEXT_ANCHORS = 4
     const val MIN_WAIT_BEFORE_MS = 0
     const val MAX_WAIT_BEFORE_MS = 30_000
@@ -64,6 +65,23 @@ data class AutomationWorkflow(
     // 空值继承工作流设置；关闭运行期授权时必须同时清掉节点覆盖，守护与试执行也不能越权。
     fun hasAiRecovery() = steps.any { it.enabled && (it.aiRecoveryMode ?: aiRecoveryMode) != "off" }
     fun withoutAiRecovery() = copy(aiRecoveryMode = "off", steps = steps.map { it.copy(aiRecoveryMode = null) })
+
+    // 读取旧版配置时仍允许展示和编辑旧语法，运行前才检查安全引擎支持的子集，避免半途执行。
+    internal fun checkExecutionTargets() {
+        if (surface == "virtual_screen" && (screenWidth == 0) != (screenHeight == 0)) {
+            throw AutomationWorkflowException("AUTOMATION_WORKFLOW_SCREEN_MISMATCH", "副屏画布的宽高必须同时指定，或都跟随副屏设置")
+        }
+        for ((index, step) in steps.withIndex()) {
+            if (!step.enabled) continue
+            val target = step.ocrTarget
+            if (step.locateMode == "ocr_only" && target == null) workflowInvalid("第 ${index + 1} 步缺少文字目标")
+            val invalidTarget = target?.matchMode == "regex" && (listOf(target.text) + target.alternatives).any { !WorkflowOcrMatcher.supportsPattern(it) }
+            val invalidExpected = step.expectOcrMatchMode == "regex" && !step.expectOcrText.isNullOrEmpty() &&
+                !WorkflowOcrMatcher.supportsPattern(step.expectOcrText)
+            if (invalidTarget || invalidExpected) throw AutomationWorkflowException("AUTOMATION_WORKFLOW_PATTERN_UNSUPPORTED",
+                "第 ${index + 1} 步正则过于复杂或含不支持的语法，请改用候选文字或简化正则")
+        }
+    }
 
     fun validated(): AutomationWorkflow {
         try {
@@ -129,7 +147,11 @@ private fun WorkflowOcrTarget.toJson() = workflowJson(
     "text" to text, "matchMode" to matchMode, "occurrence" to occurrence, "preferNearest" to preferNearest,
     "regionHint" to regionHint?.let(::JSONArray), "offsetXRatio" to offsetXRatio, "offsetYRatio" to offsetYRatio,
     "contextAnchors" to JSONArray(contextAnchors),
-)
+).apply {
+    // 旧工作流不补写新字段，保留旧版的序列化结果与历史版本。
+    if (strictRegion) put("strictRegion", true)
+    if (alternatives.isNotEmpty()) put("alternatives", JSONArray(alternatives))
+}
 
 internal class WorkflowFields(private val json: JSONObject, private val scope: String, vararg keys: String) {
     init {
@@ -180,7 +202,7 @@ internal class WorkflowFields(private val json: JSONObject, private val scope: S
 }
 
 internal object AutomationWorkflowCodec {
-    private val modes = setOf("ocr_first", "a11y_first", "ocr_only", "a11y_only", "coordinate", "template_only", "template_first")
+    private val modes = setOf("ocr_first", "a11y_first", "ocr_only", "a11y_only", "coordinate", "template_only", "template_first", "template_and_ocr")
     private val actions = setOf("tap", "long_press", "swipe", "set_text", "back", "wait", "launch", "ocr_assert", "do_nothing", "stop_task")
     private val matches = setOf("exact", "contains", "regex")
     private val componentClass = Regex("\\.?[A-Za-z_$][A-Za-z0-9_$]*(?:\\.[A-Za-z_$][A-Za-z0-9_$]*)*")
@@ -229,6 +251,7 @@ internal object AutomationWorkflowCodec {
         val coordinates = fields.obj("coordinates")?.let(::coordinates)
         val template = fields.obj("templateTarget")?.let(WorkflowTemplateTarget::fromJson)
         if (mode.startsWith("template_") && template == null) fields.fail("templateTarget")
+        if (mode == "template_and_ocr" && target?.strictRegion != true) fields.fail("ocrTarget.strictRegion")
         val edges = fields.objects("nextSteps", MAX_STEPS_PER_WORKFLOW) {
             val edge = WorkflowFields(it, "后续节点", "stepId", "jumpBack")
             WorkflowNextEdge(edge.identifier("stepId"), edge.boolean("jumpBack", false))
@@ -262,7 +285,7 @@ internal object AutomationWorkflowCodec {
 
     private fun target(json: JSONObject): WorkflowOcrTarget = with(AutomationWorkflowLimits) {
         val fields = WorkflowFields(json, "ocrTarget", "text", "matchMode", "occurrence", "preferNearest", "regionHint",
-            "offsetXRatio", "offsetYRatio", "contextAnchors")
+            "offsetXRatio", "offsetYRatio", "contextAnchors", "strictRegion", "alternatives")
         val text = fields.string("text", 1, MAX_OCR_TEXT_CHARS)
         val mode = fields.choice("matchMode", matches, "contains")
         if (WorkflowOcrMatcher.normalize(text).isEmpty()) fields.fail("text")
@@ -272,6 +295,16 @@ internal object AutomationWorkflowCodec {
                 if (it[0] > it[2] || it[1] > it[3]) fields.fail("regionHint")
             }
         }
+        val strict = fields.boolean("strictRegion", false)
+        if (strict && (region == null || region[0] >= region[2] || region[1] >= region[3])) fields.fail("regionHint")
+        val alternatives = fields.array("alternatives", 0..MAX_OCR_ALTERNATIVES)?.let { array ->
+            List(array.length()) { index ->
+                val option = (array.opt(index) as? String)?.takeIf { it.length in 1..MAX_OCR_TEXT_CHARS &&
+                    it.none(Char::isISOControl) && WorkflowOcrMatcher.normalize(it).isNotEmpty() } ?: fields.fail("alternatives")
+                validatePattern(mode, option)
+                option
+            }
+        }.orEmpty()
         val anchors = fields.array("contextAnchors", 0..MAX_CONTEXT_ANCHORS)?.let { array ->
             List(array.length()) { index ->
                 (array.opt(index) as? String)?.takeIf { it.length in 1..24 && it.isNotBlank() && it.none(Char::isISOControl) }
@@ -279,7 +312,7 @@ internal object AutomationWorkflowCodec {
             }
         }.orEmpty()
         WorkflowOcrTarget(text, mode, fields.int("occurrence", -1..Int.MAX_VALUE, 0), fields.boolean("preferNearest", true),
-            region, fields.ratio("offsetXRatio", -0.5..0.5) ?: 0.0, fields.ratio("offsetYRatio", -0.5..0.5) ?: 0.0, anchors)
+            region, fields.ratio("offsetXRatio", -0.5..0.5) ?: 0.0, fields.ratio("offsetYRatio", -0.5..0.5) ?: 0.0, anchors, alternatives, strict)
     }
 
     private fun selector(json: JSONObject): WorkflowNodeSelector {
