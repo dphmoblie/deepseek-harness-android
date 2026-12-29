@@ -1,6 +1,7 @@
 package io.deepseekharness.mobile.launcher
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -44,6 +45,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import io.deepseekharness.mobile.R
+import io.deepseekharness.mobile.accessibility.MainScreenTaskPhase
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -84,13 +86,60 @@ private val WHALE_LINES: Map<WhaleMood, List<String>> = mapOf(
 private const val DIZZY_LINE = "呜哇别戳啦，鲸鱼耳朵要晃晕啦 💫"
 
 /**
- * 首页启动台「鲸鱼娘动态徽章」（100% 原生 Compose 还原 WhaleMascot.tsx）：
+ * 首页常驻鲸鱼娘头像五态徽章解析器：
+ * 优先级：戳一戳互动（晕眩 / 干饭思考 / 欢呼） > 主屏无障碍实况阶段 > 本机运行环境生命周期。
+ */
+internal fun resolveWhaleHeroBadgeDrawable(
+    mood: WhaleMood,
+    liveTaskPhase: MainScreenTaskPhase? = null,
+    stopping: Boolean = false,
+    dizzy: Boolean = false,
+    bubbleText: String? = null,
+): Int {
+    if (dizzy) return R.drawable.overlay_whale_alert
+    if (bubbleText != null) {
+        return when {
+            mood == WhaleMood.ERROR -> R.drawable.overlay_whale_alert
+            bubbleText.contains("🍚") || bubbleText.contains("思考") || mood == WhaleMood.BUSY || stopping ->
+                R.drawable.overlay_whale_thinking
+            mood == WhaleMood.RUNNING -> R.drawable.overlay_whale_working
+            else -> R.drawable.overlay_whale_happy
+        }
+    }
+    if (liveTaskPhase != null && liveTaskPhase != MainScreenTaskPhase.IDLE) {
+        return when (liveTaskPhase) {
+            MainScreenTaskPhase.OBSERVING, MainScreenTaskPhase.ACTING -> R.drawable.overlay_whale_working
+            MainScreenTaskPhase.THINKING -> R.drawable.overlay_whale_thinking
+            MainScreenTaskPhase.PAUSED_OR_BLOCKED, MainScreenTaskPhase.FAILED -> R.drawable.overlay_whale_alert
+            MainScreenTaskPhase.COMPLETED -> R.drawable.overlay_whale_happy
+            MainScreenTaskPhase.CANCELLED, MainScreenTaskPhase.IDLE -> R.drawable.overlay_whale_peek
+        }
+    }
+    if (stopping) return R.drawable.overlay_whale_thinking
+    return when (mood) {
+        WhaleMood.IDLE -> R.drawable.overlay_whale_peek
+        WhaleMood.READY -> R.drawable.overlay_whale_happy
+        WhaleMood.BUSY -> R.drawable.overlay_whale_thinking
+        WhaleMood.RUNNING -> R.drawable.overlay_whale_working
+        WhaleMood.ERROR -> R.drawable.overlay_whale_alert
+    }
+}
+
+/**
+ * 首页启动台「鲸鱼娘动态徽章」（100% 原生 Compose 还原 WhaleMascot.tsx 并联动五态徽章）：
  * 所有持续动画全部延后到 graphicsLayer / Canvas 绘制阶段读取，零每帧重组。
  */
 @Composable
-internal fun WhaleHeroBadge(mood: WhaleMood, tr: (String) -> String, modifier: Modifier = Modifier) {
+internal fun WhaleHeroBadge(
+    mood: WhaleMood,
+    tr: (String) -> String,
+    modifier: Modifier = Modifier,
+    liveTaskPhase: MainScreenTaskPhase? = null,
+    stopping: Boolean = false,
+) {
     val palette = LocalDshPalette.current
-    val rich = palette.appearance.richEffects
+    val reducedMotion = LocalDshReducedMotion.current
+    val rich = palette.appearance.richEffects && !reducedMotion
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
@@ -194,7 +243,22 @@ internal fun WhaleHeroBadge(mood: WhaleMood, tr: (String) -> String, modifier: M
         }
     }
 
-    val borderColor = if (mood == WhaleMood.ERROR) palette.redLine else palette.borderColor.copy(alpha = 0.68f)
+    val badgeRes = resolveWhaleHeroBadgeDrawable(
+        mood = mood,
+        liveTaskPhase = liveTaskPhase,
+        stopping = stopping,
+        dizzy = dizzy,
+        bubbleText = bubbleText,
+    )
+    val borderColor = when {
+        mood == WhaleMood.ERROR || dizzy ||
+            liveTaskPhase == MainScreenTaskPhase.PAUSED_OR_BLOCKED ||
+            liveTaskPhase == MainScreenTaskPhase.FAILED -> palette.redLine
+        mood == WhaleMood.RUNNING ||
+            liveTaskPhase == MainScreenTaskPhase.OBSERVING ||
+            liveTaskPhase == MainScreenTaskPhase.ACTING -> palette.accent
+        else -> palette.borderColor.copy(alpha = 0.68f)
+    }
     val emoteGlyph = when {
         !rich || dizzy -> null
         mood == WhaleMood.IDLE -> "Zzz"
@@ -373,12 +437,18 @@ internal fun WhaleHeroBadge(mood: WhaleMood, tr: (String) -> String, modifier: M
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Image(
-                    painter = painterResource(R.drawable.overlay_ball_mark),
-                    contentDescription = null,
-                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(15.dp)),
-                    contentScale = ContentScale.Crop,
-                )
+                Crossfade(
+                    targetState = badgeRes,
+                    animationSpec = tween(durationMillis = if (reducedMotion) 0 else 200, easing = FastOutSlowInEasing),
+                    label = "whaleHeroBadgeCrossfade",
+                ) { targetRes ->
+                    Image(
+                        painter = painterResource(targetRes),
+                        contentDescription = null,
+                        modifier = Modifier.size(60.dp).clip(RoundedCornerShape(16.dp)),
+                        contentScale = ContentScale.Crop,
+                    )
+                }
                 if (rich) {
                     Canvas(Modifier.matchParentSize()) {
                         val x = size.width * sheenProgress.value
@@ -477,6 +547,11 @@ internal fun WhaleStickerCard(
         riceTone -> palette.amberLine
         else -> palette.accentLine
     }
+    val stickerRes = when {
+        errorTone -> R.drawable.overlay_whale_alert
+        riceTone -> R.drawable.overlay_whale_thinking
+        else -> R.drawable.overlay_whale_happy
+    }
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
         Box(
             Modifier
@@ -493,7 +568,7 @@ internal fun WhaleStickerCard(
             contentAlignment = Alignment.Center,
         ) {
             Image(
-                painter = painterResource(R.drawable.overlay_ball_mark),
+                painter = painterResource(stickerRes),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(innerCorner)),
                 contentScale = ContentScale.Crop,
@@ -548,7 +623,7 @@ internal fun WhaleAlertBadge(modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         Image(
-            painter = painterResource(R.drawable.overlay_ball_mark),
+            painter = painterResource(R.drawable.overlay_whale_alert),
             contentDescription = null,
             modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
             contentScale = ContentScale.Crop,
@@ -676,7 +751,7 @@ internal fun WhaleWelcomeChip(label: String, tr: (String) -> String) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Image(
-                painter = painterResource(R.drawable.overlay_ball_mark),
+                painter = painterResource(R.drawable.overlay_whale_happy),
                 contentDescription = null,
                 modifier = Modifier.size(26.dp).clip(CircleShape),
                 contentScale = ContentScale.Crop,

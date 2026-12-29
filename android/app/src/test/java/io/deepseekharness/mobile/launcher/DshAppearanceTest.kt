@@ -1,5 +1,7 @@
 package io.deepseekharness.mobile.launcher
 
+import io.deepseekharness.mobile.R
+import io.deepseekharness.mobile.accessibility.MainScreenTaskPhase
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -95,5 +97,43 @@ class DshAppearanceTest {
         assertEquals(0, off.effectiveBlurDp)
         assertFalse(off.isLiquidGlass)
         assertFalse(off.isGlassActive)
+    }
+
+    @Test fun `首页常驻鲸鱼娘头像按互动实况与运行环境联动五态徽章`() {
+        // 1. 本机运行环境生命周期五态
+        assertEquals(R.drawable.overlay_whale_peek, resolveWhaleHeroBadgeDrawable(WhaleMood.IDLE))
+        assertEquals(R.drawable.overlay_whale_happy, resolveWhaleHeroBadgeDrawable(WhaleMood.READY))
+        assertEquals(R.drawable.overlay_whale_thinking, resolveWhaleHeroBadgeDrawable(WhaleMood.BUSY))
+        assertEquals(R.drawable.overlay_whale_thinking, resolveWhaleHeroBadgeDrawable(WhaleMood.READY, stopping = true))
+        assertEquals(R.drawable.overlay_whale_working, resolveWhaleHeroBadgeDrawable(WhaleMood.RUNNING))
+        assertEquals(R.drawable.overlay_whale_alert, resolveWhaleHeroBadgeDrawable(WhaleMood.ERROR))
+
+        // 2. 主屏无障碍 AI 实况任务阶段覆盖常驻静态态
+        assertEquals(
+            R.drawable.overlay_whale_working,
+            resolveWhaleHeroBadgeDrawable(WhaleMood.READY, liveTaskPhase = MainScreenTaskPhase.ACTING),
+        )
+        assertEquals(
+            R.drawable.overlay_whale_thinking,
+            resolveWhaleHeroBadgeDrawable(WhaleMood.RUNNING, liveTaskPhase = MainScreenTaskPhase.THINKING),
+        )
+        assertEquals(
+            R.drawable.overlay_whale_alert,
+            resolveWhaleHeroBadgeDrawable(WhaleMood.RUNNING, liveTaskPhase = MainScreenTaskPhase.PAUSED_OR_BLOCKED),
+        )
+        assertEquals(
+            R.drawable.overlay_whale_happy,
+            resolveWhaleHeroBadgeDrawable(WhaleMood.RUNNING, liveTaskPhase = MainScreenTaskPhase.COMPLETED),
+        )
+
+        // 3. 戳一戳互动优先级最高（干饭思考 / 戳晕告警 / 欢呼）
+        assertEquals(
+            R.drawable.overlay_whale_thinking,
+            resolveWhaleHeroBadgeDrawable(WhaleMood.READY, bubbleText = "我去吃饭，测完告诉我就行 🍚"),
+        )
+        assertEquals(
+            R.drawable.overlay_whale_alert,
+            resolveWhaleHeroBadgeDrawable(WhaleMood.READY, dizzy = true, bubbleText = "呜哇别戳啦"),
+        )
     }
 }

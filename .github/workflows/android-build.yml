@@ -2,7 +2,7 @@ name: Android CI (build + verify)
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/kt-native-frontend']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -220,7 +220,7 @@ jobs:
           path: /tmp/embedded-runtime
 
       - name: Embed bundled runtime for debug (PR)
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        if: github.event_name == 'pull_request' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref != 'refs/heads/main')
         run: |
           set -euo pipefail
           install -Dm644 /tmp/embedded-runtime/rootfs.bundle android/app/src/main/assets/runtime/rootfs.bundle
@@ -302,7 +302,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk /tmp/release-apks/app-offline-release.apk
 
       - name: Build unsigned debug APK + lint + unit tests + instrumented test APK (PR)
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        if: github.event_name == 'pull_request' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref != 'refs/heads/main')
         working-directory: android
         run: ./gradlew assembleDebug lintDebug lintRelease testDebugUnitTest assembleDebugAndroidTest --no-daemon
 
@@ -319,7 +319,7 @@ jobs:
           python3 scripts/verify-bundle.py --apk /tmp/release-apks/app-offline-release.apk
 
       - name: Verify the unsigned debug APK bundled runtime integrity (PR)
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        if: github.event_name == 'pull_request' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref != 'refs/heads/main')
         run: python3 scripts/verify-bundle.py --apk android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload the launcher and offline APKs
@@ -331,7 +331,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload unsigned debug APK (PR)
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        if: github.event_name == 'pull_request' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref != 'refs/heads/main')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dsh-harness-android-debug-pr

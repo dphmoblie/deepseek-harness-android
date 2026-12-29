@@ -60,6 +60,7 @@ import io.deepseekharness.mobile.*
 import io.deepseekharness.mobile.accessibility.AutomationControlAction
 import io.deepseekharness.mobile.accessibility.AutomationRuntime
 import io.deepseekharness.mobile.accessibility.MainScreenTaskHudPrefs
+import io.deepseekharness.mobile.accessibility.MainScreenTaskPhase
 import io.deepseekharness.mobile.accessibility.MainScreenTaskTracker
 import io.deepseekharness.mobile.runtime.ModelProvider
 import io.deepseekharness.mobile.runtime.PageNetworkAccess
@@ -683,6 +684,7 @@ private fun NativeShell(
                         when (page) {
                             Page.HOME -> HomePanel(
                                 state = state,
+                                liveTaskPhase = liveMainTask.phase.takeIf { liveMainTask.visible && it != MainScreenTaskPhase.IDLE },
                                 tr = tr,
                                 vm = vm,
                                 firstUseCompleted = firstUseCompleted,
@@ -1420,6 +1422,7 @@ private fun errorLabel(code: String): String = when (code) {
 @Composable
 private fun HomePanel(
     state: LauncherState,
+    liveTaskPhase: MainScreenTaskPhase?,
     tr: (String) -> String,
     vm: LauncherViewModel,
     firstUseCompleted: Boolean,
@@ -1504,7 +1507,12 @@ private fun HomePanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            WhaleHeroBadge(mood = whaleMood, tr = tr)
+            WhaleHeroBadge(
+                mood = whaleMood,
+                tr = tr,
+                liveTaskPhase = liveTaskPhase,
+                stopping = stopping,
+            )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(tr(cardTitle), color = palette.cardInk, fontSize = 18.5.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
                 Text(tr(cardHint), color = palette.cardMuted, fontSize = 13.sp, lineHeight = 19.sp)
