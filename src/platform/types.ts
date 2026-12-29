@@ -1967,6 +1967,8 @@ export interface RuntimeWorkspaceFileList {
 export interface AppLanguageState {
   language: Language
   configured: boolean
+  /** 仅在用户明确同意且完成原生引导后，由内部兼容管理页返回。 */
+  nativeTermsVersion?: number
 }
 
 export type AppOrientationMode = 'system' | 'portrait' | 'landscape'

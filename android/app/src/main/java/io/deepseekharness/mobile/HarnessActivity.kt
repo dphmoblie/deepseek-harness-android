@@ -220,12 +220,27 @@ class HarnessActivity : AppCompatActivity() {
             finish()
             return
         }
+        // 通知和悬浮窗也能进入这里；在布局创建 WebView 之前复核当前提供程序。
+        if (!io.deepseekharness.mobile.runtime.renderer.EmbeddedRenderer.supports(access)) {
+            Toast.makeText(this, R.string.renderer_unavailable, Toast.LENGTH_LONG).show()
+            returnToMainActivity()
+            finish()
+            return
+        }
         val runtimeStore = RuntimeStore(this)
         if (runtimeStore.keepScreenAwake()) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
 
-        setContentView(R.layout.activity_harness)
+        try {
+            setContentView(R.layout.activity_harness)
+        } catch (_: android.view.InflateException) {
+            // 提供程序可能在检查和初始化之间被停用，不自动把会话交给外部应用。
+            Toast.makeText(this, R.string.renderer_unavailable, Toast.LENGTH_LONG).show()
+            returnToMainActivity()
+            finish()
+            return
+        }
         AppWindowInsets.apply(this)
         // 会话页让出整条工具栏空间，返回交给系统手势与返回键。
         applyNativeChrome()
@@ -513,7 +528,7 @@ class HarnessActivity : AppCompatActivity() {
             ) { cookieManager.flush() }
         }
         // 与 onCreate 相同：磁盘清理放后台，不占用销毁链路的主线程时间。
-        clearHttpAuthCredentialsAsync()
+        if (::webView.isInitialized) clearHttpAuthCredentialsAsync()
         super.onDestroy()
     }
 

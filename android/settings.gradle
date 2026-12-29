@@ -27,10 +27,15 @@ dependencyResolutionManagement {
 rootProject.name = 'DeepSeekHarnessMobile'
 include ':app'
 
-// `npx cap sync android` regenerates this file after dependencies are installed.
-if (file('capacitor.settings.gradle').exists()) {
-    apply from: 'capacitor.settings.gradle'
-} else {
-    include ':capacitor-android'
-    project(':capacitor-android').projectDir = new File('../node_modules/@capacitor/android/capacitor')
+// 默认构建不加载旧桥生成的脚本。只有明确选择回归构建，才允许旧管理页和依赖进入 APK。
+def nativeFlag = providers.gradleProperty('nativeLauncherOnly').getOrElse('true')
+if (!(nativeFlag in ['true', 'false'])) throw new GradleException('nativeLauncherOnly 只接受 true 或 false')
+gradle.ext.nativeLauncherOnly = nativeFlag == 'true'
+if (!gradle.ext.nativeLauncherOnly) {
+    if (file('capacitor.settings.gradle').exists()) {
+        apply from: 'capacitor.settings.gradle'
+    } else {
+        include ':capacitor-android'
+        project(':capacitor-android').projectDir = new File('../node_modules/@capacitor/android/capacitor')
+    }
 }

@@ -183,122 +183,6 @@ import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import kotlin.concurrent.withLock
 
-internal fun optionalOverlayBallEnabled(data: JSONObject): Boolean? {
-    if (!data.has("overlayBallEnabled")) return null
-    val value = data.opt("overlayBallEnabled")
-    if (value !is Boolean) throw RuntimeFailure("SETTINGS_INVALID", "悬浮球开关格式无效")
-    return value
-}
-
-/**
- * 「打开应用时预启动服务」参数：省略 `null`，显式布尔才算修改。
- *
- * 与悬浮球同一条约定，理由也一样：这个开关是一次显式选择，不能让一次「只带了部分字段」
- * 的保存把它悄悄改成关闭。非布尔直接拒绝，不猜、不转字符串。
- */
-internal fun optionalPrewarmHarness(data: JSONObject): Boolean? {
-    if (!data.has("prewarmHarness")) return null
-    val value = data.opt("prewarmHarness")
-    if (value !is Boolean) throw RuntimeFailure("SETTINGS_INVALID", "预启动设置格式无效")
-    return value
-}
-
-/**
- * 页面网络访问档位：省略 `null`，显式三档之一才算修改。
- *
- * 与悬浮球、预启动同一条约定：一次「只带了部分字段」的保存不能把用户选的档位打回默认。
- * 未知字符串直接拒绝，不猜、不回落 —— 它会决定 WebView 放行哪些地址，静默兜底等于改权限。
- */
-internal fun optionalPageNetworkAccess(data: JSONObject): PageNetworkAccess? {
-    if (!data.has("pageNetworkAccess")) return null
-    val value = data.opt("pageNetworkAccess")
-    if (value !is String) throw RuntimeFailure("SETTINGS_INVALID", "网络访问设置格式无效")
-    return PageNetworkAccess.parse(value) ?: throw RuntimeFailure("SETTINGS_INVALID", "网络访问设置格式无效")
-}
-
-/**
- * 投递区导出的「指定子目录」参数。
- *
- * 省略、`null` 或空白一律等价于「整个工作区」；**非字符串直接拒绝**（不猜、不转字符串）。
- * 路径本身（绝对路径、`..`、`.` 分段、超长、超深）由 `RuntimeMailboxPolicy.normalizeSubdirectory`
- * 统一校验，这里只管类型，避免两套规则漂移。
- */
-internal fun optionalMailboxSubdirectory(data: JSONObject): String? {
-    if (!data.has("subdirectory")) return null
-    val value = data.opt("subdirectory")
-    if (value == null || value == JSONObject.NULL) return null
-    if (value !is String) throw RuntimeFailure("MAILBOX_INPUT_INVALID", "投递区导出目标格式无效")
-    return value
-}
-
-/** 投递区根目录只允许两个固定名称；不把任意路径交给 RuntimeMailbox。 */
-internal fun requiredMailboxRoot(data: JSONObject): String {
-    val value = data.opt("root") as? String
-    if (value != "inbox" && value != "outbox") {
-        throw RuntimeFailure("MAILBOX_ROOT_INVALID", "投递区根目录无效")
-    }
-    return value
-}
-
-/** 可选的 outbox 子目录参数；类型必须是字符串，路径策略由 RuntimeMailbox 统一校验。 */
-internal fun optionalMailboxDirectory(data: JSONObject, key: String): String? {
-    if (!data.has(key)) return null
-    val value = data.opt(key)
-    if (value == null || value == JSONObject.NULL) return null
-    if (value !is String) throw RuntimeFailure("MAILBOX_PATH_INVALID", "投递区目标目录格式无效")
-    return value
-}
-
-/** 可选的共享目录 `guestPath` 参数；用于把工作区导入/导出与共享目录合并到同一套受控入口。 */
-internal fun optionalStorageGuestPath(data: JSONObject): String? {
-    if (!data.has("guestPath")) return null
-    val value = data.opt("guestPath")
-    if (value == null || value == JSONObject.NULL) return null
-    if (value !is String || value.isBlank()) {
-        throw RuntimeFailure(StorageDirCodes.PATH_INVALID, "共享目录访客路径格式无效")
-    }
-    return value
-}
-
-/** 可选的投递区根目录参数；未传时由调用方决定默认根（导入默认 inbox，导出默认 outbox）。 */
-internal fun optionalMailboxRoot(data: JSONObject): String? {
-    if (!data.has("root")) return null
-    val value = data.opt("root")
-    if (value == null || value == JSONObject.NULL) return null
-    if (value !is String || (value != "inbox" && value != "outbox")) {
-        throw RuntimeFailure("MAILBOX_ROOT_INVALID", "投递区根目录无效")
-    }
-    return value
-}
-
-/**
- * 共享目录的 `guestPath` 参数：`/mnt/user/<序号>`（取自 [storageDirsState] 条目里的同名字段）。
- *
- * 这里只拒绝「缺失 / 空白 / 非字符串」，**形态与序号范围由
- * `RuntimeStorageDirsPolicy.guestDirectoryIndex` 统一校验**（白名单里的序号语义、越界判定都只有
- * 那一份）。错误码用共享目录这一族的 `STORAGE_DIR_PATH_INVALID`，并且不带路径。
- */
-internal fun requiredStorageGuestPath(data: JSONObject): String {
-    val value = data.opt("guestPath") as? String
-    if (value.isNullOrBlank()) throw RuntimeFailure(StorageDirCodes.PATH_INVALID, "共享目录访客路径缺失")
-    return value
-}
-
-/**
- * 共享目录的 `subdirectory` 参数：语义与投递区**逐字相同**（省略/空白 = 该目录本身）。
- *
- * 这里只做类型检查；路径规则（绝对路径、`..`、`.` 分段、超长、超深）仍旧只有
- * `RuntimeMailboxPolicy.normalizeSubdirectory` 一份——与投递区共用实现，只有错误码族按链路分开
- * （`MAILBOX_INPUT_INVALID` / `STORAGE_DIR_PATH_INVALID` 都是已发布的契约，不能互换）。
- */
-internal fun optionalStorageSubdirectory(data: JSONObject): String? {
-    if (!data.has("subdirectory")) return null
-    val value = data.opt("subdirectory")
-    if (value == null || value == JSONObject.NULL) return null
-    if (value !is String) throw RuntimeFailure(StorageDirCodes.PATH_INVALID, "存储目录子路径格式无效")
-    return value
-}
-
 /**
  * 无障碍白名单写入的可选「验证密码」参数。
  *
@@ -357,18 +241,6 @@ private fun JSONObject.toJsObject(): JSObject {
     val result = JSObject()
     for (key in keys()) result.put(key, get(key))
     return result
-}
-
-/** 保留旧版重置的顶层状态字段；未尝试备份时不追加回执，也不记快照审计。 */
-internal fun JSObject.withResetAutoSnapshot(
-    outcome: RuntimeAutoSnapshotOutcome?,
-    audit: (RuntimeAutoSnapshotOutcome) -> Unit,
-): JSObject = apply {
-    if (outcome != null) {
-        put("autoSnapshot", outcome.toJs())
-        // 审计只走既有脱敏出口。补读快照统计失败不能把已完成的重置报成失败。
-        runCatching { audit(outcome) }
-    }
 }
 
 /**
@@ -442,7 +314,7 @@ class MobileRuntimePlugin : Plugin() {
         }
     }
     private val companionWorker by companionWorkerDelegate
-    private val companionOperations = Any()
+    private val companionOperations = io.deepseekharness.mobile.launcher.PairingOperations.lock
 
     /**
      * 进行中的系统身份确认（`resetAccessibilityPasswordWithBiometric`）。
@@ -474,7 +346,7 @@ class MobileRuntimePlugin : Plugin() {
         // 更新链路的保序锁：频道切换、版本检查、下载、安装之间必须串行；
         // 但慢网检查/下载是长操作，不能占用运行时启停的 auditedOperationLock——
         // 否则用户在更新中途想重启运行时会被锁住。两把锁分离互不影响。
-        private val appUpdateOperationLock = ReentrantLock()
+        private val appUpdateOperationLock = io.deepseekharness.mobile.runtime.AppUpdateOperations.lock
         // WebView 超时不会取消原生请求，串行执行避免重试与旧写入交错。
         private val overlayBallOperationLock = ReentrantLock(true)
 
@@ -536,6 +408,9 @@ class MobileRuntimePlugin : Plugin() {
             JSObject().apply {
                 put("language", saved ?: AppLanguage.current(context))
                 put("configured", saved != null)
+                if (activity is LegacyManagementActivity) {
+                    io.deepseekharness.mobile.launcher.LauncherConsent.approvedVersion(context)?.let { put("nativeTermsVersion", it) }
+                }
             }
         }
     }
@@ -992,13 +867,13 @@ class MobileRuntimePlugin : Plugin() {
             }
             audited(event) {
                 // 来源地址只在这一次调用里透传，既不进审计也不出现在返回值中。
-                controller.managePlugins(
+                JSObject.fromJSONObject(controller.managePlugins(
                     operation,
                     call.getString("id"),
                     call.getBoolean("enabled"),
                     call.getString("childId"),
                     call.getString("source"),
-                )
+                ))
             }
         }
     }
@@ -1558,6 +1433,7 @@ class MobileRuntimePlugin : Plugin() {
             // access 阶段只读；真正授权放在 HarnessOpenRequests 的最终派发门内，
             // 这样取消/超时不会先把旧凭据发布到 AppAuthenticationState。
             harnessOpenRequests.launch(request, controller::openHarnessAccess) { access ->
+                io.deepseekharness.mobile.runtime.renderer.EmbeddedRenderer.requireSupport(access)
                 var authorization: AppAuthenticationState.HarnessAuthorization? = null
                 try {
                     ensurePluginActive()
@@ -2010,7 +1886,7 @@ class MobileRuntimePlugin : Plugin() {
     fun sessionList(call: PluginCall) {
         // SessionCatalog 会准备访客脚本并启动 PRoot 探测；必须与运行时启停/重置共用同一把锁，
         // 否则启动同时读列表会读到正在替换的 currentRoot 配置。
-        execute(call) { controller.withLifecycleLock { sessionCatalog.list() } }
+        execute(call) { controller.withLifecycleLock { sessionCatalog.list().toJsObject() } }
     }
 
     /** 仅查询用户选定的会话，回传投递目录内相对路径。访客探测与运行时安装、切换互斥。 */
@@ -2018,7 +1894,7 @@ class MobileRuntimePlugin : Plugin() {
     fun listMailboxSessionFiles(call: PluginCall) {
         execute(call) {
             val sessionId = call.data.opt("sessionId") as? String
-            controller.withFilesOperation { sessionCatalog.listMailboxFiles(sessionId) }
+            controller.withFilesOperation { sessionCatalog.listMailboxFiles(sessionId).toJsObject() }
         }
     }
 
@@ -2228,7 +2104,7 @@ class MobileRuntimePlugin : Plugin() {
      * 自检也不会与安装、重置或 Harness 启停并发。
      */
     private fun requireSelfCheck(operation: String): JSObject {
-        if (this::controller.isInitialized) return controller.runRuntimeSelfCheck(operation)
+        if (this::controller.isInitialized) return JSObject.fromJSONObject(controller.runRuntimeSelfCheck(operation))
         throw RuntimeFailure("RUNTIME_CLOSED", "本机运行时正在关闭")
     }
 
@@ -3701,27 +3577,7 @@ class MobileRuntimePlugin : Plugin() {
             val action = AutomationControlPolicy.actionFromName(raw)
                 ?: throw RuntimeFailure("ACCESSIBILITY_CONFIG_INVALID", "未知的自动化操作：$raw")
             audited(AuditEvent.ACCESSIBILITY_CONFIG) {
-                if (action == AutomationControlAction.START || action == AutomationControlAction.RESUME) {
-                    AutomationControlStore.acknowledge(context, call.data.opt("disclaimerVersion"))
-                }
-                // 服务连着就让服务改（它还要同步会话开关与内存缓存）；没连上就直接落盘——同一份偏好文件。
-                try {
-                    DeepSeekAccessibilityService.current()?.applyAutomationRuntime(action)
-                        ?: AutomationControlStore.apply(context, action)
-                } finally {
-                    when (action) {
-                        AutomationControlAction.EMERGENCY_STOP -> {
-                            WorkflowDraftRelay.cancel()
-                            AutomationWorkflowRunner.stop()
-                            VirtualScreenWorkflowRecorder.discardCurrent()
-                        }
-                        AutomationControlAction.PAUSE -> {
-                            WorkflowDraftRelay.cancel()
-                            AutomationWorkflowRunner.pause()
-                        }
-                        else -> Unit
-                    }
-                }
+                io.deepseekharness.mobile.accessibility.UserAutomationControl.change(context, action, call.data.opt("disclaimerVersion"))
                 // 审计只记「哪个动作被按下」这个受控码，不带包名、不带界面内容。
                 recordAudit(
                     AuditEvent.ACCESSIBILITY_CONFIG,
@@ -4072,6 +3928,185 @@ class MobileRuntimePlugin : Plugin() {
     }
 
     @PluginMethod
+    fun listMaaPackages(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val packages = io.deepseekharness.mobile.accessibility.MaaResourcePackageStore(context.filesDir).list()
+            JSObject().put("packages", packages)
+        }
+    }
+
+    @PluginMethod
+    fun getMaaPackageDetail(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            try {
+                val id = workflowString(call, "packageId", 64) ?: workflowInvalid("packageId")
+                val task = workflowString(call, "task", 200)
+                val draft = call.data.optJSONObject("state")
+                jsObject(io.deepseekharness.mobile.accessibility.MaaResourcePackageStore(context.filesDir).detail(id, task, draft))
+            } catch (failure: AutomationWorkflowException) {
+                throw failure
+            } catch (error: Throwable) {
+                android.util.Log.w("dsh-maa", "getMaaPackageDetail failed", error)
+                val reason = "${error.javaClass.simpleName}: ${error.message.orEmpty().take(120)}".trimEnd(':', ' ')
+                throw AutomationWorkflowException("MAA_DETAIL_FAILED", "读取配置包详情失败：$reason")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun saveMaaPackageState(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val id = workflowString(call, "packageId", 64) ?: workflowInvalid("packageId")
+            val draft = if (call.data.optBoolean("reset", false)) null else call.data.optJSONObject("state")
+            jsObject(io.deepseekharness.mobile.accessibility.MaaResourcePackageStore(context.filesDir).save(id, draft))
+        }
+    }
+
+    @PluginMethod
+    fun deleteMaaPackage(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val id = workflowString(call, "packageId", 64) ?: workflowInvalid("packageId")
+            io.deepseekharness.mobile.accessibility.MaaResourcePackageStore(context.filesDir).delete(id)
+            JSObject().put("deleted", true)
+        }
+    }
+
+    @PluginMethod
+    fun importMaaPackageZip(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            try {
+                val base64 = call.data.optString("zipBase64")
+                if (base64.isBlank()) workflowInvalid("zipBase64")
+                val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+                val summary = io.deepseekharness.mobile.accessibility.MaaResourcePackageStore(context.filesDir)
+                    .importZip(bytes.inputStream())
+                jsObject(summary)
+            } catch (failure: AutomationWorkflowException) {
+                throw failure
+            } catch (error: Throwable) {
+                android.util.Log.w("dsh-maa", "importMaaPackageZip failed", error)
+                val reason = "${error.javaClass.simpleName}: ${error.message.orEmpty().take(120)}".trimEnd(':', ' ')
+                throw AutomationWorkflowException("MAA_IMPORT_FAILED", "配置包导入失败：$reason")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun importMaaPackageInbox(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            try {
+                val summary = io.deepseekharness.mobile.accessibility.MaaResourcePackageStore(context.filesDir)
+                    .importInboxZip(context.filesDir)
+                jsObject(summary)
+            } catch (failure: AutomationWorkflowException) {
+                throw failure
+            } catch (error: Throwable) {
+                android.util.Log.w("dsh-maa", "importMaaPackageInbox failed", error)
+                val reason = "${error.javaClass.simpleName}: ${error.message.orEmpty().take(120)}".trimEnd(':', ' ')
+                throw AutomationWorkflowException("MAA_IMPORT_FAILED", "配置包导入失败：$reason")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun runMaaTask(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val id = workflowString(call, "packageId", 64) ?: workflowInvalid("packageId")
+            val task = workflowString(call, "task", 200)
+            val mode = if (call.data.optString("mode") == "single_app") "single_app" else "single_task"
+            jsObject(
+                io.deepseekharness.mobile.accessibility.MaaAutomationRunner.startSingle(
+                    context = context,
+                    packageId = id,
+                    taskName = task,
+                    mode = mode,
+                    showOverlay = workflowBoolean(call, "showOverlay", true),
+                    forceSwitch = workflowBoolean(call, "forceSwitch", false),
+                    recoverySessionId = workflowRecoverySession(call),
+                ),
+            )
+        }
+    }
+
+    @PluginMethod
+    fun preflightMultiAppBatch(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val items = parseBatchItems(call.data.optJSONArray("items"))
+            val resolved = io.deepseekharness.mobile.accessibility.MaaAutomationRunner.resolveBatchItems(context, items)
+            jsObject(io.deepseekharness.mobile.accessibility.MaaAutomationRunner.preflightBatch(context, resolved).toJson())
+        }
+    }
+
+    @PluginMethod
+    fun runMultiAppBatch(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val items = parseBatchItems(call.data.optJSONArray("items"))
+            val policy = io.deepseekharness.mobile.accessibility.AutomationFallbackPolicy.fromJson(call.data.optJSONObject("policy"))
+            jsObject(
+                io.deepseekharness.mobile.accessibility.MaaAutomationRunner.startBatch(
+                    context = context,
+                    rawItems = items,
+                    policy = policy,
+                    showOverlay = workflowBoolean(call, "showOverlay", true),
+                    recoverySessionId = workflowRecoverySession(call),
+                ),
+            )
+        }
+    }
+
+    @PluginMethod
+    fun pauseMaaAutomation(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(io.deepseekharness.mobile.accessibility.MaaAutomationRunner.pause()) }
+    }
+
+    @PluginMethod
+    fun resumeMaaAutomation(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(io.deepseekharness.mobile.accessibility.MaaAutomationRunner.resume()) }
+    }
+
+    @PluginMethod
+    fun stopMaaAutomation(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(io.deepseekharness.mobile.accessibility.MaaAutomationRunner.stop()) }
+    }
+
+    @PluginMethod
+    fun skipMaaAutomation(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(io.deepseekharness.mobile.accessibility.MaaAutomationRunner.skipCurrent()) }
+    }
+
+    @PluginMethod
+    fun getMaaRunState(call: PluginCall) {
+        executeWithoutRuntime(call) { jsObject(io.deepseekharness.mobile.accessibility.MaaAutomationRunner.snapshotJson()) }
+    }
+
+    @PluginMethod
+    fun listMaaRunHistory(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val packageId = workflowString(call, "packageId", 64)
+            val limit = call.data.optInt("limit", 50).coerceIn(1, 200)
+            jsObject(io.deepseekharness.mobile.accessibility.MaaAutomationRunner.history(context, packageId, limit))
+        }
+    }
+
+    @PluginMethod
+    fun getMaaRunHistory(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val runId = workflowString(call, "runId", 64) ?: workflowInvalid("runId")
+            val limit = call.data.optInt("limit", 4000).coerceIn(1, 20_000)
+            jsObject(io.deepseekharness.mobile.accessibility.MaaAutomationRunner.historyDetail(context, runId, limit))
+        }
+    }
+
+    @PluginMethod
+    fun getMaaFailureFrame(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val runId = workflowString(call, "runId", 64) ?: workflowInvalid("runId")
+            val index = call.data.optInt("index", -1)
+            jsObject(io.deepseekharness.mobile.accessibility.MaaAutomationRunner.failureFrame(context, runId, index))
+        }
+    }
+
+    @PluginMethod
     fun setVirtualScreenSurfaceHost(call: PluginCall) {
         executeWithoutRuntime(call) {
             val hostName = call.data.optString("host", "inline")
@@ -4108,6 +4143,38 @@ class MobileRuntimePlugin : Plugin() {
                 .put("host", transition.host.wire)
                 .put("pauseInlinePreview", transition.pauseInlinePreview)
                 .put("overlayVisible", VirtualScreenService.current?.isOverlayVisible() == true)
+        }
+    }
+
+    @PluginMethod
+    fun checkVirtualScreenConflict(call: PluginCall) {
+        executeWithoutRuntime(call) {
+            val requested = requiredAutomationPackage(call)
+            val state = VirtualScreenService.current?.state()
+            val conflict = io.deepseekharness.mobile.accessibility.detectVirtualScreenConflict(
+                active = state?.optBoolean("active") == true,
+                occupyingPackage = state?.optString("targetPackage", state.optString("packageName")),
+                width = state?.optInt("width") ?: 0,
+                height = state?.optInt("height") ?: 0,
+                requestedPackage = requested,
+                forceSwitch = false,
+            )
+            JSObject().put("conflict", conflict?.toJson() ?: JSONObject.NULL)
+        }
+    }
+
+    private fun parseBatchItems(arr: JSONArray?): List<io.deepseekharness.mobile.accessibility.MultiAppBatchItem> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { idx ->
+            val obj = arr.optJSONObject(idx) ?: workflowInvalid("batch[$idx]")
+            io.deepseekharness.mobile.accessibility.MultiAppBatchItem(
+                packageName = obj.optString("packageName"),
+                kind = if (obj.optString("kind") == "maa") "maa" else "native",
+                packageId = obj.optString("packageId").takeIf { it.isNotBlank() },
+                surface = obj.optString("surface", "virtual_screen"),
+                width = obj.optInt("width", 1280),
+                height = obj.optInt("height", 720),
+            )
         }
     }
 
@@ -6204,15 +6271,4 @@ class MobileRuntimePlugin : Plugin() {
             .put("categories", cats)
     }
 
-}
-
-internal fun dispatchTerminalOutput(
-    sessionId: String,
-    dataBase64: String,
-    suppressPublicOutput: Boolean,
-    onDeviceCommandOutput: (sessionId: String, dataBase64: String) -> Unit,
-    onPublicOutput: (sessionId: String, dataBase64: String) -> Unit,
-) {
-    onDeviceCommandOutput(sessionId, dataBase64)
-    if (!suppressPublicOutput) onPublicOutput(sessionId, dataBase64)
 }

@@ -344,6 +344,10 @@ internal object HarnessThemeBridge {
         )
 
     /** 控件透明度：老版本没有这个键，读默认 100，外观与升级前一致。 */
+    internal fun surfaceOpacity(context: Context): Int = try {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_OPACITY, 100).coerceIn(0, 100)
+    } catch (_: Exception) { 100 }
+
     fun controlOpacity(context: Context): Int = try {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_CONTROL_OPACITY, 100).coerceIn(40, 100)
     } catch (_: Exception) {

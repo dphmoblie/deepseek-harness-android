@@ -1,8 +1,11 @@
 plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
 }
 
+// 过渡期提供不装载旧管理页的纯原生构建；常规构建仍保留尚未迁移的高级功能。
+def nativeLauncherOnly = gradle.ext.nativeLauncherOnly
 def envBuildValue = { String name ->
     def value = System.getenv(name) ?: ''
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
@@ -63,6 +66,17 @@ def loadTeamSigning() {
 def teamSigning = loadTeamSigning()
 
 def appSourceRoot = rootProject.projectDir.parentFile.canonicalFile
+// 原生入口只使用静态字符串资源，不依赖网页打包或启动浏览器。
+def nativeLauncherAssets = layout.buildDirectory.dir('generated/assets/nativeLauncher')
+def generateLauncherLocales = tasks.register('generateLauncherLocales', Exec) {
+    workingDir(appSourceRoot)
+    inputs.files(new File(appSourceRoot, 'scripts/generate-launcher-locales.mjs'),
+        new File(appSourceRoot, 'src/locales'), file('src/main/assets/launcher'), file('src/main/launcher-locales'),
+        file('src/main/java/io/deepseekharness/mobile/launcher'),
+        file('src/main/java/io/deepseekharness/mobile/shizuku/HighRiskPermissionPolicy.kt'))
+    outputs.dir(nativeLauncherAssets)
+    commandLine('node', 'scripts/generate-launcher-locales.mjs')
+}
 def legalAssetSources = [
     'legal/LICENSE'                             : new File(appSourceRoot, 'LICENSE'),
     'legal/THIRD_PARTY_NOTICES.md'              : new File(appSourceRoot, 'THIRD_PARTY_NOTICES.md'),
@@ -299,6 +313,7 @@ android {
             versionNameSuffix appVersionSuffix
         }
 
+        buildConfigField 'boolean', 'LEGACY_MANAGEMENT', (!nativeLauncherOnly).toString()
         buildConfigField 'String', 'DEFAULT_MANIFEST_URL', envBuildValue('DSH_RUNTIME_MANIFEST_URL')
         buildConfigField 'String', 'DEFAULT_MANIFEST_SHA256', envBuildValue('DSH_RUNTIME_MANIFEST_SHA256')
         buildConfigField 'String', 'RUNTIME_DISTRIBUTION', '"' + runtimeDistribution + '"'
@@ -319,11 +334,21 @@ android {
 
     buildFeatures {
         aidl true
+        compose true
         buildConfig true
     }
 
+    if (nativeLauncherOnly) {
+        // 不改写 cap sync 生成的目录；打包时只排除旧启动器资源，保留运行时、认证预载和许可证。
+        androidResources.ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~:public:capacitor.config.json:capacitor.plugins.json'
+    }
     sourceSets {
+        if (!nativeLauncherOnly) {
+            debug.manifest.srcFile 'src/compat/AndroidManifest.xml'
+            release.manifest.srcFile 'src/compat/AndroidManifest.xml'
+        }
         main {
+            assets.srcDir(nativeLauncherAssets)
             assets.srcDir(generatedLegalAssetsDirectory)
             assets.srcDir(generatedAuthPreloadAssetsDirectory)
             assets.srcDir(generatedDshAppBootPatchAssetsDirectory)
@@ -412,6 +437,7 @@ kotlin {
 }
 
 tasks.named('preBuild').configure {
+    dependsOn(generateLauncherLocales)
     dependsOn(generateLegalAssets, generateAuthPreloadAsset, generateTurnSignalAsset)
     dependsOn(generateDevicePluginAssets, generateDshAppBootPatchAsset)
 }
@@ -436,8 +462,18 @@ dependencies {
     implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
     implementation 'com.google.re2j:re2j:1.9'
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
-    implementation project(':capacitor-android')
+    if (!nativeLauncherOnly) implementation project(':capacitor-android')
     implementation 'androidx.activity:activity-ktx:1.10.1'
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.8.7'
+    implementation platform('androidx.compose:compose-bom:2025.12.01')
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-core'
+    implementation 'io.github.kyant0:backdrop:1.0.4'
+    androidTestImplementation platform('androidx.compose:compose-bom:2025.12.01')
+    androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
+    debugImplementation 'androidx.compose.ui:ui-test-manifest'
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.core:core-ktx:1.15.0'
     // WebView 兼容补丁的 document-start 注入（WebViewCompat.addDocumentStartJavaScript）。
@@ -461,6 +497,20 @@ dependencies {
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.1'
 }
 
+// Windows 用户名或路径含 `\u` 时，aidl.exe 35.0.0 回显的 `* Using:` 注释会触发 javac 非法 Unicode 转义。
+tasks.withType(com.android.build.gradle.tasks.AidlCompile).configureEach {
+    doLast {
+        def outDir = sourceOutputDir.get().asFile
+        if (!outDir.isDirectory()) return
+        outDir.eachFileRecurse(groovy.io.FileType.FILES) { file ->
+            if (!file.name.endsWith('.java')) return
+            def text = file.getText('UTF-8')
+            def fixed = text.replaceAll(/(?m)^(\s*\*\s*Using:.*)$/) { m -> m[1].replace('\\', '/') }
+            if (fixed != text) file.setText(fixed, 'UTF-8')
+        }
+    }
+}
+
 /*
  * 仪器测试的资源合并与 lint 分析都读取官方前端夹具目录，显式声明生成顺序。
  */
@@ -469,6 +519,11 @@ tasks.matching {
 }.configureEach {
     dependsOn(syncHarnessWebFixture)
 }
-if (file('capacitor.build.gradle').exists()) {
+if (nativeLauncherOnly) {
+    tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach {
+        exclude('**/LegacyManagementActivity.kt', '**/BridgePayloads.kt', '**/MobileRuntimePlugin.kt')
+    }
+}
+if (!nativeLauncherOnly && file('capacitor.build.gradle').exists()) {
     apply from: 'capacitor.build.gradle'
 }

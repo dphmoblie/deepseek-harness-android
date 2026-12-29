@@ -46,7 +46,18 @@ class PreserveStore(
         val report: RuntimePreservePolicy.ReportSummary?,
     )
 
-    data class State(val pending: List<Pending>)
+    data class State(val pending: List<Pending>) {
+        fun summaries() = pending.map { Stamp(it.id, it.updatedAtMillis, it.bytes, it.items.size) }
+
+        /** 原生确认框不接收路径或清单，实际修改前在同一个操作锁里比对一次。 */
+        fun requireCurrent(expected: Stamp) {
+            if (summaries().singleOrNull { it.id == expected.id } != expected) {
+                throw RuntimeFailure("PRESERVE_CHANGED", "暂存数据已变更，请刷新")
+            }
+        }
+    }
+
+    data class Stamp(val id: String, val updatedAtMillis: Long, val bytes: Long, val itemCount: Int)
 
     /** 取回结果：落到工作区 `recovered/<id>/` 下的副本。 */
     data class Recovered(

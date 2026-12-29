@@ -71,6 +71,7 @@ internal object AutomationWorkflowRunner {
     private class Run(val app: Context, val plan: WorkflowQueuePlan, val startFromStepIndex: Int, val recoverySessionId: String?) {
         var notifiedRecovery: String? = null
         val runId = java.util.UUID.randomUUID().toString()
+        val history = WorkflowRunHistoryStore(app.filesDir)
         val startedAtMs = System.currentTimeMillis()
         val control = WorkflowExecutionControl()
         val outcomes = linkedMapOf<Int, WorkflowStepOutcome>()
@@ -87,22 +88,26 @@ internal object AutomationWorkflowRunner {
     private var current: Run? = null
     private var canvas: WorkflowExecutionControl? = null
 
-    fun isRunning() = synchronized(workflowActivityLock) { WorkflowDraftRelay.isBusy() || canvas != null || current?.let { it.result == null } == true }
+    fun isRunning() = synchronized(workflowActivityLock) { WorkflowDraftRelay.isBusy() || canvas != null || current?.let { it.result == null } == true || MaaAutomationRunner.isRunning() }
 
     fun start(context: Context, workflowId: String, showOverlay: Boolean = false, startFromStepIndex: Int = 0,
-              external: Boolean = false, recoverySessionId: String? = null) =
-        begin(context, workflowId, null, showOverlay, startFromStepIndex, external, recoverySessionId)
+              external: Boolean = false, recoverySessionId: String? = null, expectedRevision: String? = null) =
+        begin(context, workflowId, null, showOverlay, startFromStepIndex, external, recoverySessionId, expectedRevision)
 
     fun startQueue(context: Context, packageName: String, showOverlay: Boolean = false, external: Boolean = false, recoverySessionId: String? = null) =
         begin(context, null, packageName, showOverlay, 0, external, recoverySessionId)
 
-    private fun begin(context: Context, id: String?, pkg: String?, overlay: Boolean, start: Int, external: Boolean, recoverySessionId: String?): JSONObject =
+    private fun begin(context: Context, id: String?, pkg: String?, overlay: Boolean, start: Int, external: Boolean, recoverySessionId: String?, expectedRevision: String? = null): JSONObject =
         synchronized(workflowActivityLock) {
             if (isRunning() || VirtualScreenWorkflowRecorder.isBusy()) workflowBusy()
             val app = context.applicationContext
             val store = AutomationWorkflowPreferences.from(app)
             val plan = synchronized(AutomationWorkflowStore.lock) {
                 val snapshot = WorkflowQueuePlan.load(store, id, pkg, external)
+                // 必须在取执行计划的同一把锁内复核用户刚确认的版本，避免检查后仍被替换。
+                if (expectedRevision != null && snapshot.first.revision != expectedRevision) {
+                    throw AutomationWorkflowException("WORKFLOW_CHANGED", "工作流已变更，请刷新")
+                }
                 if (start !in snapshot.first.steps.indices) workflowInvalid("运行起点")
                 requireWorkflowAccess(app, snapshot.first.packageName)
                 WorkflowFiles.pinned.addAll(snapshot.all.flatMap { it.imageNames() })
@@ -113,6 +118,19 @@ internal object AutomationWorkflowRunner {
                 plan.config?.harnessCallable != false) flow else flow.withoutAiRecovery()
             val run = Run(app, plan.copy(items = plan.items.map(::local), homing = plan.homing?.let(::local)), start, recoverySessionId)
             current = run
+            runCatching {
+                run.history.begin(run.runId, workflowJson(
+                    "source" to "native_workflow",
+                    "mode" to if (plan.config != null) "workflow_queue" else "workflow",
+                    "status" to "running",
+                    "startedAtMs" to run.startedAtMs,
+                    "packageName" to plan.first.packageName,
+                    "taskName" to plan.first.name,
+                    "taskIndex" to 0,
+                    "taskTotal" to plan.items.size,
+                    "workflowId" to plan.first.id,
+                ))
+            }
             run.control.onRecovered = { step ->
                 synchronized(workflowActivityLock) { run.recovered[run.item.id to step] = run.item.revision }
             }
@@ -133,10 +151,51 @@ internal object AutomationWorkflowRunner {
                         run.homing = home
                         run.outcomes.clear()
                     }
+                    if (flow.surface == "main_screen") {
+                        MainScreenTaskTracker.onMainScreenWorkflowUpdated(
+                            run.app, "running", 0, flow.steps.size, SystemClock.elapsedRealtime(),
+                        )
+                    }
+                    runCatching {
+                        run.history.update(run.runId, workflowJson(
+                            "taskName" to flow.name, "taskIndex" to index, "taskTotal" to run.plan.items.size,
+                        ))
+                        run.history.append(run.runId, workflowJson(
+                            "atMs" to System.currentTimeMillis(),
+                            "task" to flow.name,
+                            "node" to flow.id,
+                            "event" to if (home) "ENTER_HOMING" else "ENTER_WORKFLOW",
+                            "tier" to "",
+                            "detail" to flow.revision,
+                            "score" to null,
+                        ))
+                    }
                 }, outcome = { step ->
                     synchronized(workflowActivityLock) {
                         run.outcomes.remove(step.stepIndex)
                         run.outcomes[step.stepIndex] = step
+                    }
+                    if (run.item.surface == "main_screen") {
+                        MainScreenTaskTracker.onMainScreenWorkflowUpdated(
+                            context = run.app,
+                            status = if (run.control.recovery != null) "waiting_ai" else if (run.control.paused) "paused" else "running",
+                            stepDone = (step.stepIndex + 1).coerceAtLeast(0),
+                            stepTotal = run.item.steps.size,
+                            nowElapsedMs = MainScreenTaskTracker.safeElapsedRealtimeMs(),
+                            tapX = step.resolvedX,
+                            tapY = step.resolvedY,
+                        )
+                    }
+                    runCatching {
+                        run.history.append(run.runId, workflowJson(
+                            "atMs" to System.currentTimeMillis(),
+                            "task" to run.item.name,
+                            "node" to step.stepId,
+                            "event" to step.status,
+                            "tier" to "",
+                            "detail" to (step.errorCode ?: step.matchedBy ?: ""),
+                            "score" to null,
+                        ))
                     }
                 }, finished = { flow, status ->
                     if (!runCatching { AutomationWorkflowStore.updateRunOutcome(store, flow.id, status.status, System.currentTimeMillis()) }
@@ -163,6 +222,31 @@ internal object AutomationWorkflowRunner {
                 errorCode = "AUTOMATION_WORKFLOW_STORAGE_FAILED", errorMessage = "无法保存工作流运行结果",
             ) else result
         }
+        val finished = run.result ?: result
+        if (run.item.surface == "main_screen") {
+            MainScreenTaskTracker.onMainScreenWorkflowUpdated(
+                context = run.app,
+                status = finished.status,
+                stepDone = run.outcomes.size,
+                stepTotal = run.item.steps.size,
+                nowElapsedMs = MainScreenTaskTracker.safeElapsedRealtimeMs(),
+                errorCode = finished.errorCode,
+            )
+        }
+        runCatching {
+            run.history.finish(
+                runId = run.runId,
+                status = finished.status,
+                errorCode = finished.errorCode,
+                errorMessage = finished.errorMessage,
+                updated = workflowJson(
+                    "taskName" to run.item.name,
+                    "taskIndex" to run.index,
+                    "taskTotal" to run.plan.items.size,
+                ),
+                finishedAtMs = run.finishedAtMs ?: System.currentTimeMillis(),
+            )
+        }
     }
 
     fun <T> canvasAction(app: Context, pkg: String, action: (WorkflowExecutionControl) -> T): T {
@@ -177,11 +261,25 @@ internal object AutomationWorkflowRunner {
     fun pause() = synchronized(workflowActivityLock) {
         // 画布没有单独的恢复句柄；暂停时取消单步，不能让其永久占住运行闸门。
         canvas?.stop()
-        current?.takeIf { it.result == null }?.control?.pause()
+        current?.takeIf { it.result == null }?.let { activeRun ->
+            activeRun.control.pause()
+            if (activeRun.item.surface == "main_screen") {
+                MainScreenTaskTracker.onMainScreenWorkflowUpdated(
+                    activeRun.app, "paused", activeRun.outcomes.size, activeRun.item.steps.size, MainScreenTaskTracker.safeElapsedRealtimeMs(),
+                )
+            }
+        }
         snapshotJson()
     }
     fun resume() = change {
-        current?.takeIf { run -> run.result == null }?.let { run -> requireWorkflowAccess(run.app, run.item.packageName) }
+        current?.takeIf { run -> run.result == null }?.let { run ->
+            requireWorkflowAccess(run.app, run.item.packageName)
+            if (run.item.surface == "main_screen") {
+                MainScreenTaskTracker.onMainScreenWorkflowUpdated(
+                    run.app, "running", run.outcomes.size, run.item.steps.size, MainScreenTaskTracker.safeElapsedRealtimeMs(),
+                )
+            }
+        }
         it.resume()
     }
     fun stop() = change { it.stop() }
@@ -419,7 +517,7 @@ internal class AndroidWorkflowHost(
             }
         }
         if (bytes == null) {
-            runCatching { android.util.Log.i("WorkflowRunner", "event=FRAME_NULL reason=$lastError") }
+            runCatching { android.util.Log.i("MaaAutomation", "event=FRAME_NULL reason=$lastError") }
             return null
         }
         if (!virtualWindowAllowed(session)) return null

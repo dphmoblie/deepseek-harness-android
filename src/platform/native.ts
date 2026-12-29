@@ -215,7 +215,7 @@ interface NativeRuntimePlugin {
   managePlugins(options: PluginRequest): Promise<PluginCatalog>
   setAppLanguage(options: { language: Language }): Promise<void>
   /** 读回原生保存的应用语言；`configured` 区分「选过」与「回落值」。 */
-  getAppLanguage(): Promise<{ language: string, configured: boolean }>
+  getAppLanguage(): Promise<{ language: string, configured: boolean, nativeTermsVersion?: number }>
   /** 退出应用（结束并移除当前任务），用于首次免责条款不同意退出。 */
   exitApp(): Promise<void>
   /** 同步主题模式给原生，由原生把它落到状态栏（登记册 5.4）。 */
@@ -636,6 +636,8 @@ function createNativeBridge(): RuntimeBridge {
       // 桥上的值一律当不可信输入：非法语言按「没选过」处理，让门禁照常询问。
       language: isLanguage(value.language) ? value.language : 'zh-CN',
       configured: value.configured === true,
+      ...(value.configured === true && isLanguage(value.language) && Number.isSafeInteger(value.nativeTermsVersion)
+        ? { nativeTermsVersion: value.nativeTermsVersion } : {}),
     })),
     exitApp: () => NativeRuntime.exitApp(),
     setAppTheme: mode => {

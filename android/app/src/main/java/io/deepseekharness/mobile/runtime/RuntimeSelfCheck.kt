@@ -4,12 +4,11 @@ import android.content.Context
 import android.os.StatFs
 import android.provider.Settings
 import android.system.Os
-import android.webkit.WebView
-import com.getcapacitor.JSArray
-import com.getcapacitor.JSObject
+import io.deepseekharness.mobile.runtime.renderer.EmbeddedRenderer
 import io.deepseekharness.mobile.accessibility.DeepSeekAccessibilityService
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
@@ -54,7 +53,7 @@ class RuntimeSelfCheck(
      * `check` 只读；`repair` 只补可执行位与创建附件目录（**不动插件链接、无障碍与权限**）。
      * 运行时未安装时直接报 `RUNTIME_NOT_INSTALLED`，不去猜一份不存在的根目录。
      */
-    fun run(operation: String): JSObject {
+    fun run(operation: String): JSONObject {
         val selected = RuntimeSelfCheckPolicy.operation(operation)
             ?: throw RuntimeFailure("SELF_CHECK_INPUT_INVALID", "自检操作无效")
         if (store.installedManifest() == null) {
@@ -78,7 +77,7 @@ class RuntimeSelfCheck(
     }
 
     /** 跑一次访客脚本并取**最后一行**的有界 JSON；运行器可能附带诊断行，那些一律不回传。 */
-    private fun execute(operation: String): JSObject {
+    private fun execute(operation: String): JSONObject {
         val argv = listOf(NODE_BINARY, SCRIPT_PATH, operation)
         val result = ProcessProbe.run(
             resolver.launch(argv),
@@ -94,7 +93,7 @@ class RuntimeSelfCheck(
         val payload = try {
             val line = result.output.trimEnd().lineSequence().lastOrNull().orEmpty()
             if (line.length > MAX_PAYLOAD_CHARS) throw IllegalArgumentException()
-            JSObject(line)
+            JSONObject(line)
         } catch (_: Exception) {
             throw RuntimeFailure(DENIED_CODE, "运行时自检失败，请稍后重试")
         }
@@ -111,7 +110,7 @@ class RuntimeSelfCheck(
      *
      * 顺序固定：访客那一段先，宿主四项追加在末尾（与 `CHECK_IDS` 一致）。
      */
-    private fun checkPayload(payload: JSObject): JSObject {
+    private fun checkPayload(payload: JSONObject): JSONObject {
         val guest = rawChecks(payload)
         // 一条合法条目都没有说明载荷整体不可信：宁可报一次可重试的失败，也不回一张空表。
         // 这条闸门只看**访客那一段** —— 宿主四项是自己读出来的事实，不能让它们把「访客载荷坏了」这件事掩盖掉。
@@ -141,17 +140,17 @@ class RuntimeSelfCheck(
             DiagnosticEvent.SELF_CHECK,
             fields,
         )
-        val array = JSArray()
+        val array = JSONArray()
         checks.forEach { item ->
             array.put(
-                JSObject().apply {
+                JSONObject().apply {
                     put("id", item.id)
                     put("status", item.status)
                     item.code?.let { code -> put("code", code) }
                 },
             )
         }
-        return JSObject()
+        return JSONObject()
             .put("operation", RuntimeSelfCheckPolicy.CHECK)
             .put("availableBytes", availableBytes())
             // 显式回 null（而不是省略键）：界面据此区分「读不到版本」与「字段缺失」。
@@ -163,7 +162,7 @@ class RuntimeSelfCheck(
     }
 
     /** 修复载荷：只回计数。计数不可信就整次失败，绝不把编造的数字写进界面。 */
-    private fun repairPayload(payload: JSObject): JSObject {
+    private fun repairPayload(payload: JSONObject): JSONObject {
         val repaired = if (payload.has("repaired")) payload.optInt("repaired", -1) else null
         val candidates = if (payload.has("candidates")) payload.optInt("candidates", -1) else null
         val summary = RuntimeSelfCheckPolicy.repairSummary(repaired, candidates)
@@ -174,7 +173,7 @@ class RuntimeSelfCheck(
             // repair 的 count 是实际改动数（不是失败项数），枚举注释里写明了这个区别。
             mapOf("result" to "ok", "count" to summary.repaired.toString()),
         )
-        return JSObject()
+        return JSONObject()
             .put("operation", RuntimeSelfCheckPolicy.REPAIR)
             .put("availableBytes", availableBytes())
             .put("repaired", summary.repaired)
@@ -182,7 +181,7 @@ class RuntimeSelfCheck(
     }
 
     /** 把脚本回的 `checks` 读成未校验条目；结构不对的行直接丢掉，交给策略层判定。 */
-    private fun rawChecks(payload: JSObject): List<RuntimeSelfCheckPolicy.RawCheck> {
+    private fun rawChecks(payload: JSONObject): List<RuntimeSelfCheckPolicy.RawCheck> {
         val array = payload.optJSONArray("checks") ?: return emptyList()
         val limit = minOf(array.length(), RuntimeSelfCheckPolicy.MAX_CHECKS)
         return (0 until limit).mapNotNull { index ->
@@ -216,7 +215,7 @@ class RuntimeSelfCheck(
      */
     private fun hostFacts(): SelfCheckHostFacts.Facts {
         val plugins = pluginFacts()
-        val webView = webViewFacts()
+        val webView = EmbeddedRenderer.facts()
         return SelfCheckHostFacts.Facts(
             pluginLinksMissing = plugins?.first,
             pluginRepairFailed = plugins?.second,
@@ -239,18 +238,6 @@ class RuntimeSelfCheck(
         val missing = snapshot.optInt("missing", -1)
         val failed = snapshot.optInt("failed", -1)
         if (missing < 0 || failed < 0) null else (missing > 0) to (failed > 0)
-    } catch (_: Throwable) {
-        null
-    }
-
-    /**
-     * WebView 事实：`null` 包名即系统判定不可用（这是检查项要报的结论，不是「未知」）；
-     * 非 null 时取 `versionName` 作为纯信息，形态校验交给 [SelfCheckHostFacts.versionText]。
-     * 探测本身抛错（`Throwable`，不只是 `Exception`）时两个值都是 null = 未知。
-     */
-    private fun webViewFacts(): Pair<Boolean?, String?>? = try {
-        val packageInfo = WebView.getCurrentWebViewPackage()
-        (packageInfo != null) to packageInfo?.versionName
     } catch (_: Throwable) {
         null
     }

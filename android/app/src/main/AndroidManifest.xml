@@ -271,6 +271,7 @@
             android:screenOrientation="unspecified"
             tools:replace="screenOrientation" />
 
+        <!-- 桌面入口和系统分享统一交给原生启动器；管理页不需要浏览器内核。 -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation"

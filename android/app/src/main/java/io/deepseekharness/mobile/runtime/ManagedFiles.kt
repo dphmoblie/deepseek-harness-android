@@ -66,6 +66,15 @@ internal class ManagedFiles(
         }
     }
 
+    /** 文件选择器返回后重新确认父目录，防止选取期间运行时切换后写入另一个同名目录。 */
+    internal fun directoryIdentity(path: String): Pair<Long, Long> {
+        val relative = path.takeIf { it.isNotEmpty() }?.let(::checkRelative)
+        val directory = RuntimeDirectoryBrowser.requireDirectory(root, relative, texts)
+        val stat = android.system.Os.lstat(directory.absolutePath)
+        if (!android.system.OsConstants.S_ISDIR(stat.st_mode)) throw conflict()
+        return stat.st_dev to stat.st_ino
+    }
+
     fun identity(path: String): LongArray = withRegularFile(path, ::fileIdentity)
 
     fun replace(path: String, staged: File, expectedIdentity: LongArray) {

@@ -56,6 +56,8 @@ class DeepSeekAccessibilityService : AccessibilityService() {
     private var lastActionAt = 0L
     /** 只记录任务台账动作的成功时间，避免把无关动作误当成任务现场的稳定期。 */
     @Volatile private var automationTaskActionAt = 0L
+    @Volatile private var lastMainScreenActionKind: String = ""
+    @Volatile private var lastMainScreenTapPoint: Pair<Int, Int>? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingConfirmation = AtomicReference<PendingConfirmation?>(null)
 
@@ -126,6 +128,7 @@ class DeepSeekAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         cancelPendingConfirmation()
+        AccessibilityTaskHudController.onAccessibilityServiceDestroyed()
         // 与 [AutomationReevalToken] 的身份比对配对：置空之后，已排期的重新判定会发现"令牌不是自己"而放弃。
         automationReevalToken.set(null)
         automationTaskActionAt = 0L
@@ -135,7 +138,10 @@ class DeepSeekAccessibilityService : AccessibilityService() {
 
     @Synchronized
     fun execute(command: String, param: String): DeviceCommandResult {
+        lastMainScreenActionKind = ""
+        lastMainScreenTapPoint = null
         val result = executeChecked(command, param)
+        reportMainScreenHudFromService(command, param, result)
         val event = if (command in setOf("accessibilityAction", "tap", "inputText")) AuditEvent.ACCESSIBILITY_ACTION else AuditEvent.ACCESSIBILITY_READ
         val auditResult = when {
             result.ok -> AuditResult.SUCCEEDED
@@ -144,6 +150,49 @@ class DeepSeekAccessibilityService : AccessibilityService() {
         }
         PrivateAuditLog(this).record(event, auditResult, result.errorCode)
         return result
+    }
+
+    private fun reportMainScreenHudFromService(command: String, param: String, result: DeviceCommandResult) {
+        val now = SystemClock.elapsedRealtime()
+        if (command == "automationTask") {
+            val snap = automationTaskLedger.snapshot()
+            if (snap.taskId.isNotBlank() && snap.steps.isNotEmpty()) {
+                MainScreenTaskTracker.onTaskLedgerUpdated(this, snap, now)
+            } else if (!result.ok) {
+                MainScreenTaskTracker.onCommandBlockedOrFailed(this, result.errorCode, now)
+            }
+            return
+        }
+        if (!result.ok) {
+            if (command in setOf("accessibilityTree", "accessibilityAction", "tap", "inputText")) {
+                MainScreenTaskTracker.onCommandBlockedOrFailed(this, result.errorCode, now)
+            }
+            return
+        }
+        when (command) {
+            "accessibilityTree" -> MainScreenTaskTracker.onObserveCommand(this, "accessibilityTree", now)
+            "accessibilityAction" -> {
+                val pt = lastMainScreenTapPoint
+                MainScreenTaskTracker.onActionCommand(
+                    this,
+                    lastMainScreenActionKind.ifBlank { "click" },
+                    now,
+                    pt?.first,
+                    pt?.second,
+                )
+            }
+            "tap" -> {
+                val coords = param.split(',').mapNotNull(String::toIntOrNull)
+                MainScreenTaskTracker.onActionCommand(
+                    this,
+                    "tap",
+                    now,
+                    coords.getOrNull(0),
+                    coords.getOrNull(1),
+                )
+            }
+            "inputText" -> MainScreenTaskTracker.onActionCommand(this, "inputText", now)
+        }
     }
 
     private fun allowSystemApps(): Boolean =
@@ -476,6 +525,11 @@ class DeepSeekAccessibilityService : AccessibilityService() {
                 }
                 if (success) {
                     lastActionAt = now
+                    lastMainScreenActionKind = request.action
+                    if (request.action == "click") {
+                        val b = Rect().also(node::getBoundsInScreen)
+                        if (!b.isEmpty) lastMainScreenTapPoint = b.centerX() to b.centerY()
+                    }
                     noteAutomationTaskAction(now)
                     DeviceCommandResult(true, 0, "操作已执行", false, null)
                 } else failure("ACCESSIBILITY_ACTION_REJECTED", "目标节点不允许此操作")
@@ -551,7 +605,8 @@ class DeepSeekAccessibilityService : AccessibilityService() {
         }
         val packageName = root.packageName?.toString().orEmpty()
         if (packageName == AccessibilityAutomationPolicy.SELF_PACKAGE &&
-            ((io.deepseekharness.mobile.AppForeground.currentActivity() as? io.deepseekharness.mobile.MainActivity)?.highRiskSettingsVisible == true ||
+            ((io.deepseekharness.mobile.AppForeground.currentActivity() as? io.deepseekharness.mobile.CompatibilitySettingsHost)?.highRiskSettingsVisible == true ||
+                (io.deepseekharness.mobile.AppForeground.currentActivity() as? io.deepseekharness.mobile.MainActivity)?.highRiskSettingsVisible == true ||
                 containsSelfPrivilegeGuardWindow(root))
         ) {
             return "检测到本应用高危权限或根通道确认界面，禁止 AI 自行操作"
@@ -664,7 +719,8 @@ class DeepSeekAccessibilityService : AccessibilityService() {
         var best: AccessibilityNodeInfo? = null
         var bestRank = Int.MAX_VALUE
         for (window in windows) {
-            val sameDisplay = window.displayId == displayId
+            val sameDisplay = window.displayId == displayId &&
+                window.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
             val root = if (sameDisplay) window.root else null
             val rank = when {
                 root == null -> Int.MAX_VALUE
@@ -1408,10 +1464,12 @@ class DeepSeekAccessibilityService : AccessibilityService() {
         if (actionAt > 0L && nowMs >= actionAt && nowMs - actionAt <= TASK_ACTION_EVENT_GRACE_MS) return
         val eventPackage = event.packageName?.toString().orEmpty()
         if (eventPackage.isBlank()) return
+        if (eventPackage == this.packageName && eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) return
         if (eventPackage != snapshot.packageName || eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_VIEW_CLICKED || eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED
         ) {
             automationTaskLedger.markExternalChange()
+            MainScreenTaskTracker.onTaskLedgerUpdated(this, automationTaskLedger.snapshot(), nowMs)
         }
     }
 

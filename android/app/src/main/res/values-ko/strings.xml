@@ -235,4 +235,6 @@
     <string name="virtual_screen_pip">화면 속 화면</string>
     <string name="virtual_screen_pip_unavailable">현재 기기 또는 상태에서는 화면 속 화면을 사용할 수 없습니다</string>
     <string name="virtual_screen_touch_locked_toast">자동화가 실행 중입니다. 직접 조작하기 전에 일시 중지하세요.</string>
+    <string name="renderer_unavailable">앱 내 브라우저를 사용할 수 없습니다. 홈 화면에서 외부 브라우저를 선택하세요.</string>
+    <string name="browser_picker_title">브라우저 선택</string>
 </resources>

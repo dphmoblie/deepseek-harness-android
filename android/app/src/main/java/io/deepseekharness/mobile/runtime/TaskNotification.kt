@@ -125,6 +125,7 @@ internal object TaskNotification {
     fun setHarnessRun(context: Context, runId: String?) = synchronized(turnCompletedLock) {
         harnessRunId = runId
         OverlayBallService.dismissTaskCompletion()
+        io.deepseekharness.mobile.accessibility.MainScreenTaskTracker.reset(context)
         lastActiveDiagnosticReason = null
         turnActivity.clear()
         clearPendingCompletion()
@@ -174,18 +175,29 @@ internal object TaskNotification {
                 }.getOrNull()
                 val now = SystemClock.elapsedRealtime()
                 val active = turnActivity.snapshot(now)
+                val mainSnap = io.deepseekharness.mobile.accessibility.MainScreenTaskTracker.snapshot()
+                val mainStepHint = when {
+                    !mainSnap.visible || !mainSnap.phase.isActive -> ""
+                    mainSnap.stepTotal != null -> "${mainSnap.stepDone}/${mainSnap.stepTotal}"
+                    mainSnap.stepDone > 0 -> "#${mainSnap.stepDone}"
+                    else -> ""
+                }
+                val hasActiveWork = active.activeCount > 0 || (mainSnap.visible && mainSnap.phase.isActive)
+                val effectiveCount = maxOf(active.activeCount, if (mainSnap.visible && mainSnap.phase.isActive) 1 else 0)
+                val effectiveStartedAt = active.startedAtMs ?: mainSnap.startedAtElapsedMs.takeIf { it > 0L }
                 val shouldShow = harnessRunId != null &&
-                    active.activeCount > 0 &&
+                    hasActiveWork &&
                     !AppForeground.isForeground() &&
                     manager.areNotificationsEnabled()
                 val localeTag = AppLanguage.current(context)
                 val candidate = if (shouldShow) {
-                    active.startedAtMs?.let { startedAtMs ->
+                    effectiveStartedAt?.let { startedAtMs ->
                         ActiveTaskNotificationSyncPolicy.ActiveTaskState(
                             runId = harnessRunId,
-                            activeCount = active.activeCount,
+                            activeCount = effectiveCount,
                             startedAtMs = startedAtMs,
                             localeTag = localeTag,
+                            stepHint = mainStepHint,
                         )
                     }
                 } else {
@@ -212,14 +224,25 @@ internal object TaskNotification {
                         val startedAtMs = decision.state.startedAtMs
                         val delay = (startedAtMs + TurnActivityState.STALE_AFTER_MS - now).coerceAtLeast(1L)
                         val whenMs = System.currentTimeMillis() - (now - startedAtMs).coerceAtLeast(0L)
+                        val baseText = localized.getString(R.string.task_notification_active_text, decision.state.activeCount)
+                        val richText = if (decision.state.stepHint.isNotEmpty()) {
+                            "${decision.state.stepHint} · $baseText"
+                        } else {
+                            baseText
+                        }
+                        val shortStatus = if (decision.state.stepHint.isNotEmpty()) {
+                            decision.state.stepHint
+                        } else {
+                            localized.getString(R.string.task_notification_active_short)
+                        }
                         val built = TaskLiveNotificationCompat.buildActiveTaskNotification(
                             context = localized,
                             spec = TaskLiveNotificationCompat.ActiveTaskNotificationSpec(
                                 channelId = TaskLivePromotionPolicy.ACTIVE_CHANNEL_ID,
                                 smallIconRes = R.drawable.ic_keep_alive,
                                 title = localized.getString(R.string.task_notification_active_title),
-                                text = localized.getString(R.string.task_notification_active_text, decision.state.activeCount),
-                                shortStatus = localized.getString(R.string.task_notification_active_short),
+                                text = richText,
+                                shortStatus = shortStatus,
                                 contentIntent = openAppIntent(context),
                                 // 进程被回收后 Handler 无法执行，交给系统按同一失效时间撤下。
                                 timeoutAfterMs = delay,
@@ -318,7 +341,10 @@ internal object TaskNotification {
             // 先收口再限流：即使结果提醒被限流，也必须撤下进行中状态。
             refreshTaskStatus(context)
         }
-        if (started) return@synchronized TurnCompletionReceipt(true, null, true, null, false)
+        if (started) {
+            io.deepseekharness.mobile.accessibility.MainScreenTaskTracker.onTurnStarted(context, now)
+            return@synchronized TurnCompletionReceipt(true, null, true, null, false)
+        }
         if (parsed.reason in setOf("turn-error", "turn-blocked", "turn-other")) {
             val appContext = context.applicationContext
             val turnReason = parsed.reason!!
@@ -379,6 +405,10 @@ internal object TaskNotification {
         val queued = postTurnCompleted(context, now, parsed.reason)
         // 前台也可在已授权的悬浮球上看到反馈。只传时间，不传会话、消息或访客文本。
         if (parsed.showCompletionBubble) OverlayBallService.showTaskCompletion(now)
+        else if (parsed.turn != null && parsed.run != null && parsed.reason in setOf("turn-error", "turn-blocked")) {
+            OverlayBallService.showTurnIssue(context, now, isError = parsed.reason == "turn-error")
+        }
+        io.deepseekharness.mobile.accessibility.MainScreenTaskTracker.onTurnCompleted(context, parsed.reason, now)
         turnCompletionSequence += 1
         lastTurnCompletedAtMillis = System.currentTimeMillis()
         audit(

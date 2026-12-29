@@ -22,6 +22,8 @@ data class HarnessAccess(
     val username: String,
     val password: String,
     val browserToken: String? = null,
+    /** 标记正在运行的客户端，避免页面打开时重新读取已经切换的默认版本。 */
+    val independentFrontend: Boolean = false,
 ) {
     override fun toString(): String = "HarnessAccess(url=<redacted>, username=$username, password=<redacted>)"
 
@@ -124,7 +126,11 @@ class RuntimeSupervisor(
         deviceBridgeAccess = access
     }
 
-    fun startHarness(expectedStartEpoch: Long? = null, timings: HarnessStartTimings? = null): RuntimeStateSnapshot {
+    fun startHarness(
+        expectedStartEpoch: Long? = null,
+        timings: HarnessStartTimings? = null,
+        selectedVersion: String? = null,
+    ): RuntimeStateSnapshot {
         val startEpoch = expectedStartEpoch ?: startCancellationEpoch.get()
         if (expectedStartEpoch != null && startCancellationEpoch.get() != startEpoch) {
             throw RuntimeFailure(START_CANCELLED_CODE, "Harness 启动已取消")
@@ -182,6 +188,8 @@ class RuntimeSupervisor(
         val password = generateToken()
         val browserToken = generateToken()
         val taskRunId = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        // 普通启动和切换复用控制器已确认的版本，回滚和配置重启才读取恢复后的选择。
+        val independentFrontend = (selectedVersion ?: HarnessVersions.selectedOrBundled(store)) != HarnessVersions.BUNDLED
         val launch = try {
             val configuredProviders = store.providerApiKeys().keys
             val providerPatchPath = store.prepareProviderPatch(configuredProviders)
@@ -264,7 +272,7 @@ class RuntimeSupervisor(
         }
         throwIfStartCancelled()
         // Credentials remain native/in-memory; status snapshots retain the public manifest URL.
-        harnessAccess = HarnessAccess(launchUrl, HarnessAccess.USERNAME, password, browserToken)
+        harnessAccess = HarnessAccess(launchUrl, HarnessAccess.USERNAME, password, browserToken, independentFrontend)
         status.update(
             RuntimePhase.RUNNING,
             downloaded = manifest.rootfs.compressedBytes,

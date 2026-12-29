@@ -1,3 +1,4 @@
+import automationTerms from '../android/app/src/main/assets/launcher/automation.json'
 /**
  * 「已读过免责说明」这一格确认：只在本机浏览器存储里记一个固定的 `'1'`。
  *
@@ -12,7 +13,7 @@
  * 时，必须把版本号加一——键名随之变化，旧确认不再被读到，所有人会被重新问一遍。
  * 不做版本号的话，用户当年同意的那段文字被改掉之后，界面会拿旧确认当新条款的同意。
  */
-export const AUTOMATION_DISCLAIMER_VERSION = 1
+export const AUTOMATION_DISCLAIMER_VERSION = automationTerms.version
 
 /** 指定版本的存储键；升版本号后旧键原样留在存储里，不影响读取（读的是新键）。 */
 export function automationDisclaimerStorageKey(version: number = AUTOMATION_DISCLAIMER_VERSION): string {

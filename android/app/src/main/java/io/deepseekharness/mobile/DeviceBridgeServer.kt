@@ -21,6 +21,7 @@ import io.deepseekharness.mobile.runtime.audit.AuditResult
 import io.deepseekharness.mobile.runtime.audit.PrivateAuditLog
 import io.deepseekharness.mobile.accessibility.AutomationWorkflowException
 import io.deepseekharness.mobile.accessibility.AutomationWorkflowRunner
+import io.deepseekharness.mobile.accessibility.MaaAutomationRunner
 import io.deepseekharness.mobile.accessibility.WorkflowDeviceCommands
 import io.deepseekharness.mobile.accessibility.DeepSeekAccessibilityService
 import io.deepseekharness.mobile.accessibility.AccessibilityAutomationStore
@@ -415,7 +416,13 @@ class DeviceBridgeServer(
                                 text = "请先在系统设置中手动开启 Harness 无障碍服务",
                                 truncated = false,
                                 errorCode = "ACCESSIBILITY_SERVICE_DISABLED",
-                            )
+                            ).also {
+                                io.deepseekharness.mobile.accessibility.MainScreenTaskTracker.onCommandBlockedOrFailed(
+                                    applicationContextOrNull(),
+                                    "ACCESSIBILITY_SERVICE_DISABLED",
+                                    io.deepseekharness.mobile.accessibility.MainScreenTaskTracker.safeElapsedRealtimeMs(),
+                                )
+                            }
                         respondResult(output, result)
                         return
                     }
@@ -623,7 +630,10 @@ class DeviceBridgeServer(
                         validateShellScript(param)
                         RootCommandGuard.verifyShizukuPermitted(param, permissions = highRiskPermissions)
                     }
-                    respondResult(output, runOneShot(command, param))
+                    notifyMainScreenDeviceBridgeStart(command)
+                    val executed = runOneShot(command, param)
+                    notifyMainScreenDeviceBridgeFinish(command, executed)
+                    respondResult(output, executed)
                 } catch (error: Throwable) {
                     val failure = when (error) {
                         is AutomationWorkflowException -> RuntimeFailure(error.code, error.message ?: "工作流请求失败")
@@ -652,9 +662,41 @@ class DeviceBridgeServer(
         }
     }
 
+    private fun notifyMainScreenDeviceBridgeStart(command: DeviceCommand) {
+        val tracker = io.deepseekharness.mobile.accessibility.MainScreenTaskTracker
+        when (command) {
+            DeviceCommand.SCREENSHOT -> tracker.onObserveCommand(applicationContextOrNull(), "screenshot", tracker.safeElapsedRealtimeMs())
+            DeviceCommand.UI_DUMP -> tracker.onObserveCommand(applicationContextOrNull(), "uiDump", tracker.safeElapsedRealtimeMs())
+            DeviceCommand.FOREGROUND_PACKAGE -> tracker.onObserveCommand(applicationContextOrNull(), "currentApp", tracker.safeElapsedRealtimeMs())
+            DeviceCommand.LAUNCH_APP -> tracker.onActionCommand(applicationContextOrNull(), "launchApp", tracker.safeElapsedRealtimeMs())
+            DeviceCommand.WAIT -> tracker.onActionCommand(applicationContextOrNull(), "wait", tracker.safeElapsedRealtimeMs(), countAsStep = false)
+            else -> Unit
+        }
+    }
+
+    private fun notifyMainScreenDeviceBridgeFinish(command: DeviceCommand, result: DeviceCommandResult) {
+        if (result.ok) return
+        if (command in setOf(
+                DeviceCommand.SCREENSHOT,
+                DeviceCommand.UI_DUMP,
+                DeviceCommand.FOREGROUND_PACKAGE,
+                DeviceCommand.LAUNCH_APP,
+                DeviceCommand.WAIT,
+            )
+        ) {
+            val tracker = io.deepseekharness.mobile.accessibility.MainScreenTaskTracker
+            tracker.onCommandBlockedOrFailed(
+                applicationContextOrNull(),
+                result.errorCode,
+                tracker.safeElapsedRealtimeMs(),
+            )
+        }
+    }
+
     private fun <T> workflowAction(command: String, param: String, action: () -> T): T {
         if (command !in setOf("virtualScreenAction", "accessibilityAction", "tap", "inputText")) return action()
         val recovery = AutomationWorkflowRunner.beginRecoveryAction(command, param)
+            ?: MaaAutomationRunner.beginRecoveryAction(command, param)
         return try { action() } finally { recovery?.endAction() }
     }
 

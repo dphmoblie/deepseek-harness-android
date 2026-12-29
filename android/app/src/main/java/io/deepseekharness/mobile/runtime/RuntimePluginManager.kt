@@ -2,10 +2,9 @@ package io.deepseekharness.mobile.runtime
 
 import android.content.Context
 import android.system.Os
-import com.getcapacitor.JSArray
-import com.getcapacitor.JSObject
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
@@ -72,7 +71,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
     private var lockWriteFailed: Boolean = false
 
     /** 返回插件迁移结果快照，不包含路径、日志或插件内容。 */
-    fun recoverySnapshot(): JSObject = JSObject()
+    fun recoverySnapshot(): JSONObject = JSONObject()
         .put("status", recoveryStatus)
         .put("restored", recoveryRestored)
         .put("relinked", recoveryRelinked)
@@ -96,20 +95,20 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
      * 审计与诊断仍然只记计数（见 [AuditPolicy] 对 `DATA_CLEANUP` 的要求），包名既不进诊断导出
      * 也不进运行记录。账本读不出来时为**空数组**（不是错误），界面据此显示「没有可清理的插件」。
      */
-    fun cleanupState(): JSObject {
+    fun cleanupState(): JSONObject {
         val ledger = verifyInstallLock()
         val packages = PluginDataInventory(home).snapshot() ?: emptyList()
-        val list = JSArray()
+        val list = JSONArray()
         for (entry in packages) {
             list.put(
-                JSObject()
+                JSONObject()
                     .put("id", entry.id)
                     .put("present", entry.present)
                     .put("files", entry.files)
                     .put("bytes", entry.bytes)
             )
         }
-        return JSObject().put("ledger", ledger).put("checked", lockChecked).put("packages", list)
+        return JSONObject().put("ledger", ledger).put("checked", lockChecked).put("packages", list)
     }
 
     /**
@@ -417,14 +416,14 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
      * 与 [repairInstalledIfNeeded] 的区别：本方法只读、不改动任何文件，也不参与代次指纹，
      * 因此可以在每次 Harness 启动前独立触发。
      */
-    fun scanModuleGraph(): JSObject = run("graph", null, null, null)
+    fun scanModuleGraph(): JSONObject = run("graph", null, null, null)
 
     /**
      * 清理保留区中未被当前清单、回滚及锁文件引用的孤立 versions 历史副本。
      *
      * 返回 `{ scanned, pruned, kept, bytesFreed }`。
      */
-    fun pruneVersions(): JSObject = run("prune", null, null, null)
+    fun pruneVersions(): JSONObject = run("prune", null, null, null)
 
     /**
      * 探测并把结果写进诊断日志（只记计数，见 [DiagnosticEvent.MODULE_GRAPH]）。
@@ -464,7 +463,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
         }
     }
 
-    fun run(operation: String, id: String?, enabled: Boolean?, childId: String?, source: String? = null): JSObject {
+    fun run(operation: String, id: String?, enabled: Boolean?, childId: String?, source: String? = null): JSONObject {
         if (operation !in setOf("list", "enable", "child", "update", "import", "rollback", "recover", "repair", "graph", "prune", "verify", "checkpoint", "disable")) invalid()
         if (operation == "import") {
             // 来源必填，且与访客脚本 `validateImportSource`、前端 `src/platform/plugins.ts` 是
@@ -509,7 +508,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
             // 运行器可能输出诊断行；只接受最后一行的有界 JSON，不回传原始日志。
             val line = result.output.trimEnd().lineSequence().lastOrNull().orEmpty()
             if (line.length > 220000) throw IllegalArgumentException()
-            JSObject(line)
+            JSONObject(line)
         } catch (_: Exception) {
             throw RuntimeFailure("PLUGIN_OPERATION_FAILED", "插件操作失败，请重试")
         }

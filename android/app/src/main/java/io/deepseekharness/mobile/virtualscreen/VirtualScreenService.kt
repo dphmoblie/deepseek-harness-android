@@ -1115,7 +1115,7 @@ class VirtualScreenService : Service() {
         private const val CHANNEL = "target-virtual-screen"
         @Volatile var current: VirtualScreenService? = null; private set
 
-        /** 有序停屏并等待显示真正释放（供跨分辨率重建副屏时使用）。 */
+        /** 有序停屏并等待显示真正释放（供多应用批量队列跨分辨率切换使用）。 */
         internal fun requestStopAndAwait(context: Context, timeoutMs: Long = 6_000L): Boolean {
             val service = current ?: return true
             val future = service.stopped

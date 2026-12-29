@@ -56,3 +56,8 @@ internal object AppForeground {
 
     fun isForeground(): Boolean = startedActivities.get() > 0
 }
+
+/** 兼容页面仅向权限保护层报告状态；原生构建不加载其实现。 */
+internal interface CompatibilitySettingsHost {
+    val highRiskSettingsVisible: Boolean
+}

@@ -859,10 +859,16 @@ class OverlayBallService : Service() {
 
     private fun styleWhaleBadgeSurface(badge: FrameLayout, rim: View) {
         badge.background = null
+        val ringColor = when (io.deepseekharness.mobile.overlay.OverlayCoordinator.ringState) {
+            io.deepseekharness.mobile.overlay.OverlayBallRingState.RUNNING -> 0xFF22C55E.toInt()
+            io.deepseekharness.mobile.overlay.OverlayBallRingState.PAUSED_OR_AI -> 0xFFF59E0B.toInt()
+            io.deepseekharness.mobile.overlay.OverlayBallRingState.IDLE -> overlayColor(R.color.overlay_whale_stroke)
+        }
+        val strokeDp = if (io.deepseekharness.mobile.overlay.OverlayCoordinator.ringState == io.deepseekharness.mobile.overlay.OverlayBallRingState.IDLE) 1.5f else 2.2f
         rim.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(android.graphics.Color.TRANSPARENT)
-            setStroke((1.5f * resources.displayMetrics.density).toInt().coerceAtLeast(1), overlayColor(R.color.overlay_whale_stroke))
+            setStroke((strokeDp * resources.displayMetrics.density).toInt().coerceAtLeast(1), ringColor)
         }
     }
 
@@ -1131,7 +1137,9 @@ class OverlayBallService : Service() {
         frame.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         val origin = HarnessActivity.Origin.parse(access?.url)
         val cookie = access?.password?.let { runCatching { HarnessSessionCookie.authenticated(it) }.getOrNull() }
-        if (access == null || origin == null || cookie == null) {
+        if (access == null || origin == null || cookie == null ||
+            !io.deepseekharness.mobile.runtime.renderer.EmbeddedRenderer.supports(access)
+        ) {
             body.addView(TextView(this).apply {
                 tag = R.string.overlay_conversation_unavailable
                 text = overlayString(R.string.overlay_conversation_unavailable)
@@ -2265,21 +2273,56 @@ class OverlayBallService : Service() {
             }
         }
 
-        /** 自动化触发 L2 人工暂停 / 告警时复用任务完成气泡给出轻量提醒。 */
-        internal fun showAutomationAlert(context: Context, message: String) {
+        /** 自动化触发 L2 人工暂停 / 告警时复用任务完成气泡给出轻量提醒（统一采用 elapsedRealtime 单调时钟）。 */
+        internal fun showAutomationAlert(context: Context, message: String, isError: Boolean = false) {
             val service = activeService ?: return
+            val receivedAt = SystemClock.elapsedRealtime()
             service.mainHandler.post {
-                if (activeService !== service || !service.ballAttached) return@post
+                if (activeService !== service || !service.ballAttached || service.dragInProgress) return@post
                 service.toastCurrentThread(message)
                 runCatching {
-                    service.completionBubble.show(
-                        anchor = service.layoutParams,
-                        receivedAt = System.currentTimeMillis(),
-                        top = service.overlayReserveTop(),
-                        bottom = service.overlayReserveBottom(),
-                        mode = service.preferences.readCompletionMode(),
-                        onDismissed = { service.setCompletionPeekOut(false) },
-                    )
+                    if (service.runtimeStore.overlayBallEnabled()) {
+                        val shown = service.completionBubble.showStatusAlert(
+                            anchor = service.layoutParams,
+                            receivedAt = receivedAt,
+                            top = service.overlayReserveTop(),
+                            bottom = service.overlayReserveBottom(),
+                            message = message,
+                            isError = isError,
+                            mode = service.preferences.readCompletionMode(),
+                            onDismissed = { service.setCompletionPeekOut(false) },
+                        )
+                        if (shown && service.ballCollapsed && !service.dragInProgress) {
+                            service.setCompletionPeekOut(true)
+                        }
+                    }
+                }
+            }
+        }
+
+        /** AI 轮次以出错或受阻结束时在已开启的悬浮球旁弹出状态提醒，避免错误静默无反馈。 */
+        internal fun showTurnIssue(context: Context, receivedAt: Long, isError: Boolean) {
+            val service = activeService ?: return
+            service.mainHandler.post {
+                if (activeService !== service || !service.ballAttached || service.dragInProgress) return@post
+                runCatching {
+                    if (service.runtimeStore.overlayBallEnabled()) {
+                        val localized = AppLanguage.localizedContext(context)
+                        val titleRes = if (isError) R.string.task_notification_turn_error_title else R.string.task_notification_turn_blocked_title
+                        val shown = service.completionBubble.showStatusAlert(
+                            anchor = service.layoutParams,
+                            receivedAt = receivedAt,
+                            top = service.overlayReserveTop(),
+                            bottom = service.overlayReserveBottom(),
+                            message = localized.getString(titleRes),
+                            isError = isError,
+                            mode = service.preferences.readCompletionMode(),
+                            onDismissed = { service.setCompletionPeekOut(false) },
+                        )
+                        if (shown && service.ballCollapsed && !service.dragInProgress) {
+                            service.setCompletionPeekOut(true)
+                        }
+                    }
                 }
             }
         }

@@ -1,4 +1,4 @@
-﻿package io.deepseekharness.mobile.runtime
+package io.deepseekharness.mobile.runtime
 
 import android.os.Build
 import org.json.JSONArray
@@ -617,7 +617,7 @@ object RuntimeValidation {
         return result
     }
 
-    private fun requireCustomProviderId(value: Any?): String {
+    internal fun requireCustomProviderId(value: Any?): String {
         val id = value as? String
         if (id == null || id.length > 48 || !customProviderIdPattern.matches(id) || id in reservedProviderIds) {
             throw RuntimeFailure("SETTINGS_INVALID", "自定义供应商标识格式无效或与内置供应商重复")
@@ -642,7 +642,7 @@ object RuntimeValidation {
         return integer
     }
 
-    private fun requireProviderBaseUrlValue(value: Any?): String {
+    internal fun requireProviderBaseUrlValue(value: Any?): String {
         val raw = (value as? String)?.trim().orEmpty()
         if (raw.isEmpty() || raw.length > RuntimeLimits.MAX_FIELD_CHARS || raw.any { it.isISOControl() || it == '\\' }) {
             throw RuntimeFailure("SETTINGS_INVALID", "自定义供应商 Base URL 包含非法字符或长度无效")

@@ -1095,7 +1095,7 @@ class RuntimeStore(context: Context) {
         }
     }
 
-    private fun customProvidersToJson(providers: List<CustomModelProvider>): JSONArray = JSONArray().also { result ->
+    internal fun customProvidersToJson(providers: List<CustomModelProvider>): JSONArray = JSONArray().also { result ->
         providers.forEach { provider ->
             result.put(
                 JSONObject()

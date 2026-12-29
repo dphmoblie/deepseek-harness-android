@@ -2,7 +2,6 @@ package io.deepseekharness.mobile
 
 import android.content.Context
 import android.system.Os
-import com.getcapacitor.JSObject
 import io.deepseekharness.mobile.runtime.ProcessProbe
 import io.deepseekharness.mobile.runtime.RuntimeDirectoryBrowser
 import io.deepseekharness.mobile.runtime.RuntimeFailure
@@ -274,9 +273,9 @@ class SessionCatalog(context: Context, private val store: RuntimeStore) {
      * 两种情况都走 `resolve`（不是 `reject`），壳页才能在不依赖异常通道的前提下
      * 把「读不到」与「没有会话」区分开。
      */
-    fun list(): JSObject {
+    fun list(): JSONObject {
         if (store.installedManifest() == null) {
-            return JSObject(SessionCatalogPayload.unavailable(SessionCatalogPayload.NOT_INSTALLED).toString())
+            return SessionCatalogPayload.unavailable(SessionCatalogPayload.NOT_INSTALLED)
         }
         return try {
             prepareScript()
@@ -287,15 +286,15 @@ class SessionCatalog(context: Context, private val store: RuntimeStore) {
                 TIMEOUT_SECONDS,
                 outputLimit = OUTPUT_LIMIT,
             )
-            JSObject(SessionCatalogPayload.fromProbe(result.succeeded, result.timedOut, result.output).toString())
+            SessionCatalogPayload.fromProbe(result.succeeded, result.timedOut, result.output)
         } catch (_: Exception) {
             // 投递失败、解析器起不来、路径不可信……都折算成同一个受控码：不回原始异常文本。
-            JSObject(SessionCatalogPayload.unavailable(SessionCatalogPayload.FAILED).toString())
+            SessionCatalogPayload.unavailable(SessionCatalogPayload.FAILED)
         }
     }
 
     /** 读取指定会话登记的投递位置，桥接仅回投递目录和目录内相对路径。 */
-    fun listMailboxFiles(sessionId: String?): JSObject {
+    fun listMailboxFiles(sessionId: String?): JSONObject {
         if (sessionId == null || !SessionCatalogPayload.isValidIdentifier(sessionId)) {
             throw SessionCatalogPayload.mailboxFailure(SessionCatalogPayload.MAILBOX_SESSION_ID_INVALID)
         }
@@ -327,7 +326,7 @@ class SessionCatalog(context: Context, private val store: RuntimeStore) {
             }
         }
         payload.put("references", visible)
-        return JSObject(payload.toString())
+        return payload
     }
 
     /**

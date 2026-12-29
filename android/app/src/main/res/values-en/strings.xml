@@ -211,4 +211,6 @@
     <string name="virtual_screen_pip">PiP</string>
     <string name="virtual_screen_pip_unavailable">Picture-in-Picture is unavailable on this device or state</string>
     <string name="virtual_screen_touch_locked_toast">Automation is running. Pause it before manual touch.</string>
+    <string name="renderer_unavailable">The in-app browser is unavailable. Choose an external browser on the home screen.</string>
+    <string name="browser_picker_title">Choose a browser</string>
 </resources>
