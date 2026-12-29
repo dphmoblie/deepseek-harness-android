@@ -301,15 +301,20 @@ private fun Reader(
     scrollState: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .padding(bottom = 70.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         Column(
             Modifier
                 .widthIn(max = 760.dp)
                 .fillMaxWidth()
                 .verticalScroll(scrollState)
                 .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 104.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
             content = content,
         )
@@ -1238,7 +1243,7 @@ private fun NativeShell(
                     .dshLiquidGlass(
                         shape = dockShape,
                         surfaceColor = palette.cardBg.copy(alpha = dockAlpha),
-                        backdrop = contentBackdrop,
+                        backdrop = LocalDshBackdrop.current,
                         blurOverrideDp = if (palette.appearance.glassStyle == GlassStyle.NONE) 0 else palette.appearance.effectiveBlurDp.coerceAtLeast(10),
                         refractionScale = 1.15f,
                         withShadow = true,
