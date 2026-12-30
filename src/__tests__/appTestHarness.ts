@@ -143,7 +143,25 @@ export const bridge = {
   saveAutomationAppQueue: vi.fn(),
   runAutomationAppQueue: vi.fn(),
   skipAutomationQueueCurrent: vi.fn(),
+  listMaaPackages: vi.fn(),
+  getMaaPackageDetail: vi.fn(),
+  saveMaaPackageState: vi.fn(),
+  deleteMaaPackage: vi.fn(),
+  importMaaPackageZip: vi.fn(),
+  importMaaPackageInbox: vi.fn(),
+  runMaaTask: vi.fn(),
+  preflightMultiAppBatch: vi.fn(),
+  runMultiAppBatch: vi.fn(),
+  pauseMaaAutomation: vi.fn(),
+  resumeMaaAutomation: vi.fn(),
+  stopMaaAutomation: vi.fn(),
+  skipMaaAutomation: vi.fn(),
+  getMaaRunState: vi.fn(),
+  listMaaRunHistory: vi.fn(),
+  getMaaRunHistory: vi.fn(),
+  getMaaFailureFrame: vi.fn(),
   setVirtualScreenSurfaceHost: vi.fn(),
+  checkVirtualScreenConflict: vi.fn(),
   previewWorkflowTemplate: vi.fn(),
   automationWorkflowDraft: vi.fn(),
   captureVirtualScreenStaticFrame: vi.fn(),
@@ -575,6 +593,13 @@ export function beforeEachAppTest(): void {
   bridge.cropVirtualScreenTemplate.mockRejectedValue(new Error('没有可裁剪的画面'))
   bridge.stepVirtualScreenCanvasAction.mockRejectedValue(new Error('副屏尚未启动'))
   bridge.getAutomationWorkflowRunState.mockResolvedValue({ ...idleRunState })
+  bridge.listMaaPackages.mockResolvedValue({ packages: [] })
+  bridge.getMaaRunState.mockResolvedValue({ active: false, mode: 'single_task', status: 'idle', touchLocked: false, batch: [], logs: [] })
+  bridge.listMaaRunHistory.mockResolvedValue({ runs: [] })
+  bridge.getMaaRunHistory.mockRejectedValue(new Error('没有可读取的运行历史'))
+  bridge.getMaaFailureFrame.mockRejectedValue(new Error('没有失败现场截图'))
+  bridge.preflightMultiAppBatch.mockResolvedValue({ ok: false, issues: [], mainScreenPackages: [] })
+  bridge.checkVirtualScreenConflict.mockResolvedValue({ conflict: null })
   bridge.setVirtualScreenSurfaceHost.mockResolvedValue({ host: 'inline', pauseInlinePreview: false, overlayVisible: false })
   bridge.runAutomationWorkflow.mockResolvedValue({ ...idleRunState, active: true, status: 'running' as const })
   bridge.pauseAutomationWorkflow.mockResolvedValue({ ...idleRunState, active: true, status: 'paused' as const })

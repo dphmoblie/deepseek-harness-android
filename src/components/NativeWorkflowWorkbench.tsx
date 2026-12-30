@@ -19,16 +19,11 @@ import type {
   AutomationWorkflowRunState,
   AutomationWorkflowSummary,
 } from '../platform/workflows'
-import type {
-  AutomationMonitorRunState,
-  AutomationSurfaceHost,
-  AutomationTaskLogEntry,
-} from '../platform/automationMonitor'
+import type { AutomationTaskLogEntry, MaaRunState, MaaSurfaceHost } from '../platform/maa'
 import { errorMessage } from '../ui/messages'
 import { AutomationMonitor } from './AutomationMonitor'
-import { GroupedTaskLogs } from './GroupedTaskLogs'
+import { GroupedTaskLogs } from './MaaWorkbench'
 import { RecoverySession } from './WorkflowLibrary'
-import './AutomationWorkbench.css'
 
 type NativeTab = 'tasks' | 'details' | 'fallback' | 'logs'
 
@@ -157,7 +152,7 @@ export function NativeWorkflowWorkbench({
   const [draftConfig, setDraftConfig] = useState<AutomationAppQueueConfig>(() => defaultQueue(packageName, items))
   const [activeId, setActiveId] = useState<string>(() => items[0]?.id ?? '')
   const [tab, setTab] = useState<NativeTab>('tasks')
-  const [host, setHost] = useState<AutomationSurfaceHost>('inline')
+  const [host, setHost] = useState<MaaSurfaceHost>('inline')
   const [detailFlow, setDetailFlow] = useState<AutomationWorkflow | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -231,7 +226,7 @@ export function NativeWorkflowWorkbench({
     return itemMap.get(appRunState.workflowId)?.name ?? appRunState.workflowId
   }, [appRunState?.workflowId, itemMap])
 
-  const monitorRunState = useMemo<AutomationMonitorRunState | null>(() => {
+  const monitorRunState = useMemo<MaaRunState | null>(() => {
     if (!appRunState) return null
     const latestStep = appRunState.steps[appRunState.steps.length - 1]
     const focus = appRunState.waitingAi
@@ -258,6 +253,7 @@ export function NativeWorkflowWorkbench({
       lastHit: latestStep?.matchedBy
         ? { algorithm: t(MATCHED_BY_LABELS[latestStep.matchedBy] ?? latestStep.matchedBy) }
         : undefined,
+      batch: [],
       logs: [],
     }
   }, [activeItem?.name, appRunState, packageName, runningWorkflowName])
@@ -318,7 +314,7 @@ export function NativeWorkflowWorkbench({
     }
   }
 
-  const switchHost = async (next: AutomationSurfaceHost) => {
+  const switchHost = async (next: MaaSurfaceHost) => {
     try {
       const res = await bridge.setVirtualScreenSurfaceHost({ host: next })
       if (mounted.current) setHost(res.host)
@@ -375,7 +371,7 @@ export function NativeWorkflowWorkbench({
   const busyActiveItem = activeItem !== null && pendingWorkflowId === activeItem.id
 
   return (
-    <div className="automation-workbench" data-testid="native-workflow-workbench">
+    <div className="maa-workbench" data-testid="native-workflow-workbench">
       <div className="workflow-card-head">
         <div>
           <div className="auto-monitor-title">
@@ -398,8 +394,8 @@ export function NativeWorkflowWorkbench({
         </div>
       </div>
 
-      <div className="workbench-split">
-        <div className="workbench-split-monitor">
+      <div className="maa-split">
+        <div className="maa-split-monitor">
           <AutomationMonitor
             packageName={packageName}
             width={monitorWidth}
@@ -423,7 +419,7 @@ export function NativeWorkflowWorkbench({
             skipLabel={t('跳过当前工作流')}
           />
 
-          <div className="workbench-run-bar">
+          <div className="maa-run-bar">
             <button
               type="button"
               className="button button-secondary compact-button"
@@ -482,7 +478,7 @@ export function NativeWorkflowWorkbench({
           )}
 
           {(error || message) && (
-            <div className={`workbench-feedback ${error ? 'is-error' : 'is-success'}`} role={error ? 'alert' : 'status'} style={{ marginTop: 8 }}>
+            <div className={`maa-feedback ${error ? 'is-error' : 'is-success'}`} role={error ? 'alert' : 'status'} style={{ marginTop: 8 }}>
               <span>{error || message}</span>
               <button type="button" className="icon-button" aria-label={t('关闭提示')} onClick={() => { setError(''); setMessage('') }}>
                 <X size={14} />
@@ -491,8 +487,8 @@ export function NativeWorkflowWorkbench({
           )}
         </div>
 
-        <div className="workbench-split-body">
-          <div className="workbench-tabs" role="tablist" aria-label={t('工作台视图')}>
+        <div className="maa-split-body">
+          <div className="maa-tabs" role="tablist" aria-label={t('工作台视图')}>
             {([
               ['tasks', t('任务链')],
               ['details', t('步骤与编辑')],
@@ -504,7 +500,7 @@ export function NativeWorkflowWorkbench({
                 type="button"
                 role="tab"
                 aria-selected={tab === key}
-                className={`workbench-tab${tab === key ? ' is-active' : ''}`}
+                className={`maa-tab${tab === key ? ' is-active' : ''}`}
                 onClick={() => setTab(key)}
               >
                 {label}
@@ -512,10 +508,10 @@ export function NativeWorkflowWorkbench({
             ))}
           </div>
 
-          <div className="workbench-split-body-cols" style={{ marginTop: 8 }}>
+          <div className="maa-split-body-cols" style={{ marginTop: 8 }}>
             {(tab === 'tasks' || (typeof window !== 'undefined' && window.innerWidth >= 960)) && (
-              <div className="workbench-panel" data-testid="workflow-list">
-                <div className="workbench-task-toolbar">
+              <div className="maa-panel" data-testid="workflow-list">
+                <div className="maa-task-toolbar">
                   <span>{t('已选 {0} / {1}', draft.selectedWorkflowIds.length, draft.orderedWorkflowIds.length)}</span>
                   <div className="auto-monitor-actions">
                     <button
@@ -547,9 +543,9 @@ export function NativeWorkflowWorkbench({
                     <div
                       key={id}
                       data-testid={`workflow-item-${id}`}
-                      className={`workbench-task-row native-task-row${effectiveActiveId === id ? ' is-selected' : ''}${isRunningItem ? ' is-running' : ''}`}
+                      className={`maa-task-row native-task-row${effectiveActiveId === id ? ' is-selected' : ''}${isRunningItem ? ' is-running' : ''}`}
                     >
-                      <div className="workbench-task-name">
+                      <div className="maa-task-name">
                         <input
                           type="checkbox"
                           checked={checked}
@@ -628,7 +624,7 @@ export function NativeWorkflowWorkbench({
 
             <div>
               {tab === 'details' && activeItem && (
-                <div className="workbench-panel">
+                <div className="maa-panel">
                   <div className="workflow-card-head">
                     <div>
                       <p className="workflow-card-title">{activeItem.name}</p>
@@ -737,7 +733,7 @@ export function NativeWorkflowWorkbench({
 
                   {detailLoading && <p className="settings-note">{t('正在读取工作流步骤…')}</p>}
                   {!detailLoading && detailFlow && detailFlow.id === activeItem.id && detailFlow.steps.map((step, idx) => (
-                    <div className="workbench-node-card" key={step.id}>
+                    <div className="maa-node-card" key={step.id}>
                       <div className="workflow-card-head">
                         <strong>{`#${idx + 1} ${step.title}`}</strong>
                         <div className="workflow-meta-row">
@@ -754,7 +750,7 @@ export function NativeWorkflowWorkbench({
               )}
 
               {tab === 'fallback' && (
-                <div className="workbench-panel">
+                <div className="maa-panel">
                   <div className="workflow-inline-grid">
                     <label className="field">
                       <span>{t('应用默认副屏尺寸')}</span>

@@ -164,6 +164,7 @@ class DeepSeekAccessibilityService : AccessibilityService() {
             return
         }
         if (!result.ok) {
+            if (result.errorCode == "AUTOMATION_USER_STOPPED") return
             if (command in setOf("accessibilityTree", "accessibilityAction", "tap", "inputText")) {
                 MainScreenTaskTracker.onCommandBlockedOrFailed(this, result.errorCode, now)
             }
@@ -216,6 +217,9 @@ class DeepSeekAccessibilityService : AccessibilityService() {
 
     private fun executeChecked(command: String, param: String): DeviceCommandResult {
         val now = SystemClock.elapsedRealtime()
+        if (command in setOf("accessibilityAction", "tap", "inputText") && MainScreenTaskTracker.isUserStopBlockingActions(now)) {
+            return failure("AUTOMATION_USER_STOPPED", "用户已停止当前主屏自动化操作")
+        }
         val burstUnlocked = allowLockscreenAndBurst()
         if (!burstUnlocked && isLockedOrScreenOff()) return failure("ACCESSIBILITY_DEVICE_LOCKED", "设备已锁定或屏幕未交互")
         if (!burstUnlocked && now - lastActionAt < ACTION_INTERVAL_MS && command in setOf("accessibilityAction", "tap", "inputText")) {

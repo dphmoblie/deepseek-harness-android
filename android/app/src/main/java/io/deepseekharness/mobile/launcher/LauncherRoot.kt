@@ -1,6 +1,8 @@
 package io.deepseekharness.mobile.launcher
 
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Toast
@@ -65,11 +67,15 @@ import io.deepseekharness.mobile.accessibility.MainScreenTaskTracker
 import io.deepseekharness.mobile.runtime.ModelProvider
 import io.deepseekharness.mobile.runtime.PageNetworkAccess
 import io.deepseekharness.mobile.runtime.RuntimePhase
+import io.deepseekharness.mobile.runtime.RuntimeStore
 import io.deepseekharness.mobile.runtime.TaskLiveNotificationCompat
 import io.deepseekharness.mobile.runtime.TaskLivePromotionPolicy
 import io.deepseekharness.mobile.runtime.TaskNotification
 import io.deepseekharness.mobile.runtime.renderer.RenderTarget
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenActivity
+import io.deepseekharness.mobile.virtualscreen.VirtualScreenService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /** 页面路由枚举：完整对齐远程仓库 src/settingsDirectory.tsx 的二三级层次。 */
 internal enum class Page(val title: String, val eyebrow: String? = null) {
@@ -145,17 +151,31 @@ internal fun LauncherRoot(activity: MainActivity, appearance: Int, activate: () 
     var revision by remember { mutableIntStateOf(0) }
     var firstRun by rememberSaveable { mutableStateOf(false) }
     var visualAppearance by remember { mutableStateOf(LauncherAppearanceStore.read(activity)) }
+    val rootScope = rememberCoroutineScope()
     val text = remember(appearance, revision) { LauncherText(activity, AppLanguage.current(activity)) }
     val step = remember(text) { LauncherConsent.step(activity, text.version) }
     val mode = remember(appearance, revision) { AppThemePreference.current(activity) }
     val tr = text::tr
     val night = AppThemePreference.isDark(mode, isSystemInDarkTheme())
     val selectLanguage: (String) -> Unit = { language ->
-        if (AppLanguage.save(activity, language)) revision++
-        else Toast.makeText(activity, tr("保存失败"), Toast.LENGTH_LONG).show()
+        if (AppLanguage.save(activity, language)) {
+            revision++
+            val appCtx = activity.applicationContext
+            rootScope.launch(Dispatchers.IO) {
+                runCatching { RuntimeStore(appCtx).syncHarnessLocale(language) }
+                OverlayBallService.refreshAppearance()
+                VirtualScreenService.refreshAppearance()
+                TaskNotification.refreshTaskStatus(appCtx)
+                MainScreenTaskTracker.onPreferenceChanged(appCtx, MainScreenTaskHudPrefs.isEnabled(appCtx))
+            }
+        } else {
+            Toast.makeText(activity, tr("保存失败"), Toast.LENGTH_LONG).show()
+        }
     }
     val updateAppearance: (LauncherAppearance) -> Unit = { next ->
-        visualAppearance = LauncherAppearanceStore.save(activity, next)
+        val saved = LauncherAppearanceStore.save(activity, next)
+        visualAppearance = saved
+        syncHarnessThemeIfActive(activity, saved)
     }
 
     DshTheme(dark = night, appearance = visualAppearance) {
@@ -265,6 +285,7 @@ internal fun LauncherRoot(activity: MainActivity, appearance: Int, activate: () 
                                 language = selectLanguage,
                             ) {
                                 AppThemePreference.applySafely(activity)
+                                syncHarnessThemeIfActive(activity, visualAppearance)
                                 revision++
                             }
                         }
@@ -1038,7 +1059,7 @@ private fun NativeShell(
                                         chip = tr(if (state.running) "运行中" else if (state.installed) "已就绪" else "未安装"),
                                         chipTone = if (state.installed) DshChipTone.SUCCESS else DshChipTone.NEUTRAL,
                                     )
-                                    if (!state.running) {
+                                    if (!state.running && !(state.installed && state.harnessVersionBusy)) {
                                         DshPrimaryButton(
                                             text = tr(if (state.installed) "保留数据修复" else "安装运行时"),
                                             enabled = !state.busy && state.settings != null,
@@ -1390,6 +1411,29 @@ private fun NativeShell(
     }
 }
 
+private fun syncHarnessThemeIfActive(context: Context, appearance: LauncherAppearance) {
+    runCatching {
+        OverlayBallService.refreshAppearance()
+        VirtualScreenService.refreshAppearance()
+        if (HarnessThemeBridge.syncedAt(context) <= 0L) return
+        val mode = AppThemePreference.current(context)
+        val systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val isDark = AppThemePreference.isDark(mode, systemDark)
+        val resolved = buildDshPalette(isDark, appearance)
+        val syncSurface = appearance.cardColorHex?.let { DshColorMath.parseArgb(it) } ?: resolved.surface.toArgb()
+        fun hex(argb: Int) = "#" + (argb and 0xFFFFFF).toString(16).padStart(6, '0')
+        val payload = HarnessThemeBridge.state(context)
+            .put("mode", mode)
+            .put("accent", hex(resolved.accent.toArgb()))
+            .put("background", hex(resolved.bg.toArgb()))
+            .put("surface", hex(syncSurface))
+            .put("surfaceOpacity", appearance.cardOpacity)
+        if (HarnessThemeBridge.save(context, payload)) {
+            HarnessThemeBridge.refresh()
+        }
+    }
+}
+
 private fun errorLabel(code: String): String = when (code) {
     "HARNESS_WEBVIEW_INCOMPATIBLE", "HARNESS_WEBVIEW_UNAVAILABLE" -> "应用内浏览器不可用，请改用外部浏览器。"
     "HARNESS_BROWSER_UNAVAILABLE" -> "没有可用的浏览器"
@@ -1440,7 +1484,7 @@ private fun HomePanel(
     val stopping = state.task == "正在停止运行环境"
     val launching = state.task == "正在进入对话"
     val transitioning = status.phase in setOf(RuntimePhase.DOWNLOADING, RuntimePhase.VERIFYING, RuntimePhase.EXTRACTING, RuntimePhase.PREPARING)
-    val canOpen = state.installed && (!state.busy || state.task == "预启动")
+    val canOpen = state.installed && !state.harnessVersionBusy && (!state.busy || state.task == "预启动")
     val modelReady = state.settings?.let { hasAnyModelCredential(it) } == true
 
     // 严格保留 AGENTS.md #2 四种空闲/进行态文案

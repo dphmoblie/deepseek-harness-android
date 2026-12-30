@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CircleDot,
+  Copy,
   Loader2,
   Pause,
   Pencil,
@@ -8,8 +9,9 @@ import {
   RefreshCw,
   Sparkles,
   Square,
+  Trash2,
   TriangleAlert,
-  Blocks, Scan, Library, ClipboardList, ListChecks, ChevronRight,
+  Blocks, Scan, Library, ClipboardList, History, ListChecks, ChevronRight,
 } from 'lucide-react'
 import { t } from '../i18n'
 import type { RuntimeBridge } from '../platform/types'
@@ -28,10 +30,19 @@ import { ApplicationPicker } from './ApplicationPicker'
 import { AutomationWorkflowEditor, WorkflowSizeField } from './AutomationWorkflowEditor'
 import type { SettingsPage } from '../settingsDirectory'
 import { SettingsPageRow } from '../screens/settings/SettingsPage'
-import { WorkflowReview } from './WorkflowLibrary'
+import { WorkflowQueue, WorkflowReview, RecoverySession } from './WorkflowLibrary'
 import { WorkflowCanvas } from './WorkflowCanvas'
 import { WorkflowAssistant } from './WorkflowAssistant'
+import { MaaWorkbench } from './MaaWorkbench'
 import { NativeWorkflowWorkbench } from './NativeWorkflowWorkbench'
+import {
+  DEFAULT_MAA_FALLBACK,
+  arrayBufferToBase64,
+  type MaaMultiAppPolicy,
+  type MaaPackageSummary,
+  type MultiAppBatchItemInput,
+  type MultiAppPreflightReport,
+} from '../platform/maa'
 import './AutomationWorkflowPanel.css'
 
 const RUN_STATUS_LABELS: Record<string, string> = {
@@ -74,6 +85,7 @@ export function AutomationWorkflowPanel({
   whitelistEnabled,
   allowedPackages,
   onPackagesChanged, page, onOpen, onSelectApp, rulePackages, running, paused,
+  showMaaImport = false,
 }: {
   bridge: RuntimeBridge
   candidatePackages: string[]
@@ -88,6 +100,7 @@ export function AutomationWorkflowPanel({
   rulePackages: string[]
   running: boolean
   paused: boolean
+  showMaaImport?: boolean
 }) {
   const [workflows, setWorkflows] = useState<AutomationWorkflowSummary[]>([])
   const [corruptCount, setCorruptCount] = useState(0)
@@ -137,6 +150,12 @@ export function AutomationWorkflowPanel({
   const [actionNotice, setActionNotice] = useState<string | null>(null)
   const [pendingWorkflowId, setPendingWorkflowId] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [maaPackages, setMaaPackages] = useState<MaaPackageSummary[]>([])
+  const [maaBusy, setMaaBusy] = useState(false)
+  const [batchSelection, setBatchSelection] = useState<string[]>([])
+  const [batchPolicy, setBatchPolicy] = useState<MaaMultiAppPolicy>('isolate_continue')
+  const [preflight, setPreflight] = useState<MultiAppPreflightReport | null>(null)
+  const maaFileRef = useRef<HTMLInputElement | null>(null)
 
   const mountedRef = useRef(true)
   const seenFinishedIdRef = useRef<string | null | undefined>(undefined)
@@ -169,6 +188,15 @@ export function AutomationWorkflowPanel({
   useEffect(() => {
     if (create) setRecordPackage(current => current || activeVirtualScreenPackage || selectedPackage || candidatePackages[0] || '')
   }, [activeVirtualScreenPackage, candidatePackages, create, selectedPackage])
+
+  const loadMaaPackages = useCallback(async () => {
+    try {
+      const result = await bridge.listMaaPackages()
+      if (mountedRef.current) setMaaPackages(result.packages)
+    } catch {
+      // 浏览器预览或旧宿主下保持空列表
+    }
+  }, [bridge])
 
   const loadWorkflows = useCallback(async () => {
     const generation = ++listGeneration.current
@@ -226,10 +254,13 @@ export function AutomationWorkflowPanel({
   }, [runState, loadWorkflows])
 
   useEffect(() => {
-    if (showLibrary) void loadWorkflows()
+    if (showLibrary || create) {
+      void loadWorkflows()
+      void loadMaaPackages()
+    }
     void pollRecording()
     void pollRunState()
-  }, [showLibrary, running, loadWorkflows, pollRecording, pollRunState])
+  }, [showLibrary, create, running, loadWorkflows, loadMaaPackages, pollRecording, pollRunState])
 
   // 录制期间持续轮询步骤与 OCR 富化进度；从原生副屏页面返回时也自动同步一次。
   useEffect(() => {
@@ -502,7 +533,110 @@ export function AutomationWorkflowPanel({
   }
 
   const visibleWorkflows = useMemo(() => workflows.filter(item => item.packageName === selectedPackage), [selectedPackage, workflows])
-  const groups = [...new Set([...workflows.map(item => item.packageName), ...rulePackages])].sort()
+  const selectedMaaPackages = useMemo(
+    () => maaPackages.filter(item => item.packageName === selectedPackage),
+    [maaPackages, selectedPackage],
+  )
+  const groups = useMemo(
+    () => [...new Set([...workflows.map(item => item.packageName), ...maaPackages.map(item => item.packageName).filter(Boolean), ...rulePackages])].sort(),
+    [maaPackages, rulePackages, workflows],
+  )
+
+  const importMaaZipFile = async (file: File): Promise<void> => {
+    setMaaBusy(true)
+    setActionError(null)
+    setActionNotice(null)
+    try {
+      const base64 = arrayBufferToBase64(await file.arrayBuffer())
+      const summary = await bridge.importMaaPackageZip({ zipBase64: base64 })
+      if (!mountedRef.current) return
+      setActionNotice(t('已导入 MAA 配置包「{0}」', summary.title))
+      await loadMaaPackages()
+      onPackagesChanged?.()
+      if (summary.packageName) {
+        onSelectApp(summary.packageName)
+        onOpen('automation-app')
+      }
+    } catch (error) {
+      if (mountedRef.current) setActionError(errorText(error, t('导入 MAA 配置包失败')))
+    } finally {
+      if (mountedRef.current) setMaaBusy(false)
+    }
+  }
+
+  const importMaaInbox = async (): Promise<void> => {
+    setMaaBusy(true)
+    setActionError(null)
+    setActionNotice(null)
+    try {
+      const summary = await bridge.importMaaPackageInbox()
+      if (!mountedRef.current) return
+      setActionNotice(t('已从收件区导入配置包「{0}」', summary.title))
+      await loadMaaPackages()
+      onPackagesChanged?.()
+      if (summary.packageName) {
+        onSelectApp(summary.packageName)
+        onOpen('automation-app')
+      }
+    } catch (error) {
+      if (mountedRef.current) setActionError(errorText(error, t('收件区导入失败，请先通过脚本推送 maa.zip')))
+    } finally {
+      if (mountedRef.current) setMaaBusy(false)
+    }
+  }
+
+  const buildBatchItems = (pkgs: string[]): MultiAppBatchItemInput[] =>
+    pkgs.map(pkg => {
+      const maa = maaPackages.find(item => item.packageName === pkg)
+      if (maa) {
+        return {
+          packageName: pkg,
+          kind: 'maa' as const,
+          packageId: maa.id,
+          surface: 'virtual_screen' as const,
+          width: maa.state.width,
+          height: maa.state.height,
+        }
+      }
+      return { packageName: pkg, kind: 'native' as const, surface: 'virtual_screen' as const }
+    })
+
+  const runBatchPreflight = async (pkgs: string[]): Promise<void> => {
+    if (pkgs.length < 2) {
+      setPreflight(null)
+      return
+    }
+    try {
+      const report = await bridge.preflightMultiAppBatch({ items: buildBatchItems(pkgs) })
+      if (mountedRef.current) setPreflight(report)
+    } catch {
+      if (mountedRef.current) setPreflight(null)
+    }
+  }
+
+  const startMultiAppBatch = async (): Promise<void> => {
+    setRunBusy(true)
+    setActionError(null)
+    try {
+      const res = await bridge.runMultiAppBatch({
+        items: buildBatchItems(batchSelection),
+        policy: { ...DEFAULT_MAA_FALLBACK, multiAppPolicy: batchPolicy },
+        showOverlay: true,
+        recoverySessionId: recoverySessionId || undefined,
+      })
+      if (!mountedRef.current) return
+      if (!res.started && res.preflight) {
+        setPreflight(res.preflight)
+        setActionError(t('启动前预检未通过，请先处理标记项'))
+        return
+      }
+      setActionNotice(t('已开始多应用连续执行（共 {0} 个应用）', batchSelection.length))
+    } catch (error) {
+      if (mountedRef.current) setActionError(errorText(error, t('启动多应用批跑失败')))
+    } finally {
+      if (mountedRef.current) setRunBusy(false)
+    }
+  }
 
   function editDraft(workflow: AutomationWorkflow, mode: AutomationWorkflowWriteMode = 'create') {
     onSelectApp(workflow.packageName)
@@ -537,7 +671,7 @@ export function AutomationWorkflowPanel({
   const isRunning = runState?.active === true
   const blocked = !running || paused || (whitelistEnabled && !allowedPackages.includes(selectedPackage))
   const cannotRecord = !running || recordingBusy || isRunning || recordPackageBlocked || !recordPackage.trim()
-  const showUnifiedNative = detail && visibleWorkflows.length > 0
+  const showUnifiedNative = detail && selectedMaaPackages.length === 0 && visibleWorkflows.length > 0
   if (page === 'automation-logs' || page === 'automation-rules') return null
 
   return (
@@ -850,6 +984,54 @@ export function AutomationWorkflowPanel({
           </button>
         </div>
       )}
+      {showMaaImport && (
+        <div className="workflow-item-card" data-testid="maa-import-card">
+          <div className="workflow-card-head">
+            <div>
+              <p className="workflow-card-title">{t('导入 MAA v2 配置包（ZIP）')}</p>
+              <p className="workflow-card-sub">{t('支持完整 interface.json v2、嵌套参数覆写、图块/OCR/颜色识别与多任务队列')}</p>
+            </div>
+            <span className="workflow-chip">{t('已导入 {0}', maaPackages.length)}</span>
+          </div>
+          <input
+            ref={maaFileRef}
+            type="file"
+            accept=".zip,application/zip"
+            style={{ display: 'none' }}
+            onChange={event => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              if (file) void importMaaZipFile(file)
+            }}
+          />
+          <div className="workflow-actions-row">
+            <button
+              type="button"
+              className="button button-secondary"
+              data-testid="maa-import-zip-button"
+              disabled={maaBusy}
+              onClick={() => maaFileRef.current?.click()}
+            >
+              {maaBusy ? <Loader2 className="spin" size={16} /> : <Library size={16} />}
+              {t('选择 ZIP 导入')}
+            </button>
+            <button
+              type="button"
+              className="button button-secondary"
+              disabled={maaBusy}
+              onClick={() => { void importMaaInbox() }}
+            >
+              {t('从测试收件区导入')}
+            </button>
+          </div>
+          {actionError !== null && (
+            <p className="settings-note" role="alert">{actionError}</p>
+          )}
+          {actionNotice !== null && (
+            <p className="settings-note" role="status">{actionNotice}</p>
+          )}
+        </div>
+      )}
       <SettingsPageRow page="automation-rules" icon={<ListChecks size={19} />} onOpen={target => {
         try { onSelectApp(assertPackageName(recordPackage.trim())) } catch { onSelectApp('') }
         onOpen(target)
@@ -891,16 +1073,91 @@ export function AutomationWorkflowPanel({
         </p>
       )}
       </>}
+      {library && batchSelection.length >= 2 && (
+        <div className="maa-batch-bar" data-testid="multi-app-batch-bar">
+          <div className="maa-batch-order">
+            <strong>{t('跨应用换屏流水线：')}</strong>
+            <span>{batchSelection.join(' → ')}</span>
+          </div>
+          <div className="workflow-inline-grid">
+            <label className="field">
+              <span>{t('L3 跨应用失败策略')}</span>
+              <select value={batchPolicy} onChange={e => setBatchPolicy(e.target.value as MaaMultiAppPolicy)}>
+                <option value="isolate_continue">{t('隔离失败应用并继续下一个')}</option>
+                <option value="pause_all">{t('暂停整条批跑队列')}</option>
+                <option value="stop_all">{t('停止全部')}</option>
+              </select>
+            </label>
+          </div>
+          {preflight && preflight.issues.length > 0 && (
+            <ul className="maa-log-list" role="alert">
+              {preflight.issues.map((issue, idx) => (
+                <li key={`${issue.packageName}-${issue.code}-${idx}`}>
+                  <span className={`workflow-chip${issue.severity === 'error' ? ' is-danger' : ''}`}>
+                    {issue.severity === 'error' ? t('阻断') : t('提示')}
+                  </span>{' '}
+                  {issue.message}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="workflow-actions-row">
+            <button type="button" className="button button-secondary compact-button" onClick={() => { void runBatchPreflight(batchSelection) }}>
+              {t('重新预检')}
+            </button>
+            <button type="button" className="button button-primary compact-button" disabled={runBusy || (preflight !== null && !preflight.ok)} onClick={() => { void startMultiAppBatch() }}>
+              <Play size={15} />{t('连续执行已选 {0} 个应用', batchSelection.length)}
+            </button>
+            <button type="button" className="button button-secondary compact-button" onClick={() => { setBatchSelection([]); setPreflight(null) }}>
+              {t('清空勾选')}
+            </button>
+          </div>
+        </div>
+      )}
       {library && groups.map(pkg => {
         const items = workflows.filter(item => item.packageName === pkg)
-        return <button className="management-row" type="button" key={pkg} onClick={() => { onSelectApp(pkg); onOpen('automation-app') }}>
-          <span className="management-icon"><Blocks size={20} /></span>
-          <span className="management-copy"><strong>{pkg}</strong><small>{t('全部工作流（{0}）', items.length)}{rulePackages.includes(pkg) && ` · ${t('自动化规则')}`}</small></span>
-          <ChevronRight size={18} />
-        </button>
+        const maa = maaPackages.find(item => item.packageName === pkg)
+        const checked = batchSelection.includes(pkg)
+        return (
+          <div className="maa-task-row" key={pkg}>
+            <input
+              type="checkbox"
+              checked={checked}
+              aria-label={t('勾选批跑应用 {0}', pkg)}
+              onChange={event => {
+                const next = event.target.checked ? [...batchSelection, pkg] : batchSelection.filter(item => item !== pkg)
+                setBatchSelection(next)
+                void runBatchPreflight(next)
+              }}
+            />
+            <button className="management-row" type="button" style={{ flex: '1 1 auto', minWidth: 0, border: 0, background: 'transparent' }} onClick={() => { onSelectApp(pkg); onOpen('automation-app') }}>
+              <span className="management-icon"><Blocks size={20} /></span>
+              <span className="management-copy" style={{ minWidth: 0 }}>
+                <strong className="maa-app-pkg" title={pkg}>{pkg}</strong>
+                <small>
+                  {maa ? `MAA v${maa.version.replace(/^v/i, '')} · ${t('{0} 任务', maa.taskCount ?? 0)}` : t('全部工作流（{0}）', items.length)}
+                  {rulePackages.includes(pkg) && ` · ${t('自动化规则')}`}
+                </small>
+              </span>
+              <ChevronRight size={18} />
+            </button>
+          </div>
+        )
       })}
       {library && listStatus === 'ready' && groups.length === 0 && <p className="settings-note" data-testid="workflow-list-empty">{t('暂无已保存的自动化')}</p>}
       {detail && <>
+      {selectedMaaPackages.map(pkg => (
+        <MaaWorkbench
+          key={pkg.id}
+          bridge={bridge}
+          packageId={pkg.id}
+          recoverySessionId={recoverySessionId}
+          onRecoverySessionChange={setRecoverySessionId}
+          blocked={blocked}
+          onDeleted={() => { void loadMaaPackages(); onOpen('automation-library') }}
+          onChanged={() => { void loadMaaPackages(); onPackagesChanged?.() }}
+        />
+      ))}
       {blocked && <p className="settings-note" role="status">{t('运行前请检查总开关、应用暂停状态与白名单。')}</p>}
       {review && <WorkflowReview bridge={bridge} workflowId={review} packageName={selectedPackage} onClose={() => setReview(null)} onChanged={() => { void loadWorkflows() }} />}
       {showUnifiedNative && (
@@ -932,8 +1189,127 @@ export function AutomationWorkflowPanel({
           onSkip={() => { void controlRun('skip') }}
         />
       )}
-      {visibleWorkflows.length === 0 && listStatus === 'ready' && (
-        <div className="workbench-panel">
+      {selectedMaaPackages.length > 0 && visibleWorkflows.length > 0 && (
+        <details className="maa-log-group" data-testid="legacy-native-workflows">
+          <summary>{t('自建工作流（{0}）', visibleWorkflows.length)}</summary>
+          <div className="workflow-panel" style={{ marginTop: 10 }}>
+            {visibleWorkflows.some(item => item.harnessCallable && (item.hasAiRecovery ?? (item.aiRecoveryMode && item.aiRecoveryMode !== 'off'))) &&
+              <RecoverySession bridge={bridge} value={recoverySessionId} onChange={setRecoverySessionId} />}
+            {listStatus === 'ready' && <WorkflowQueue key={selectedPackage} recoverySessionId={recoverySessionId} bridge={bridge} items={visibleWorkflows}
+              disabled={isRunning || isRecording || runBusy} blocked={blocked} onRun={state => { runGeneration.current++; setRunState(state); setRunError(null) }} />}
+            <ul className="workflow-list" data-testid="workflow-list">
+              {visibleWorkflows.map(item => {
+                const busyItem = pendingWorkflowId === item.id
+                return (
+                  <li className="workflow-item-card" key={item.id} data-testid={`workflow-item-${item.id}`}>
+                    <div className="workflow-card-head">
+                      <div>
+                        <p className="workflow-card-title">{item.name}</p>
+                        {item.description !== '' && <p className="workflow-card-sub">{item.description}</p>}
+                      </div>
+                      <label className="workflow-chip">
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          checked={item.enabled}
+                          disabled={busyItem || isRunning}
+                          aria-label={t('启用工作流 {0}', item.name)}
+                          onChange={event => { void toggleWorkflowEnabled(item, event.target.checked) }}
+                        />
+                        <span>{item.enabled ? t('已启用') : t('已停用')}</span>
+                      </label>
+                    </div>
+
+                    <div className="workflow-meta-row">
+                      {item.revision && <span className="workflow-chip">{t('版本 {0}', item.revision)}</span>}
+                      {item.isWatchdog && <span className="workflow-chip">{t('弹窗守护')}</span>}
+                      {item.isHoming && <span className="workflow-chip">{t('公共归位流')}</span>}
+                      {item.harnessCallable && <span className="workflow-chip">{t('允许 Harness 调用')}</span>}
+                      <span className="workflow-chip">{item.surface === 'virtual_screen' ? t('副屏执行') : t('主屏执行')}</span>
+                      <span className="workflow-chip">{t('共 {0} 步', item.stepCount)}</span>
+                      <span className={`workflow-chip${item.ocrStepCount > 0 ? ' is-accent' : ''}`}>{t('OCR 步骤 {0}', item.ocrStepCount)}</span>
+                      {item.autoLoadOnStart && <span className="workflow-chip">{t('自动加载应用')}</span>}
+                      {item.lastRunStatus !== null && (
+                        <span className={`workflow-chip${item.lastRunStatus === 'failed' ? ' is-danger' : ''}`}>
+                          {t('上次：{0}', t(RUN_STATUS_LABELS[item.lastRunStatus] ?? item.lastRunStatus))}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="workflow-actions-row">
+                      <button
+                        className="button compact-button"
+                        type="button"
+                        data-testid={`workflow-run-${item.id}`}
+                        disabled={blocked || !item.enabled || isRecording || isRunning || runBusy || busyItem}
+                        onClick={() => { void runWorkflow(item.id) }}
+                      >
+                        <Play size={15} />{t('执行工作流')}
+                      </button>
+                      <button
+                        className="button button-secondary compact-button"
+                        type="button"
+                        aria-label={t('编排工作流 {0}', item.name)}
+                        disabled={busyItem}
+                        onClick={() => { void openWorkflowEditor(item.id, false) }}
+                      >
+                        {busyItem ? <Loader2 className="spin" size={15} /> : <Pencil size={15} />}
+                        {t('编排步骤')}
+                      </button>
+                      <button
+                        className="button button-secondary compact-button"
+                        type="button"
+                        aria-label={t('复制工作流 {0}', item.name)}
+                        disabled={busyItem}
+                        onClick={() => { void openWorkflowEditor(item.id, true) }}
+                      >
+                        <Copy size={15} />{t('复制工作流')}
+                      </button>
+                      <button type="button" className="button button-secondary compact-button" disabled={busyItem}
+                        onClick={() => setReview(item.id)}><History size={15} />{t('版本与 AI 补丁')}</button>
+                      <button
+                        className="button button-secondary compact-button"
+                        type="button"
+                        aria-label={t('删除工作流 {0}', item.name)}
+                        disabled={busyItem || isRunning}
+                        onClick={() => setConfirmDeleteId(item.id)}
+                      >
+                        <Trash2 size={15} />{t('删除工作流')}
+                      </button>
+                    </div>
+
+                    {confirmDeleteId === item.id && (
+                      <div className="automation-rule-delete-confirm" data-testid="workflow-delete-confirm">
+                        <p role="alert">
+                          {t('确认删除工作流「{0}」？所有步骤与 OCR 配置将被永久移除。', item.name)}
+                        </p>
+                        <button
+                          className="button button-secondary compact-button"
+                          type="button"
+                          disabled={busyItem}
+                          onClick={() => { void deleteWorkflow(item.id) }}
+                        >
+                          <Trash2 size={15} />{t('确认删除工作流')}
+                        </button>
+                        <button
+                          className="button button-secondary compact-button"
+                          type="button"
+                          disabled={busyItem}
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          {t('取消删除')}
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        </details>
+      )}
+      {selectedMaaPackages.length === 0 && visibleWorkflows.length === 0 && listStatus === 'ready' && (
+        <div className="maa-panel">
           <strong>{t('未配置工作流')}</strong>
           <div className="workflow-actions-row">
             <button type="button" className="button button-secondary compact-button" onClick={() => onOpen('automation-create')}>

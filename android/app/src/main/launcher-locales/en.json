@@ -321,6 +321,7 @@
   "当前频道暂无可用更新。": "No updates available for the current channel.",
   "快捷玻璃预设": "Glass presets",
   "快捷电源操作仅由用户手动触发，需通过系统锁屏或生物识别确认，不会交给 AI。": "Quick power actions are only triggered manually by the user and require confirmation via the system lock screen or biometrics. They are never handed off to AI.",
+  "思考": "Thinking",
   "恢复合并": "Restore merge",
   "恢复此备份？": "Restore this backup?",
   "恢复默认卡片底色": "Restore default card background color",

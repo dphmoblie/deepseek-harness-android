@@ -557,18 +557,26 @@ internal class MainScreenTaskMachine {
     @Synchronized
     fun onTick(nowMs: Long): MainScreenTaskHudSnapshot {
         if (!snapshot.visible) return snapshot
+        val expiredMaxTurn = snapshot.startedAtElapsedMs > 0L && nowMs - snapshot.startedAtElapsedMs >= MAX_TURN_HUD_MS
         val ttl = snapshot.autoDismissAfterMs
-        if (ttl != null && nowMs - snapshot.updatedAtElapsedMs >= ttl) {
+        if (expiredMaxTurn || (ttl != null && nowMs - snapshot.updatedAtElapsedMs >= ttl)) {
             // 若轮次仍在活跃思考（turnActive == true），不因单步超时直接隐藏，而是保持 THINKING 状态直到轮次上限。
-            if (snapshot.turnActive && snapshot.phase.isActive && nowMs - snapshot.startedAtElapsedMs < MAX_TURN_HUD_MS) {
+            if (!expiredMaxTurn && snapshot.turnActive && snapshot.phase.isActive) {
                 return snapshot
             }
-            turnTouchedMainScreen = false
+            val keepTurnRelevance = !expiredMaxTurn && snapshot.turnActive
+            if (!keepTurnRelevance) {
+                turnTouchedMainScreen = false
+            }
             snapshot = snapshot.copy(
                 visible = false,
-                phase = if (snapshot.phase.isTerminal) MainScreenTaskPhase.IDLE else snapshot.phase,
+                phase = MainScreenTaskPhase.IDLE,
+                turnActive = if (expiredMaxTurn) false else snapshot.turnActive,
                 workflowActive = false,
                 ledgerActive = false,
+                canPause = false,
+                canResume = false,
+                canStop = false,
                 autoDismissAfterMs = null,
             )
             return snapshot
@@ -707,6 +715,10 @@ internal object MainScreenTaskHudPrefs {
 internal object MainScreenTaskTracker {
     private val machine = MainScreenTaskMachine()
     private val stateFlow = MutableStateFlow(MainScreenTaskHudSnapshot())
+    @Volatile private var userStoppedCurrentTurn = false
+    @Volatile private var userStopUntilElapsedMs = 0L
+
+    private const val USER_STOP_COOLDOWN_MS = 15_000L
 
     /** 供原生启动器首页与运行控制页实时订阅展示。 */
     val state: StateFlow<MainScreenTaskHudSnapshot> = stateFlow.asStateFlow()
@@ -719,7 +731,25 @@ internal object MainScreenTaskTracker {
     fun snapshot(): MainScreenTaskHudSnapshot = stateFlow.value
 
     fun reset(context: Context? = null) {
+        clearUserStopLatch()
         publish(context, machine.reset())
+    }
+
+    fun clearUserStopLatch() {
+        userStoppedCurrentTurn = false
+        userStopUntilElapsedMs = 0L
+    }
+
+    fun markUserStopRequested(nowElapsedMs: Long = safeElapsedRealtimeMs()) {
+        userStoppedCurrentTurn = true
+        userStopUntilElapsedMs = nowElapsedMs + USER_STOP_COOLDOWN_MS
+    }
+
+    fun isUserStopBlockingActions(nowElapsedMs: Long = safeElapsedRealtimeMs()): Boolean {
+        if (!userStoppedCurrentTurn) return false
+        if (stateFlow.value.turnActive || nowElapsedMs < userStopUntilElapsedMs) return true
+        clearUserStopLatch()
+        return false
     }
 
     fun dismissByUser(context: Context? = null) {
@@ -727,6 +757,7 @@ internal object MainScreenTaskTracker {
     }
 
     fun onTurnStarted(context: Context?, nowElapsedMs: Long) {
+        clearUserStopLatch()
         publish(context, machine.onTurnStarted(nowElapsedMs))
     }
 
@@ -755,6 +786,7 @@ internal object MainScreenTaskTracker {
     }
 
     fun onTaskLedgerUpdated(context: Context?, ledger: AutomationTaskSnapshot, nowElapsedMs: Long) {
+        if (ledger.status == AutomationTaskStatus.PLANNED) clearUserStopLatch()
         publish(context, machine.onTaskLedgerUpdated(ledger, nowElapsedMs))
     }
 
@@ -768,6 +800,7 @@ internal object MainScreenTaskTracker {
         tapY: Int? = null,
         errorCode: String? = null,
     ) {
+        if (status == "running") clearUserStopLatch()
         publish(context, machine.onMainScreenWorkflowUpdated(status, stepDone, stepTotal, nowElapsedMs, tapX, tapY, errorCode))
     }
 
@@ -799,11 +832,12 @@ internal object MainScreenTaskTracker {
                 if (MaaAutomationRunner.isRunning()) runCatching { MaaAutomationRunner.resume() }
             }
             "stop" -> {
+                val now = safeElapsedRealtimeMs()
+                markUserStopRequested(now)
                 DeepSeekAccessibilityService.current()?.cancelAutomationTask()
                 AutomationWorkflowRunner.stop()
                 if (MaaAutomationRunner.isRunning()) MaaAutomationRunner.stop()
                 WorkflowDraftRelay.cancel()
-                val now = safeElapsedRealtimeMs()
                 publish(context, machine.onTurnCompleted("turn-aborted", now))
             }
         }

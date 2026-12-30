@@ -477,10 +477,17 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
             if (operation in setOf("enable", "child") && enabled == null) invalid()
             if (operation == "child" && (childId == null || !ENTRY.matches(childId))) invalid()
         }
-        if (store.installedManifest() == null) throw RuntimeFailure("RUNTIME_NOT_INSTALLED", "请先安装 Ubuntu 运行时")
+        val manifest = store.installedManifest() ?: throw RuntimeFailure("RUNTIME_NOT_INSTALLED", "请先安装 Ubuntu 运行时")
         if (operation !in setOf("list", "graph", "verify", "checkpoint")) RuntimeModuleCache.invalidate(appContext)
         prepareScript()
-        val argv = mutableListOf("/opt/node/bin/node", "/root/.dsh-mobile/plugin-manager.cjs", operation)
+        val argv = mutableListOf("/opt/node/bin/node", "/root/.dsh-mobile/plugin-manager.cjs")
+        if (appContext.packageName == PluginLinkPrototype.PACKAGE && (operation == "update" || operation == "import") &&
+            PluginLinkPrototype.enabled(appContext.packageName, manifest.version, manifest.rootfs.sha256,
+                HarnessVersions.active(store) == HarnessVersions.BUNDLED)) {
+            argv.add(PluginLinkPrototype.SNAPSHOT_FLAG)
+            android.util.Log.i("DSHPluginLab", "data_snapshot=requested")
+        }
+        argv.add(operation)
         if (operation == "import") {
             // 约定：`import <来源> [<包名>]`——来源在前，包名只在需要消歧时给。
             argv.add(source.orEmpty())
@@ -589,7 +596,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
         val ENTRY = Regex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
         /** 受控详情：包名、版本号与 semver 范围字符集；拒绝引号、反斜杠、冒号与控制字符。 */
         val DETAIL = Regex("^[A-Za-z0-9@/._+, =!<>~^|()\\-]{1,300}$")
-        val ERROR_CODES = setOf("PLUGIN_INPUT_INVALID", "PLUGIN_PATH_INVALID", "PLUGIN_CONFIG_INVALID", "PLUGIN_NOT_FOUND", "PLUGIN_PROTECTED", "PLUGIN_RECOVERY_FAILED", "PLUGIN_UPDATER_MISSING", "PLUGIN_UPDATE_FAILED", "PLUGIN_LINK_UNSUPPORTED", "PLUGIN_DEPENDENCY_UNSUPPORTED", "PLUGIN_ENGINE_UNSUPPORTED", "PLUGIN_NATIVE_UNSUPPORTED", "PLUGIN_GROUP_DISABLED", "PLUGIN_OPERATION_FAILED", "PLUGIN_SOURCE_INVALID", "PLUGIN_IMPORT_UNRESOLVED", "PLUGIN_GIT_MISSING", "PLUGIN_GIT_UNVERIFIED", "PLUGIN_DATA_TOO_LARGE", "PLUGIN_DATA_UNSAFE", "PLUGIN_ROLLBACK_UNAVAILABLE", "PLUGIN_ROLLBACK_FAILED")
+        val ERROR_CODES = setOf("PLUGIN_INPUT_INVALID", "PLUGIN_PATH_INVALID", "PLUGIN_CONFIG_INVALID", "PLUGIN_NOT_FOUND", "PLUGIN_PROTECTED", "PLUGIN_RECOVERY_FAILED", "PLUGIN_UPDATER_MISSING", "PLUGIN_UPDATE_FAILED", "PLUGIN_LINK_UNSUPPORTED", "PLUGIN_DEPENDENCY_UNSUPPORTED", "PLUGIN_ENGINE_UNSUPPORTED", "PLUGIN_NATIVE_UNSUPPORTED", "PLUGIN_GROUP_DISABLED", "PLUGIN_OPERATION_FAILED", "PLUGIN_SOURCE_INVALID", "PLUGIN_IMPORT_UNRESOLVED", "PLUGIN_GIT_MISSING", "PLUGIN_GIT_UNVERIFIED", "PLUGIN_DATA_TOO_LARGE", "PLUGIN_DATA_UNSAFE", "PLUGIN_DATA_HARDLINK_UNSUPPORTED", "PLUGIN_ROLLBACK_UNAVAILABLE", "PLUGIN_ROLLBACK_FAILED")
 
         /** 迁移在 recover 这一步就失败：异常已向上抛出，启动照旧中断。 */
         const val PLUGIN_MIGRATION_RECOVER_FAILED = "PLUGIN_MIGRATION_RECOVER_FAILED"

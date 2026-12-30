@@ -21,6 +21,8 @@ const bridge = vi.hoisted(() => ({
   listAutomationWorkflows: vi.fn(),
   getVirtualScreenRecordingState: vi.fn(),
   getAutomationWorkflowRunState: vi.fn(),
+  getMaaRunState: vi.fn(),
+  listMaaPackages: vi.fn(),
   cancelAccessibilityAutomationTask: vi.fn(),
   testAccessibilityAutomationRule: vi.fn(),
 }))
@@ -66,6 +68,8 @@ describe('AutomationParameters 并发与切包一致性', () => {
     bridge.listAutomationWorkflows.mockResolvedValue({ workflows: [], corruptCount: 0 })
     bridge.getVirtualScreenRecordingState.mockResolvedValue({ active: false, lastFinishedWorkflowId: null })
     bridge.getAutomationWorkflowRunState.mockResolvedValue({ active: false, status: 'idle' })
+    bridge.getMaaRunState.mockResolvedValue({ active: false, mode: 'single_task', status: 'idle', touchLocked: false, batch: [], logs: [] })
+    bridge.listMaaPackages.mockResolvedValue({ packages: [] })
     bridge.getAccessibilityAutomationTaskState.mockResolvedValue({ active: false })
     bridge.getAccessibilityAutomationRuns.mockResolvedValue({ connected: true, limit: 50, dropped: 0, runs: [], blocked: [] })
     bridge.getAccessibilityAutomationRules.mockImplementation(pkg => Promise.resolve(rulesOf(pkg)))

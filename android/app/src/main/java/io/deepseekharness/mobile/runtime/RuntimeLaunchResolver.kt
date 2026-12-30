@@ -537,6 +537,14 @@ class RuntimeLaunchResolver(
         }
         val mounts = HarnessVersions.mounts(store, selectHarness, harnessVersion)
         val harnessSession = includeCredentials && harnessAuthToken != null
+        val pluginWorkspace = if (harnessSession && appContext.packageName == PluginLinkPrototype.PACKAGE) {
+            val manifest = store.installedManifest()
+            val eligible = PluginLinkPrototype.enabled(appContext.packageName, manifest?.version, manifest?.rootfs?.sha256,
+                mounts.none { it.target == "/opt/dsh" })
+            val mount = if (eligible) PluginLinkPrototype.workspaceMount(store.currentRoot.toPath()) else null
+            android.util.Log.i("DSHPluginLab", if (mount == null) "workspace=original" else "workspace=copy_bind_requested")
+            mount
+        } else null
         val moduleResolution = if (harnessSession) runCatching {
             val key = cachedProfile?.key ?: return@runCatching null
             RuntimeModuleCache.begin(appContext, store, key, mounts.none { it.target == "/opt/dsh" },
@@ -549,7 +557,7 @@ class RuntimeLaunchResolver(
             argv = RuntimeCommand.prootArgv(
                 store = store,
                 entrypoint = entrypoint,
-                bindMounts = profile.bindMounts + mounts,
+                bindMounts = if (pluginWorkspace == null) profile.bindMounts + mounts else profile.bindMounts + mounts + pluginWorkspace,
                 secrets = secrets,
                 harnessSession = harnessSession,
                 moduleResolution = moduleResolution,

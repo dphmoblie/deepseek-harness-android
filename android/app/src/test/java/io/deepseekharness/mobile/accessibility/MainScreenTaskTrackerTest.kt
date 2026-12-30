@@ -111,4 +111,43 @@ class MainScreenTaskTrackerTest {
         assertEquals(1f, done.progressFraction ?: -1f, 0.001f)
         assertFalse(done.workflowActive)
     }
+
+    @Test
+    fun `受阻提示超时自动收起后光环回落空闲且活跃轮次结束仍能补发收口提示`() {
+        val machine = MainScreenTaskMachine()
+        machine.onTurnStarted(1_000L)
+        val blocked = machine.onCommandBlockedOrFailed("ACCESSIBILITY_PACKAGE_DENIED", 2_000L)
+        assertTrue(blocked.visible)
+        assertEquals(MainScreenTaskPhase.PAUSED_OR_BLOCKED, blocked.phase)
+        assertEquals(OverlayBallRingState.PAUSED_OR_AI, blocked.phase.toRingState())
+
+        // 受阻提示超过 BLOCKED_TTL_MS 自动隐藏时，phase 必须回到 IDLE 以复位悬浮球光环，且保留本轮主屏关联标记
+        val dismissed = machine.onTick(2_000L + MainScreenTaskMachine.BLOCKED_TTL_MS + 50L)
+        assertFalse(dismissed.visible)
+        assertEquals(MainScreenTaskPhase.IDLE, dismissed.phase)
+        assertEquals(OverlayBallRingState.IDLE, dismissed.phase.toRingState())
+        assertTrue(dismissed.turnActive)
+
+        val finished = machine.onTurnCompleted("turn-end", 12_000L)
+        assertTrue("轮次结束时仍应正常给出收口反馈", finished.visible)
+        assertEquals(MainScreenTaskPhase.COMPLETED, finished.phase)
+    }
+
+    @Test
+    fun `用户点击胶囊停止后拦截本轮残余主屏动作直到新一轮对话开始`() {
+        MainScreenTaskTracker.reset()
+        try {
+            MainScreenTaskTracker.onTurnStarted(null, 1_000L)
+            assertFalse(MainScreenTaskTracker.isUserStopBlockingActions(1_100L))
+
+            MainScreenTaskTracker.markUserStopRequested(2_000L)
+            assertTrue(MainScreenTaskTracker.isUserStopBlockingActions(2_500L))
+
+            // 新一轮对话启动后自动解除上一轮停止门闩
+            MainScreenTaskTracker.onTurnStarted(null, 5_000L)
+            assertFalse(MainScreenTaskTracker.isUserStopBlockingActions(5_100L))
+        } finally {
+            MainScreenTaskTracker.reset()
+        }
+    }
 }

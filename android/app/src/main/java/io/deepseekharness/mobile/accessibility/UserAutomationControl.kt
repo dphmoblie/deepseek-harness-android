@@ -15,12 +15,14 @@ internal object UserAutomationControl {
             // 紧急停止也必须覆盖正在执行的配置包，不改变无障碍服务的系统授权。
             when (action) {
                 AutomationControlAction.EMERGENCY_STOP -> {
+                    val now = MainScreenTaskTracker.safeElapsedRealtimeMs()
+                    MainScreenTaskTracker.markUserStopRequested(now)
                     DeepSeekAccessibilityService.current()?.cancelAutomationTask()
                     WorkflowDraftRelay.cancel()
                     AutomationWorkflowRunner.stop()
                     if (MaaAutomationRunner.isRunning()) MaaAutomationRunner.stop()
                     VirtualScreenWorkflowRecorder.discardCurrent()
-                    MainScreenTaskTracker.onTurnCompleted(context, "turn-aborted", MainScreenTaskTracker.safeElapsedRealtimeMs())
+                    MainScreenTaskTracker.onTurnCompleted(context, "turn-aborted", now)
                 }
                 AutomationControlAction.PAUSE -> {
                     WorkflowDraftRelay.cancel()

@@ -630,6 +630,21 @@ class DeviceBridgeServer(
                         validateShellScript(param)
                         RootCommandGuard.verifyShizukuPermitted(param, permissions = highRiskPermissions)
                     }
+                    if (command == DeviceCommand.LAUNCH_APP &&
+                        io.deepseekharness.mobile.accessibility.MainScreenTaskTracker.isUserStopBlockingActions()
+                    ) {
+                        respondResult(
+                            output,
+                            io.deepseekharness.mobile.shizuku.DeviceCommandResult(
+                                ok = false,
+                                exitCode = 1,
+                                text = "用户已停止当前主屏自动化操作",
+                                truncated = false,
+                                errorCode = "AUTOMATION_USER_STOPPED",
+                            ),
+                        )
+                        return
+                    }
                     notifyMainScreenDeviceBridgeStart(command)
                     val executed = runOneShot(command, param)
                     notifyMainScreenDeviceBridgeFinish(command, executed)

@@ -28,6 +28,7 @@ const errorMessages: Record<string, string> = {
   PLUGIN_GIT_UNVERIFIED: '暂时无法确认运行环境是否支持 git，请稍后重试或改用 https 直链',
   PLUGIN_DATA_TOO_LARGE: '插件数据超过 16 MiB，请清理插件数据后重试（原版本保持不变）',
   PLUGIN_DATA_UNSAFE: '插件数据目录里有不安全的链接，已放弃更新（原版本保持不变）',
+  PLUGIN_DATA_HARDLINK_UNSUPPORTED: '设备无法保留插件数据的硬链接，已停止更新并保留原版本',
   PLUGIN_ROLLBACK_UNAVAILABLE: '这个插件没有可回滚的上一版',
   PLUGIN_ROLLBACK_FAILED: '回滚失败，已恢复到操作前的状态',
 }

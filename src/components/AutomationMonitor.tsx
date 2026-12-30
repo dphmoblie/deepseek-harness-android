@@ -14,7 +14,7 @@ import {
   Unlock,
 } from 'lucide-react'
 import { t } from '../i18n'
-import type { AutomationMonitorRunState, AutomationSurfaceHost } from '../platform/automationMonitor'
+import type { MaaRunState, MaaSurfaceHost } from '../platform/maa'
 import './AutomationMonitor.css'
 
 function statusLabel(status: string): string {
@@ -26,8 +26,53 @@ function statusLabel(status: string): string {
     case 'completed': return t('已完成')
     case 'failed': return t('已失败')
     case 'cancelled': return t('已取消')
+    case 'skipped': return t('已跳过')
+    case 'unverified': return t('未验证')
+    case 'interrupted': return t('已中断')
     default: return t('待命')
   }
+}
+
+export function AutomationHubBar({
+  runState,
+  onOpenLibrary,
+  onPause,
+  onResume,
+  onStop,
+}: {
+  runState: MaaRunState | null
+  onOpenLibrary: () => void
+  onPause: () => void
+  onResume: () => void
+  onStop: () => void
+}) {
+  const active = runState?.active === true
+  const status = runState?.status ?? 'idle'
+  const stateClass = status === 'running' ? ' is-running' : (status === 'paused' || status === 'waiting_ai') ? ' is-paused' : ''
+  return (
+    <div className={`auto-monitor-hub-bar${stateClass}`} data-testid="automation-hub-bar">
+      <div className="auto-monitor-title">
+        <span className={`auto-monitor-status-dot${status === 'running' ? ' is-running' : status === 'paused' || status === 'waiting_ai' ? ' is-paused' : status === 'failed' ? ' is-failed' : ''}`} />
+        <span>
+          {!active
+            ? t('副屏自动化空闲')
+            : `${runState.packageName ?? ''} · ${runState.taskName ?? ''}${runState.activeNode ? ` · ${runState.activeNode}` : ''}`}
+        </span>
+      </div>
+      <div className="auto-monitor-actions">
+        {active && status === 'paused' && (
+          <button type="button" className="auto-monitor-btn" onClick={onResume}><Play size={13} />{t('继续')}</button>
+        )}
+        {active && status !== 'paused' && (
+          <button type="button" className="auto-monitor-btn" onClick={onPause}><Pause size={13} />{t('暂停')}</button>
+        )}
+        {active && (
+          <button type="button" className="auto-monitor-btn" onClick={onStop}><Square size={13} />{t('停止')}</button>
+        )}
+        <button type="button" className="auto-monitor-btn" onClick={onOpenLibrary}>{t('查看')}</button>
+      </div>
+    </div>
+  )
 }
 
 export function AutomationMonitor({
@@ -51,9 +96,9 @@ export function AutomationMonitor({
   packageName: string
   width: number
   height: number
-  host: AutomationSurfaceHost
-  runState: AutomationMonitorRunState | null
-  onSwitchHost: (next: AutomationSurfaceHost) => void
+  host: MaaSurfaceHost
+  runState: MaaRunState | null
+  onSwitchHost: (next: MaaSurfaceHost) => void
   onToggleOrientation: () => void
   onPause: () => void
   onResume: () => void
@@ -75,6 +120,18 @@ export function AutomationMonitor({
   const taskCurrent = taskTotal > 0 ? Math.min(taskTotal, (runState?.taskIndex ?? 0) + 1) : 0
   const progressRatio = taskTotal > 0 ? taskCurrent / taskTotal : 0
   const showOverlaySvg = active && hit !== null && hit !== undefined
+  const waitAttempts = typeof runState?.waitAttempts === 'number' && runState.waitAttempts > 0 ? runState.waitAttempts : 0
+  const waitAttempt = typeof runState?.waitAttempt === 'number' ? runState.waitAttempt : 0
+  const waitElapsedMs = typeof runState?.waitElapsedMs === 'number' ? runState.waitElapsedMs : null
+  const waitRemainingMs = typeof runState?.waitRemainingMs === 'number' ? runState.waitRemainingMs : null
+  const waitState = waitAttempts > 0 && waitElapsedMs !== null
+    ? { elapsed: waitElapsedMs, remaining: waitRemainingMs, attempt: waitAttempt, attempts: waitAttempts }
+    : null
+  const waitSeconds = (ms: number) => (Math.max(0, ms) / 1000).toFixed(1)
+  // 候选节点只展示前 5 个非空名字；空串/空白是原生占位，不当成候选。
+  const candidates = (runState?.candidates ?? [])
+    .filter((name): name is string => typeof name === 'string' && name.trim() !== '')
+    .slice(0, 5)
 
   return (
     <section className="auto-monitor" aria-label={t('副屏实时预览')} data-testid="automation-monitor">
@@ -85,6 +142,13 @@ export function AutomationMonitor({
           {dimsHint && <span className="workflow-chip">{dimsHint}</span>}
           {active && taskTotal > 0 && (
             <span className="workflow-chip is-accent auto-monitor-tabular">{t('任务 {0}/{1}', taskCurrent, taskTotal)}</span>
+          )}
+          {waitState && (
+            <span className="workflow-chip is-accent auto-monitor-tabular" data-testid="automation-wait-label">
+              {t('已等待 {0}s', waitSeconds(waitState.elapsed))}
+              {waitState.remaining !== null && ` · ${t('剩余 {0}s', waitSeconds(waitState.remaining))}`}
+              {` · ${t('第 {0}/{1} 次', waitState.attempt, waitState.attempts)}`}
+            </span>
           )}
           {runState?.fallbackTier && <span className="workflow-chip is-danger">{runState.fallbackTier}</span>}
         </div>
@@ -123,57 +187,57 @@ export function AutomationMonitor({
       {!collapsed && host === 'inline' && (
         <div className="auto-monitor-stage">
           <div className={isPortrait ? 'auto-monitor-portrait-wrap' : undefined}>
-            <div className={`auto-monitor-ratio-box${isPortrait ? ' is-portrait' : ''}`} style={isPortrait ? undefined : { paddingBottom: `${Math.min(100, Math.max(35, ratioPct))}%` }}>
-              <div className="auto-monitor-canvas">
-                <strong className="auto-monitor-pkg">{packageName || t('未选择目标应用')}</strong>
-                <span className="auto-monitor-sub">
-                  {active ? (runState?.focus || runState?.activeNode || t('运行中')) : t('执行时将在副屏实时同步 ROI 框、命中框与点击涟漪')}
-                </span>
-              </div>
-              {showOverlaySvg && (
-                <svg className="auto-monitor-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                  {hit.roi && (
-                    <rect
-                      x={hit.roi[0] * 100}
-                      y={hit.roi[1] * 100}
-                      width={Math.max(0, (hit.roi[2] - hit.roi[0]) * 100)}
-                      height={Math.max(0, (hit.roi[3] - hit.roi[1]) * 100)}
-                      fill="none"
-                      stroke="#3b82f6"
-                      strokeWidth="0.8"
-                      strokeDasharray="2 1.5"
-                    />
-                  )}
-                  {hit.box && (
-                    <rect
-                      x={hit.box[0] * 100}
-                      y={hit.box[1] * 100}
-                      width={Math.max(0, (hit.box[2] - hit.box[0]) * 100)}
-                      height={Math.max(0, (hit.box[3] - hit.box[1]) * 100)}
-                      fill="rgba(34, 197, 94, 0.16)"
-                      stroke="#22c55e"
-                      strokeWidth="0.9"
-                    />
-                  )}
-                  {hit.click && (
-                    <circle
-                      cx={hit.click[0] * 100}
-                      cy={hit.click[1] * 100}
-                      r="3"
-                      fill="rgba(129, 199, 132, 0.35)"
-                      stroke="#81c784"
-                      strokeWidth="0.8"
-                    />
-                  )}
-                </svg>
-              )}
-              <span className="auto-monitor-badge">
-                {active ? `${runState?.taskName ?? ''}${runState?.activeNode ? ` · ${runState.activeNode}` : ''}` : statusLabel(status)}
-              </span>
-              <span className={`auto-monitor-lock${runState?.touchLocked ? ' is-locked' : ' is-unlocked'}`}>
-                {runState?.touchLocked ? <><Lock size={11} />{t('运行锁定')}</> : <><Unlock size={11} />{t('可手动')}</>}
+          <div className={`auto-monitor-ratio-box${isPortrait ? ' is-portrait' : ''}`} style={isPortrait ? undefined : { paddingBottom: `${Math.min(100, Math.max(35, ratioPct))}%` }}>
+            <div className="auto-monitor-canvas">
+              <strong className="auto-monitor-pkg">{packageName || t('未选择目标应用')}</strong>
+              <span className="auto-monitor-sub">
+                {active ? (runState?.focus || runState?.activeNode || t('运行中')) : t('执行时将在副屏实时同步 ROI 框、命中框与点击涟漪')}
               </span>
             </div>
+            {showOverlaySvg && (
+              <svg className="auto-monitor-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                {hit.roi && (
+                  <rect
+                    x={hit.roi[0] * 100}
+                    y={hit.roi[1] * 100}
+                    width={Math.max(0, (hit.roi[2] - hit.roi[0]) * 100)}
+                    height={Math.max(0, (hit.roi[3] - hit.roi[1]) * 100)}
+                    fill="none"
+                    stroke="#3b82f6"
+                    strokeWidth="0.8"
+                    strokeDasharray="2 1.5"
+                  />
+                )}
+                {hit.box && (
+                  <rect
+                    x={hit.box[0] * 100}
+                    y={hit.box[1] * 100}
+                    width={Math.max(0, (hit.box[2] - hit.box[0]) * 100)}
+                    height={Math.max(0, (hit.box[3] - hit.box[1]) * 100)}
+                    fill="rgba(34, 197, 94, 0.16)"
+                    stroke="#22c55e"
+                    strokeWidth="0.9"
+                  />
+                )}
+                {hit.click && (
+                  <circle
+                    cx={hit.click[0] * 100}
+                    cy={hit.click[1] * 100}
+                    r="3"
+                    fill="rgba(129, 199, 132, 0.35)"
+                    stroke="#81c784"
+                    strokeWidth="0.8"
+                  />
+                )}
+              </svg>
+            )}
+            <span className="auto-monitor-badge">
+              {active ? `${runState?.taskName ?? ''}${runState?.activeNode ? ` · ${runState.activeNode}` : ''}` : statusLabel(status)}
+            </span>
+            <span className={`auto-monitor-lock${runState?.touchLocked ? ' is-locked' : ' is-unlocked'}`}>
+              {runState?.touchLocked ? <><Lock size={11} />{t('运行锁定')}</> : <><Unlock size={11} />{t('可手动')}</>}
+            </span>
+          </div>
           </div>
         </div>
       )}
@@ -235,6 +299,15 @@ export function AutomationMonitor({
           {active && typeof runState?.jumpBackDepth === 'number' && runState.jumpBackDepth > 0 && (
             <span>{t('回跳深度 {0}', runState.jumpBackDepth)}</span>
           )}
+        </div>
+      )}
+
+      {candidates.length > 0 && (
+        <div className="auto-monitor-meta auto-monitor-tabular" data-testid="automation-candidates">
+          <span className="auto-monitor-meta-tag">{t('候选节点')}</span>
+          {candidates.map((name, index) => (
+            <span className="workflow-chip" key={`${name}-${index}`}>{name}</span>
+          ))}
         </div>
       )}
     </section>

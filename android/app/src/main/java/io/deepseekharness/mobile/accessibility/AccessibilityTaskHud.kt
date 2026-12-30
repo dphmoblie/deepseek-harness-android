@@ -155,6 +155,23 @@ internal object AccessibilityTaskHudController {
         }
 
         val view = hudView ?: createAndAttachHud(hostContext, wm, windowType, canUseA11yOverlay) ?: return
+        hudParams?.let { curParams ->
+            val m = hostContext.resources.displayMetrics
+            val fullW = (m.widthPixels - (24 * m.density).roundToInt())
+                .coerceAtLeast((180 * m.density).roundToInt())
+                .coerceAtMost((376 * m.density).roundToInt())
+            val collapsed = MainScreenTaskHudPrefs.isCollapsed(hostContext)
+            val desiredW = if (collapsed) WindowManager.LayoutParams.WRAP_CONTENT else fullW
+            val maxX = (m.widthPixels - (if (collapsed) (120 * m.density).roundToInt() else fullW)).coerceAtLeast(0)
+            val clampedX = curParams.x.coerceIn(0, maxX)
+            val clampedY = curParams.y.coerceIn((24 * m.density).roundToInt(), (m.heightPixels - (80 * m.density).roundToInt()).coerceAtLeast((24 * m.density).roundToInt()))
+            if (curParams.width != desiredW || curParams.x != clampedX || curParams.y != clampedY) {
+                curParams.width = desiredW
+                curParams.x = clampedX
+                curParams.y = clampedY
+                runCatching { wm.updateViewLayout(view, curParams) }
+            }
+        }
         view.bind(snapshot, SystemClock.elapsedRealtime())
         announceForScreenReaderIfNeeded(hostContext, view, snapshot)
 

@@ -1078,7 +1078,11 @@ function workflowParams(op, args) {
   const param = { op }
   if (op === 'runQueue' || op === 'list' && args.packageName !== undefined) param.packageName = pkg(args.packageName)
   if (['run', 'appendDraftNode', 'proposePatch'].includes(op)) param.workflowId = id(args.workflowId)
-  if ((op === 'run' || op === 'runQueue') && args.showOverlay !== undefined) {
+  if (op === 'runMaa') {
+    param.packageId = id(args.packageId)
+    if (args.task !== undefined) param.task = text(args.task, 200)
+  }
+  if ((op === 'run' || op === 'runQueue' || op === 'runMaa') && args.showOverlay !== undefined) {
     if (typeof args.showOverlay !== 'boolean') invalid()
     param.showOverlay = args.showOverlay
   }
@@ -1093,7 +1097,7 @@ function workflowParams(op, args) {
     if (args.candidateOcrText !== undefined) param.candidateOcrText = text(args.candidateOcrText, 200)
     if (args.candidateRoi !== undefined) param.candidateRoi = rect(args.candidateRoi, 1)
     if (!param.candidateOcrText && !param.candidateRoi && !args.cropRect) invalid()
-  } else if (!['list', 'run', 'runQueue', 'status', 'stop'].includes(op)) invalid()
+  } else if (!['list', 'run', 'runQueue', 'runMaa', 'status', 'stop'].includes(op)) invalid()
   if (['appendDraftNode', 'proposePatch'].includes(op) && args.cropRect !== undefined) {
     param.cropRect = rect(args.cropRect)
     if (args.greenMaskRects !== undefined) {
@@ -1183,7 +1187,7 @@ function installWorkflowTools(ctx) {
   }
   ctx.tools.register(defineTool({
     name: 'mobile_workflow_list',
-    description: '只读查询允许外部调用的工作流和单应用队列。仅显示总开关运行中、未暂停且在授权范围内的应用。',
+    description: '只读查询允许外部调用的工作流、单应用队列与已授权 MAA 配置包（maaPackages）。仅显示总开关运行中、未暂停且在授权范围内的应用。',
     parameters: { packageName: { type: 'string', description: '可选，按应用完整包名筛选。' } },
     output: WORKFLOW_OUTPUT,
     execute: (args, exec) => callBridge('automationWorkflow', workflowParams('list', args), exec.signal),
@@ -1191,10 +1195,12 @@ function installWorkflowTools(ctx) {
   }))
   ctx.tools.register(defineTool({
     name: 'mobile_workflow_run',
-    description: '按授权启动工作流或单应用队列。仅在用户要求辅助录制时追加草稿节点；接手后可提交待审补丁，不得自行合入。不得在节点中填写密码、验证码或密钥。',
+    description: '按授权启动原生工作流、单应用队列或 MAA 配置包任务（op=runMaa）。仅在用户要求辅助录制时追加草稿节点；接手后可提交待审补丁，不得自行合入。不得在节点中填写密码、验证码或密钥。',
     parameters: {
-      op: { type: 'string', enum: ['run', 'runQueue', 'appendDraftNode', 'proposePatch'], description: '默认 run。队列用 runQueue，辅助录制用 appendDraftNode，候选补丁用 proposePatch。' },
+      op: { type: 'string', enum: ['run', 'runQueue', 'runMaa', 'appendDraftNode', 'proposePatch'], description: '默认 run。队列用 runQueue，MAA 配置包用 runMaa，辅助录制用 appendDraftNode，候选补丁用 proposePatch。' },
       workflowId: { type: 'string', description: '工作流标识，必须来自已授权列表。' },
+      packageId: { type: 'string', description: '执行 MAA 配置包时填写 packageId（来自 mobile_workflow_list 的 maaPackages）。' },
+      task: { type: 'string', description: '可选，op=runMaa 时指定单任务名称；省略则执行该配置包已勾选的任务链。' },
       packageName: { type: 'string', description: '执行队列时传应用完整包名。' },
       showOverlay: { type: 'boolean', description: '是否显示副屏悬浮窗。' },
       step: { type: 'object', additionalProperties: true, description: '追加节点，含 id、title、action、locateMode；可选 ocrTarget、selector、coordinates、nextSteps 等工作流节点字段。' },
@@ -1208,7 +1214,7 @@ function installWorkflowTools(ctx) {
     output: WORKFLOW_OUTPUT,
     execute: async (args, exec) => {
       const op = args.op ?? 'run'
-      if (!['run', 'runQueue', 'appendDraftNode', 'proposePatch'].includes(op)) throw new Error('AUTOMATION_WORKFLOW_INVALID')
+      if (!['run', 'runQueue', 'runMaa', 'appendDraftNode', 'proposePatch'].includes(op)) throw new Error('AUTOMATION_WORKFLOW_INVALID')
       let param = workflowParams(op, args)
       if (op === 'appendDraftNode') {
         const sessionId = exec.agent?.session?.id
@@ -1218,7 +1224,7 @@ function installWorkflowTools(ctx) {
         if (Buffer.byteLength(param) > 65536) throw new Error('AUTOMATION_WORKFLOW_INVALID')
       }
       const result = await callBridge('automationWorkflow', param, exec.signal)
-      if (op === 'run' || op === 'runQueue') monitor(result, exec.agent?.session?.id)
+      if (op === 'run' || op === 'runQueue' || op === 'runMaa') monitor(result, exec.agent?.session?.id)
       return result
     },
     presentCall: () => present('执行工作流操作'),

@@ -24,13 +24,26 @@ import type {
   VirtualScreenRecordingState,
   VirtualScreenRecordingStopResult,
 } from './workflows'
-import type { AutomationSurfaceHost } from './automationMonitor'
+import type {
+  MaaFallbackPolicy,
+  MaaFailureFrame,
+  MaaLaunchResult,
+  MaaPackageDetail,
+  MaaPackageState,
+  MaaPackageSummary,
+  MaaRunHistory,
+  MaaRunHistoryList,
+  MaaRunState,
+  MaaSurfaceHost,
+  MultiAppBatchItemInput,
+  MultiAppPreflightReport,
+  VirtualScreenConflict,
+} from './maa'
 
 export type {
   AutomationAppQueueConfig,
   AutomationWorkflowRevision,
   CropVirtualScreenTemplateOptions,
-  WorkflowCanvasSize,
   VirtualScreenStaticFrame,
   VirtualScreenTemplateResult,
   AccessibilityAutomationPackages,
@@ -2278,8 +2291,28 @@ export interface RuntimeBridge {
   stopAutomationWorkflow: () => Promise<AutomationWorkflowRunState>
   /** 读取当前或最近一次工作流执行进度与每步识别详情。 */
   getAutomationWorkflowRunState: () => Promise<AutomationWorkflowRunState>
-  /** 切换副屏承载方式（页内 / 小窗 / 全屏 / 画中画）。 */
-  setVirtualScreenSurfaceHost: (options: { host: AutomationSurfaceHost }) => Promise<{ host: AutomationSurfaceHost; pauseInlinePreview: boolean; overlayVisible: boolean }>
+  listMaaPackages: () => Promise<{ packages: MaaPackageSummary[] }>
+  getMaaPackageDetail: (options: { packageId: string; task?: string; state?: MaaPackageState }) => Promise<MaaPackageDetail>
+  saveMaaPackageState: (options: { packageId: string; state?: MaaPackageState; reset?: boolean }) => Promise<MaaPackageSummary>
+  deleteMaaPackage: (options: { packageId: string }) => Promise<{ deleted: boolean }>
+  importMaaPackageZip: (options: { zipBase64: string }) => Promise<MaaPackageSummary>
+  importMaaPackageInbox: () => Promise<MaaPackageSummary>
+  runMaaTask: (options: { packageId: string; task?: string; mode: 'single_task' | 'single_app'; showOverlay?: boolean; forceSwitch?: boolean; recoverySessionId?: string }) => Promise<MaaLaunchResult>
+  preflightMultiAppBatch: (options: { items: MultiAppBatchItemInput[] }) => Promise<MultiAppPreflightReport>
+  runMultiAppBatch: (options: { items: MultiAppBatchItemInput[]; policy?: MaaFallbackPolicy; showOverlay?: boolean; recoverySessionId?: string }) => Promise<MaaLaunchResult>
+  pauseMaaAutomation: () => Promise<MaaRunState>
+  resumeMaaAutomation: () => Promise<MaaRunState>
+  stopMaaAutomation: () => Promise<MaaRunState>
+  skipMaaAutomation: () => Promise<MaaRunState>
+  getMaaRunState: () => Promise<MaaRunState>
+  /** 列出已落盘的运行历史摘要（新的在前；可按配置包过滤）。 */
+  listMaaRunHistory: (options?: { packageId?: string; limit?: number }) => Promise<MaaRunHistoryList>
+  /** 读取单次运行的完整历史：事件流与失败现场元数据（不含截图内容）。 */
+  getMaaRunHistory: (options: { runId: string; limit?: number }) => Promise<MaaRunHistory>
+  /** 读取一份失败现场截图；返回的 Base64 只用于 `<img>`，不写日志。 */
+  getMaaFailureFrame: (options: { runId: string; index: number }) => Promise<MaaFailureFrame>
+  setVirtualScreenSurfaceHost: (options: { host: MaaSurfaceHost }) => Promise<{ host: MaaSurfaceHost; pauseInlinePreview: boolean; overlayVisible: boolean }>
+  checkVirtualScreenConflict: (options: { packageName: string }) => Promise<{ conflict: VirtualScreenConflict | null }>
   /**
    * 读某个包已保存的自动化规则（**只读**）。
    *

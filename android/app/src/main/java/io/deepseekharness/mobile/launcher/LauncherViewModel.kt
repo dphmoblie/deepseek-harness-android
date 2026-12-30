@@ -95,6 +95,7 @@ internal data class LauncherState(
     val installed get() = status?.installedVersion != null
     val running get() = status?.phase == RuntimePhase.RUNNING
     val busy get() = task != null
+    val harnessVersionBusy get() = task == "Harness 版本"
 }
 
 /** 首页在线运行时更新提示的节流与口径守卫：不拉取完整目录，安装版本变化或已有内置更新时立即失效。 */
@@ -224,6 +225,7 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
         super.onCleared()
     }
 
+    @Synchronized
     private fun acquire(): LauncherRuntime {
         if (closed) throw CancellationException()
         runtime?.let { return it }
@@ -351,11 +353,11 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     }
 
     private fun begin(target: RenderTarget?, prewarm: Boolean, sessionId: String? = null, once: String? = null) {
-        val owner = runtime ?: return
-        val accepted = owner.epoch
+        val preAccepted = runtime?.epoch
         val generation = openGeneration
         val at = SystemClock.elapsedRealtime()
         submit(if (prewarm) "预启动" else if (target == null) "启动服务" else "正在进入对话") {
+            val accepted = preAccepted ?: epoch
             val browser = if (target == RenderTarget.EXTERNAL) {
                 val preferred = once ?: store.externalBrowserPackage()
                 val choices = ExternalBrowsers.list(app)
@@ -379,11 +381,10 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     }
 
     fun stopService() {
-        val owner = runtime ?: return
         val task = data.value.task
         if (task != null && task !in setOf("预启动", "启动服务", "正在进入对话")) return
         cancelNavigation()
-        owner.cancelStart()
+        runtime?.cancelStart()
         if (task == null) submit("正在停止运行环境") { stop() }
         else {
             stopPending = true
@@ -429,6 +430,8 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
         }
         io.deepseekharness.mobile.OverlayBallService.refreshAppearance()
         io.deepseekharness.mobile.virtualscreen.VirtualScreenService.refreshAppearance()
+        TaskNotification.refreshTaskStatus(app)
+        MainScreenTaskTracker.onPreferenceChanged(app, MainScreenTaskHudPrefs.isEnabled(app))
     }
 
     fun policy(probe: Boolean) = submit("AI 高危操作控制") {
@@ -904,13 +907,15 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
         val stopping = action == AutomationControlAction.EMERGENCY_STOP || action == AutomationControlAction.PAUSE
         if (closed || !foreground || (!stopping && data.value.busy)) return
         val generation = openGeneration
-        val owner = runtime ?: return
         scope.launch(Dispatchers.IO) {
             try {
+                val owner = acquire()
                 owner.audited(AuditEvent.ACCESSIBILITY_CONFIG) {
                     if (!stopping && (closed || !foreground || openGeneration != generation)) return@audited
                     UserAutomationControl.change(app, action, version)
                 }
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (error: Exception) { report(error) }
             finally {
                 val status = AutomationControlStore.runtime(app)

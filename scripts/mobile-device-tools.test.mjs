@@ -1234,3 +1234,40 @@ test('仅向指定会话投递代录和确认后的接手，销毁插件时终�
   cleanup.forEach(fn => fn?.())
   assert.equal(timers.size, 0)
 })
+
+test('mobile_workflow_run 支持 op=runMaa 并通过同一套监听唤醒原会话接手', async t => {
+  const messages = []
+  const state = {
+    active: true,
+    kind: 'maa',
+    runId: 'maa-run-1',
+    packageId: '0123456789abcdef0123456789abcdef',
+    status: 'running',
+    aiRecoveryMode: 'auto',
+  }
+  const f = fixture(t, () => ok(JSON.stringify(state)), {
+    sessionController: { async prompt(request) { messages.push(request); return { accepted: true } } },
+  })
+  const timers = []
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+    if (ms === 1500) timers.push(fn)
+    return { unref() {} }
+  })
+  const run = f.tools.get('mobile_workflow_run')
+  await assert.rejects(run.execute({ op: 'runMaa', packageId: '../bad' }, {}), /AUTOMATION_WORKFLOW_INVALID/u)
+  await run.execute(
+    { op: 'runMaa', packageId: '0123456789abcdef0123456789abcdef', task: '每日悬赏', showOverlay: true },
+    { agent: { session: { id: 'maa-session' } } },
+  )
+  assert.deepEqual(JSON.parse(f.requests[0].param), {
+    op: 'runMaa',
+    packageId: '0123456789abcdef0123456789abcdef',
+    task: '每日悬赏',
+    showOverlay: true,
+  })
+  Object.assign(state, { status: 'waiting_ai', recoveryId: 'maa-rec-1', aiStepsRemaining: 3 })
+  await timers.shift()()
+  await timers.shift()()
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0].sessionId, 'maa-session')
+})
