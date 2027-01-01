@@ -1,6 +1,8 @@
 package io.deepseekharness.mobile.launcher
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -183,7 +185,28 @@ internal fun NativeVersionsPanel(
         AlertDialog(
             onDismissRequest = { pending = null },
             title = { Text(title, fontWeight = FontWeight.Bold) },
-            text = { Text(message) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(message)
+                    if (p.operation == "select") {
+                        val target = if (p.version == "bundled") bundledVersion else p.version
+                        val source = if (active == "bundled") bundledVersion else active
+                        val bindings = harness?.optJSONArray("pluginBindings")
+                        val changes = (0 until minOf(64, bindings?.length() ?: 0)).mapNotNull { bindings?.optJSONObject(it) }
+                            .filter { it.optString("host") == target || it.optString("host") == source }.groupBy { it.optString("id") }
+                        if (changes.isNotEmpty()) Text(tr("插件版本管理"), fontWeight = FontWeight.Bold)
+                        changes.forEach { (id, rows) ->
+                            val to = rows.firstOrNull { it.optString("host") == target }
+                            val label = when {
+                                to == null -> tr("未绑定，不加载")
+                                !to.optBoolean("enabled") -> tr("已禁用")
+                                else -> "v" + to.optString("version")
+                            }
+                            Text("$id → $label", fontSize = 13.sp)
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(
                     onClick = {

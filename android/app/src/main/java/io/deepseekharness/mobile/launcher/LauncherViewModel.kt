@@ -64,6 +64,7 @@ internal data class LauncherState(
     val browser: String? = null,
     val browsers: List<ExternalBrowsers.Browser> = emptyList(),
     val plugins: JSONObject? = null,
+    val pluginStore: PluginStoreCatalog? = null,
     val harness: JSONObject? = null,
     val online: List<String>? = null,
     val ubuntu: List<String>? = null,
@@ -497,6 +498,32 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
         if (name != null && ExternalBrowsers.select(app, name) == null) throw RuntimeFailure("EXTERNAL_BROWSER_UNAVAILABLE", "浏览器不可用")
         store.setExternalBrowserPackage(name)
         data.update { it.copy(browser = name, notice = "已保存") }
+    }
+
+    /** 读本地目录不依赖运行时。批量操作只允许预下载，每个成功包都立即反馈并可离线复用。 */
+    fun pluginStore(requests: List<PluginStoreRequest>) = submit("插件商店") {
+        val catalog = PluginStoreCatalog.load(app)
+        data.update { it.copy(pluginStore = catalog) }
+        if (requests.isEmpty()) {
+            if (data.value.installed) {
+                val result = audited(AuditEvent.PLUGIN_LIST) { controller.managePlugins("list", null, null, null) }
+                data.update { it.copy(plugins = result) }
+            }
+            return@submit
+        }
+        require(requests.size <= catalog.releases.size && requests.distinct().size == requests.size)
+        require(requests.size == 1 || requests.all { it.action == StoreAction.DOWNLOAD })
+        requests.forEach { request ->
+            val event = when (request.action) {
+                StoreAction.DOWNLOAD -> AuditEvent.PLUGIN_IMPORT
+                StoreAction.INSTALL -> AuditEvent.PLUGIN_UPDATE
+                StoreAction.REMOVE -> AuditEvent.PLUGIN_PRUNE
+                else -> AuditEvent.PLUGIN_ENABLE
+            }
+            val result = audited(event) { controller.managePluginStore(request) }
+            data.update { it.copy(plugins = result) }
+        }
+        data.update { it.copy(notice = "插件商店已更新") }
     }
 
     fun plugins(op: String, id: String?, enabled: Boolean?, child: String?, source: String?) = submit("插件管理") {

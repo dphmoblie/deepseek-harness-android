@@ -71,7 +71,16 @@ internal class HarnessVersions(private val context: Context, private val store: 
         return JSONObject().put("active", current).put("installed", entries)
             .put("environmentAvailable", environment != null)
             .put("bundledVersion", store.installedManifest()?.dshVersion ?: JSONObject.NULL)
+            .put("pluginBindings", pluginBindings())
     }
+
+    // 只在用户查看版本列表时读取小索引；损坏不阻断手动管理，切换仍以访客实际校验为准。
+    private fun pluginBindings(): JSONArray = runCatching {
+        val file = File(store.currentRoot, "root/.dsh-mobile/plugin-manager/store-v1.json")
+        requirePlainPath(store.currentRoot, file, allowMissing = true)
+        val index = read(file) ?: return@runCatching JSONArray()
+        PluginStoreCatalog.load(context).bindings(index)
+    }.getOrElse { JSONArray() }
 
     /**
      * 安装一个上游 npm 版本。

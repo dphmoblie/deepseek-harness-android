@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -93,16 +94,21 @@ internal fun NativePluginsPanel(
     running: Boolean,
     tr: (String) -> String,
     onGoHome: () -> Unit,
+    onStore: (String) -> Unit,
     onRequest: (operation: String, id: String?, enabled: Boolean?, childId: String?, source: String?) -> Unit,
 ) {
     val palette = LocalDshPalette.current
     val blocked = busy || running || !installed
     val plugins = remember(catalog) { parsePluginCatalog(catalog) }
-    var query by remember { mutableStateOf("") }
-    var filter by remember { mutableStateOf(PluginFilter.ALL) }
+    val managed = remember(catalog) {
+        val copies = catalog?.optJSONObject("store")?.optJSONArray("copies")
+        (0 until minOf(64, copies?.length() ?: 0)).mapNotNull { copies?.optJSONObject(it)?.optString("id") }.toSet()
+    }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf(PluginFilter.ALL) }
     var filterOpen by remember { mutableStateOf(false) }
     var actionsOpen by remember { mutableStateOf(false) }
-    var hideOfficial by remember { mutableStateOf(false) }
+    var hideOfficial by rememberSaveable { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
     var disablePending by remember { mutableStateOf(false) }
     var limit by remember(catalog) { mutableIntStateOf(PLUGIN_PAGE_SIZE) }
@@ -127,13 +133,11 @@ internal fun NativePluginsPanel(
 
     // 标题 + 工具栏（对应 .plugin-heading）
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            tr("插件管理"),
-            color = palette.ink,
-            fontSize = 26.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.5).sp,
-        )
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(tr("插件管理"), modifier = Modifier.weight(1f), color = palette.ink, fontSize = 26.sp,
+                fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+            DshSecondaryButton(tr("插件商店"), icon = DshIcons.Compass, compact = true, onClick = { onStore("") })
+        }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -288,6 +292,7 @@ internal fun NativePluginsPanel(
                     section.forEach { group ->
                         PluginPackageCard(
                             group = group,
+                            onStore = if (group.id in managed) ({ onStore(group.id) }) else null,
                             isExpanded = group.id in expanded,
                             locked = blocked,
                             tr = tr,
@@ -322,6 +327,7 @@ internal fun NativePluginsPanel(
 @Composable
 private fun PluginPackageCard(
     group: PluginUi,
+    onStore: (() -> Unit)?,
     isExpanded: Boolean,
     locked: Boolean,
     tr: (String) -> String,
@@ -405,20 +411,24 @@ private fun PluginPackageCard(
         if (isExpanded) {
             group.file?.let { Text(it, color = palette.cardMuted, fontSize = 11.5.sp) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DshSecondaryButton(
-                    text = tr("更新所属插件包"),
-                    icon = DshIcons.Refresh,
-                    enabled = !locked && !group.official,
-                    onClick = { onAsk(PluginAction("update", "更新插件", group.id, detail = group.id)) },
-                    compact = true,
-                )
-                DshSecondaryButton(
-                    text = tr("回滚到上一版本"),
-                    icon = DshIcons.Undo,
-                    enabled = !locked && !group.locked && group.rollback != null,
-                    onClick = { onAsk(PluginAction("rollback", "回滚插件", group.id, detail = "${group.id} → ${group.rollback}")) },
-                    compact = true,
-                )
+                if (onStore != null) {
+                    DshSecondaryButton(tr("插件版本管理"), onClick = onStore, icon = DshIcons.Layers, compact = true)
+                } else {
+                    DshSecondaryButton(
+                        text = tr("更新所属插件包"),
+                        icon = DshIcons.Refresh,
+                        enabled = !locked && !group.official,
+                        onClick = { onAsk(PluginAction("update", "更新插件", group.id, detail = group.id)) },
+                        compact = true,
+                    )
+                    DshSecondaryButton(
+                        text = tr("回滚到上一版本"),
+                        icon = DshIcons.Undo,
+                        enabled = !locked && !group.locked && group.rollback != null,
+                        onClick = { onAsk(PluginAction("rollback", "回滚插件", group.id, detail = "${group.id} → ${group.rollback}")) },
+                        compact = true,
+                    )
+                }
             }
             if (relinkable) {
                 DshInlineAlert(

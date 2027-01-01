@@ -81,6 +81,7 @@ import kotlinx.coroutines.launch
 internal enum class Page(val title: String, val eyebrow: String? = null) {
     HOME("首页"),
     PLUGINS("插件"),
+    PLUGIN_STORE("插件商店", "插件管理"),
     SETTINGS("设置"),
 
     MODELS("模型与密钥", "设置"),
@@ -401,6 +402,8 @@ private fun NativeShell(
     var history by rememberSaveable(stateSaver = historySaver) {
         mutableStateOf(if (firstRun) listOf(Page.HOME, Page.PERMISSIONS) else listOf(Page.HOME))
     }
+    var storeQuery by remember { mutableStateOf("") }
+    val pluginPageState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val page = history.last()
     val pageScrolls = remember { mutableStateMapOf<Page, ScrollState>() }
     var navMotion by remember { mutableStateOf(NavMotion.TAB) }
@@ -455,7 +458,7 @@ private fun NativeShell(
                 Page.MAA, Page.MODELS, Page.MODELS_PROVIDERS, Page.PERMISSIONS, Page.WORKFLOWS,
                 Page.TERMINAL, Page.STORAGE, Page.PAIRING, Page.VIRTUAL, Page.DIAGNOSTICS,
                 Page.DIAGNOSTICS_CAPABILITY, Page.FILES, Page.RUNTIME_NETWORK, Page.RUNTIME_KEEPALIVE,
-                Page.UPDATES, Page.BACKUPS, Page.SESSIONS, Page.PLUGINS, Page.VERSIONS,
+                Page.UPDATES, Page.BACKUPS, Page.SESSIONS, Page.PLUGINS, Page.PLUGIN_STORE, Page.VERSIONS,
                 Page.ENVIRONMENT, Page.VERSIONS_RUNTIME, Page.VERSIONS_HARNESS,
             ),
         )
@@ -530,6 +533,7 @@ private fun NativeShell(
                 Page.VIRTUAL -> vm.virtualSettings(null)
                 Page.DIAGNOSTICS -> vm.readDiagnostics(false)
                 Page.RUNTIME_NETWORK -> vm.browsers()
+                Page.PLUGIN_STORE -> vm.pluginStore(emptyList())
                 Page.PLUGINS -> if (state.installed) vm.plugins("list", null, null, null, null)
                 Page.FILES -> vm.listFiles(state.place, state.directory?.path.orEmpty(), null)
                 Page.MAA -> vm.maa("list", "", null)
@@ -737,15 +741,23 @@ private fun NativeShell(
                                 tr = tr,
                                 navigate = ::navigate,
                             )
-                            Page.PLUGINS -> NativePluginsPanel(
-                                catalog = state.plugins,
-                                installed = state.installed,
-                                busy = state.busy,
-                                running = state.running,
-                                tr = tr,
-                                onGoHome = { navigate(Page.HOME) },
-                                onRequest = vm::plugins,
+                            Page.PLUGIN_STORE -> NativePluginStorePanel(
+                                catalog = state.pluginStore, plugins = state.plugins, installed = state.installed,
+                                running = state.running, busy = state.busy, initialQuery = storeQuery, tr = tr,
+                                onAction = vm::pluginStore, onVersions = { navigate(Page.VERSIONS_HARNESS) },
                             )
+                            Page.PLUGINS -> pluginPageState.SaveableStateProvider("plugins") {
+                                NativePluginsPanel(
+                                    catalog = state.plugins,
+                                    installed = state.installed,
+                                    busy = state.busy,
+                                    running = state.running,
+                                    tr = tr,
+                                    onGoHome = { navigate(Page.HOME) },
+                                    onRequest = vm::plugins,
+                                    onStore = { query -> storeQuery = query; navigate(Page.PLUGIN_STORE) },
+                                )
+                            }
                             Page.MODELS -> state.settings?.let { settings ->
                                 NativeModelsPanel(
                                     settings = settings,
@@ -1290,7 +1302,8 @@ private fun NativeShell(
                     navTabs.forEach { (item, icon) ->
                         val active = page == item ||
                             (item == Page.HOME && page == Page.SESSIONS) ||
-                            (item == Page.SETTINGS && page !in listOf(Page.HOME, Page.SESSIONS, Page.PLUGINS))
+                            (item == Page.PLUGINS && page == Page.PLUGIN_STORE) ||
+                            (item == Page.SETTINGS && page !in listOf(Page.HOME, Page.SESSIONS, Page.PLUGINS, Page.PLUGIN_STORE))
                         val pillShape = RoundedCornerShape(20.dp)
                         val tabPillBg by animateColorAsState(
                             targetValue = if (active) palette.accentSoft.copy(alpha = if (palette.appearance.isGlassActive) 0.76f else 1f) else Color.Transparent,
@@ -1435,6 +1448,11 @@ private fun syncHarnessThemeIfActive(context: Context, appearance: LauncherAppea
 }
 
 private fun errorLabel(code: String): String = when (code) {
+    "PLUGIN_STORE_IN_USE" -> "请先解除版本锁定或绑定，已接管的插件请在商店管理。"
+    "PLUGIN_STORE_STALE" -> "Harness 已切换，请刷新商店后重新确认。"
+    "PLUGIN_STORE_INTEGRITY" -> "安装包校验失败，请重新下载。"
+    "PLUGIN_DEPENDENCY_UNSUPPORTED", "PLUGIN_ENGINE_UNSUPPORTED" -> "插件或依赖不适配此 Harness，请选择其他版本。"
+    "PLUGIN_UPDATE_FAILED" -> "插件下载或安装失败，请检查网络和存储空间。"
     "HARNESS_WEBVIEW_INCOMPATIBLE", "HARNESS_WEBVIEW_UNAVAILABLE" -> "应用内浏览器不可用，请改用外部浏览器。"
     "HARNESS_BROWSER_UNAVAILABLE" -> "没有可用的浏览器"
     "EXTERNAL_BROWSER_UNAVAILABLE" -> "请重新选择浏览器"
