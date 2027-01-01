@@ -53,8 +53,7 @@ internal class RuntimePageRouter(private val context: Context) {
                     context.startActivity(Intent(context, HarnessActivity::class.java)
                         .putExtra(HarnessActivity.EXTRA_OPENED_AT, request.acceptedAtMillis)
                         .apply {
-                            if (sessionId == null) putExtra(HarnessActivity.EXTRA_RESET_TO_HOME, true)
-                            else putExtra(HarnessActivity.EXTRA_SESSION_ID, sessionId)
+                            if (sessionId != null) putExtra(HarnessActivity.EXTRA_SESSION_ID, sessionId)
                         }
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))
                 } catch (error: Throwable) {

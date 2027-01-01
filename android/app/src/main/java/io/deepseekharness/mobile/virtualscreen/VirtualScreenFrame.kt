@@ -187,6 +187,27 @@ internal class VirtualScreenFrame(context: Context) : FrameLayout(context) {
         preview.contentDescription = AppLanguage.localizedContext(context).getString(R.string.virtual_screen_picture_description)
     }
 
+    private var controlBgColor: Int = CONTROL_BACKGROUND_COLOR
+    private var controlTextColor: Int = CONTROL_TEXT_COLOR
+    private var controlBorderColor: Int = 0x00000000
+
+    /** 使副屏画面顶栏与控制芯片对齐应用当前主题配色（不改变交互与防误触逻辑）。 */
+    fun applyTheme(chromeColor: Int, chipBgColor: Int, chipTextColor: Int, chipBorderColor: Int) {
+        chromeBar.setBackgroundColor(chromeColor)
+        controlBgColor = chipBgColor
+        controlTextColor = chipTextColor
+        controlBorderColor = chipBorderColor
+        for (i in 0 until controlRow.childCount) {
+            val child = controlRow.getChildAt(i) as? TextView ?: continue
+            child.setTextColor(chipTextColor)
+            child.background = GradientDrawable().apply {
+                setColor(chipBgColor)
+                cornerRadius = dp(14).toFloat()
+                if ((chipBorderColor ushr 24) > 0) setStroke(dp(1).coerceAtLeast(1), chipBorderColor)
+            }
+        }
+    }
+
     /**
      * 装载画面上的控制芯片；每个宿主只调一次。传空清单 = 这处画面不给出口（芯片整排收起）。
      *
@@ -199,11 +220,12 @@ internal class VirtualScreenFrame(context: Context) : FrameLayout(context) {
             controlRow.addView(TextView(context).apply {
                 text = control.label
                 textSize = 12f
-                setTextColor(CONTROL_TEXT_COLOR)
+                setTextColor(controlTextColor)
                 setPadding(dp(10), dp(5), dp(10), dp(5))
                 background = GradientDrawable().apply {
-                    setColor(CONTROL_BACKGROUND_COLOR)
+                    setColor(controlBgColor)
                     cornerRadius = dp(14).toFloat()
+                    if ((controlBorderColor ushr 24) > 0) setStroke(dp(1).coerceAtLeast(1), controlBorderColor)
                 }
                 isClickable = true
                 contentDescription = AppLanguage.localizedContext(context).getString(R.string.virtual_screen_control_description, control.label)

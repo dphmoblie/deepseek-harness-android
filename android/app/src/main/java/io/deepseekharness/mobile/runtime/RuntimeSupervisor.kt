@@ -113,6 +113,11 @@ class RuntimeSupervisor(
     @Volatile private var harnessAccess: HarnessAccess? = null
     private var deviceBridgeAccess: DeviceBridgeAccess? = null
     private var staleHarnessReapedWhileIdle = false
+    @Volatile private var nextBundledPluginsVerified: Boolean? = null
+
+    internal fun hintBundledPluginsVerified(verified: Boolean?) {
+        nextBundledPluginsVerified = verified
+    }
 
     init {
         // 桥接层（io.deepseekharness.mobile.MobileRuntimePlugin）拿不到本类的引用：
@@ -131,6 +136,8 @@ class RuntimeSupervisor(
         timings: HarnessStartTimings? = null,
         selectedVersion: String? = null,
     ): RuntimeStateSnapshot {
+        val bundledPluginsVerified = nextBundledPluginsVerified
+        nextBundledPluginsVerified = null
         val startEpoch = expectedStartEpoch ?: startCancellationEpoch.get()
         if (expectedStartEpoch != null && startCancellationEpoch.get() != startEpoch) {
             throw RuntimeFailure(START_CANCELLED_CODE, "Harness 启动已取消")
@@ -190,6 +197,10 @@ class RuntimeSupervisor(
         val taskRunId = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
         // 普通启动和切换复用控制器已确认的版本，回滚和配置重启才读取恢复后的选择。
         val independentFrontend = (selectedVersion ?: HarnessVersions.selectedOrBundled(store)) != HarnessVersions.BUNDLED
+        if (!independentFrontend) {
+            // 此时 prepareRuntime 已刷新完毕；在后台与 Keystore 解密、补丁落盘并行计算模块树指纹。
+            launchResolver.prefetchModuleInventory(bundledPluginsVerified)
+        }
         val launch = try {
             val configuredProviders = store.providerApiKeys().keys
             val providerPatchPath = store.prepareProviderPatch(configuredProviders)

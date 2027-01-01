@@ -60,6 +60,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.deepseekharness.mobile.*
 import io.deepseekharness.mobile.accessibility.AutomationControlAction
+import io.deepseekharness.mobile.accessibility.AutomationControlStore
 import io.deepseekharness.mobile.accessibility.AutomationRuntime
 import io.deepseekharness.mobile.accessibility.MainScreenTaskHudPrefs
 import io.deepseekharness.mobile.accessibility.MainScreenTaskPhase
@@ -124,6 +125,11 @@ internal enum class Page(val title: String, val eyebrow: String? = null) {
     TARGETS("无障碍与白名单", "设置 / 自动化"),
     VIRTUAL("目标应用副屏", "设置 / 自动化"),
     WORKFLOWS("运行控制与规则", "设置 / 自动化"),
+    AUTOMATION_CREATE("新建 / 录制工作流", "设置 / 运行控制与规则"),
+    AUTOMATION_RULES("单步规则与应用参数", "设置 / 新建 / 录制工作流"),
+    AUTOMATION_LIBRARY("已保存的应用自动化", "设置 / 运行控制与规则"),
+    AUTOMATION_APP("应用自动化详情", "设置 / 已保存的应用自动化"),
+    AUTOMATION_LOGS("会话运行记录与任务台账", "设置 / 运行控制与规则"),
     MAA("MAA 配置包", "设置 / 自动化"),
     HISTORY("运行记录", "设置 / 自动化"),
 
@@ -456,6 +462,8 @@ private fun NativeShell(
                 Page.TARGETS, Page.HISTORY, Page.POLICY, Page.PRESERVE, Page.CLEANUP,
                 Page.APPEARANCE_DISPLAY, Page.APPEARANCE_BACKGROUND, Page.APPEARANCE_DSH,
                 Page.MAA, Page.MODELS, Page.MODELS_PROVIDERS, Page.PERMISSIONS, Page.WORKFLOWS,
+                Page.AUTOMATION_CREATE, Page.AUTOMATION_RULES, Page.AUTOMATION_LIBRARY,
+                Page.AUTOMATION_APP, Page.AUTOMATION_LOGS,
                 Page.TERMINAL, Page.STORAGE, Page.PAIRING, Page.VIRTUAL, Page.DIAGNOSTICS,
                 Page.DIAGNOSTICS_CAPABILITY, Page.FILES, Page.RUNTIME_NETWORK, Page.RUNTIME_KEEPALIVE,
                 Page.UPDATES, Page.BACKUPS, Page.SESSIONS, Page.PLUGINS, Page.PLUGIN_STORE, Page.VERSIONS,
@@ -484,8 +492,15 @@ private fun NativeShell(
             else Toast.makeText(activity, tr("请选择有效的图片或视频文件"), Toast.LENGTH_SHORT).show()
         }
     }
+    val automationPages = setOf(
+        Page.WORKFLOWS, Page.AUTOMATION_CREATE, Page.AUTOMATION_RULES,
+        Page.AUTOMATION_LIBRARY, Page.AUTOMATION_APP, Page.AUTOMATION_LOGS, Page.MAA,
+    )
     val packagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (page == Page.MAA && uri != null) vm.importMaa(uri)
+        if (page in automationPages && uri != null) vm.importMaa(uri)
+    }
+    val workflowPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (page in automationPages && uri != null) vm.importWorkflow(uri)
     }
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         if (page == Page.PAIRING) result.contents?.let { vm.pairing("pair", it) }
@@ -515,7 +530,14 @@ private fun NativeShell(
         else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
     LaunchedEffect(page) {
-        if (page == Page.WORKFLOWS || page == Page.MAA) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.observeWorkflow() }
+        if (page in automationPages) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.observeWorkflow() }
+    }
+    // 运行时已安装时，待首页首帧与动效安定后在主线程空闲期预热 Chromium WebView，缩短首次进入对话等待。
+    LaunchedEffect(state.installed) {
+        if (state.installed) {
+            kotlinx.coroutines.delay(350L)
+            io.deepseekharness.mobile.HarnessWebViewWarmup.warmUpOnIdle(activity)
+        }
     }
     var loaded by remember(page) { mutableStateOf(false) }
     LaunchedEffect(page, state.busy, state.status != null) {
@@ -537,7 +559,17 @@ private fun NativeShell(
                 Page.PLUGINS -> if (state.installed) vm.plugins("list", null, null, null, null)
                 Page.FILES -> vm.listFiles(state.place, state.directory?.path.orEmpty(), null)
                 Page.MAA -> vm.maa("list", "", null)
-                Page.WORKFLOWS -> vm.workflow("list", null)
+                Page.WORKFLOWS, Page.AUTOMATION_CREATE, Page.AUTOMATION_LIBRARY -> vm.workflow("list", null)
+                Page.AUTOMATION_RULES -> {
+                    vm.workflow("list", null)
+                    val target = state.appRulesPkg.ifBlank { state.selectedAppPackage }
+                    if (target.isNotBlank()) vm.loadAppRules(target)
+                }
+                Page.AUTOMATION_APP -> {
+                    val pkg = state.selectedAppPackage
+                    if (pkg.isNotBlank()) vm.loadAutomationAppDetail(pkg) else vm.workflow("list", null)
+                }
+                Page.AUTOMATION_LOGS -> vm.loadAutomationLogs()
                 Page.VERSIONS, Page.ENVIRONMENT, Page.VERSIONS_RUNTIME, Page.VERSIONS_HARNESS -> vm.readVersions()
                 Page.SESSIONS -> vm.sessions()
                 Page.STORAGE -> vm.storage()
@@ -549,13 +581,19 @@ private fun NativeShell(
     }
 
     val draft = state.draft
-    if (draft != null && page == Page.WORKFLOWS) {
+    if (draft != null && page in automationPages) {
         Reader {
-            state.error?.let { DshInlineAlert(tr("操作失败"), "${tr(errorLabel(it))} · $it", isDanger = true) }
-            DshCard {
-                NativeWorkflowEditor(draft, { vm.writeDraft(draft, null, it) }, state.busy, tr,
-                    { vm.writeDraft(draft, it, null) }, vm::closeDraft)
-            }
+            state.error?.let { DshInlineAlert(tr("操作失败"), tr(launcherErrorMessage(it)), isDanger = true) }
+            NativeWorkflowEditor(
+                draft = draft,
+                revise = { vm.writeDraftFull(draft, null, it) },
+                busy = state.busy,
+                tr = tr,
+                save = { vm.writeDraftFull(draft, it, null) },
+                close = vm::closeDraft,
+                onResolvePatch = vm::resolveWorkflowPatch,
+                onRevertPatch = vm::revertWorkflowPatch,
+            )
         }
         return
     }
@@ -620,20 +658,23 @@ private fun NativeShell(
                 val page = activePage
                 val scrollState = pageScrolls.getOrPut(page) { ScrollState(0) }
                 Reader(scrollState = scrollState) {
+                        val hasCustomTitle = page in setOf(Page.HOME, Page.SETTINGS, Page.PLUGINS, Page.FILES)
                         // 页头：首页、设置、插件、文件各自采用原版专属头部，其余二三级页统一使用 DshPageHeader
-                        when (page) {
-                            Page.HOME, Page.SETTINGS, Page.PLUGINS, Page.FILES -> Unit
-                            else -> DshPageHeader(
+                        if (!hasCustomTitle) {
+                            DshPageHeader(
                                 title = tr(page.title),
                                 eyebrow = page.eyebrow?.split(" / ")?.joinToString(" / ") { tr(it) },
                                 backDescription = tr("返回"),
                                 onBack = ::back,
                             )
+                            // 二三级子页的活动任务进度卡紧跟页头标题下方显示
+                            ActiveTaskProgressCard(state, page, activity, download, telemetry, tr)
                         }
 
                         // 主屏无障碍 AI 任务实况进度卡（在首页、自动化与保活页实时同步展示）
                         if (liveMainTask.visible && page in setOf(
                                 Page.HOME, Page.SETTINGS, Page.AUTOMATION, Page.WORKFLOWS,
+                                Page.AUTOMATION_LIBRARY, Page.AUTOMATION_APP, Page.AUTOMATION_LOGS,
                                 Page.TARGETS, Page.MAA, Page.RUNTIME_KEEPALIVE,
                             )
                         ) {
@@ -647,63 +688,6 @@ private fun NativeShell(
                                 onStop = { MainScreenTaskTracker.performUserControl(activity, "stop") },
                                 onDismiss = { MainScreenTaskTracker.dismissByUser(activity) },
                             )
-                        }
-
-                        // 活动任务进度卡（游动小蓝鲸）
-                        state.task?.takeIf { it != "会话工作区" }?.let { task ->
-                            val progress = state.progress ?: state.status?.let {
-                                if (it.phase == RuntimePhase.DOWNLOADING && it.totalBytes > 0) (it.downloadedBytes * 100 / it.totalBytes).toInt() else null
-                            }
-                            DshCard(contentPadding = PaddingValues(14.dp), verticalSpacing = 8.dp) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text(tr(task), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = palette.cardInk)
-                                    Text(progress?.let { "$it%" } ?: tr("处理中"), color = palette.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                }
-                                WhaleProgressTrack(progress = progress?.let { it / 100f })
-                                if (download != null) telemetry?.let { sample ->
-                                    val size = android.text.format.Formatter.formatShortFileSize(activity, download.downloadedBytes)
-                                    val rate = android.text.format.Formatter.formatShortFileSize(activity, sample.speed)
-                                    val eta = sample.etaSeconds?.let { " · ${tr("预计剩余")} ${it}s" }.orEmpty()
-                                    Text("$size · $rate/s · ${sample.elapsedSeconds}s$eta", fontSize = 12.sp, color = palette.cardMuted)
-                                    if (sample.stalled) Text(tr("下载暂时没有进展"), fontSize = 12.sp, color = palette.amberText)
-                                }
-                            }
-                        }
-
-                        if (page == Page.WORKFLOWS || page == Page.MAA) {
-                            DshCard(contentPadding = PaddingValues(14.dp)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    when (state.automation) {
-                                        AutomationRuntime.OFF -> DshPrimaryButton(
-                                            tr("开启自动化"),
-                                            enabled = !state.busy,
-                                            glow = false,
-                                            modifier = Modifier.weight(1f),
-                                            onClick = { automationConsent = AutomationControlAction.START },
-                                        )
-                                        AutomationRuntime.PAUSED -> DshPrimaryButton(
-                                            tr("继续自动化"),
-                                            enabled = !state.busy,
-                                            glow = false,
-                                            modifier = Modifier.weight(1f),
-                                            onClick = { automationConsent = AutomationControlAction.RESUME },
-                                        )
-                                        AutomationRuntime.RUNNING -> DshSecondaryButton(
-                                            tr("暂停自动化"),
-                                            modifier = Modifier.weight(1f),
-                                            onClick = { vm.automationControl(AutomationControlAction.PAUSE) },
-                                        )
-                                        null -> Unit
-                                    }
-                                    if (state.automation != AutomationRuntime.OFF || state.run?.optBoolean("active") == true || state.maaProgress?.active == true) {
-                                        DshDangerQuietButton(
-                                            tr("紧急停止"),
-                                            modifier = Modifier.weight(1f),
-                                            onClick = { vm.automationControl(AutomationControlAction.EMERGENCY_STOP) },
-                                        )
-                                    }
-                                }
-                            }
                         }
 
                         when (page) {
@@ -728,6 +712,7 @@ private fun NativeShell(
                                 onOpenNoviceHelp = { noviceHelpTab = it },
                                 navigate = ::navigate,
                                 confirm = { confirmation = it },
+                                progressBanner = { ActiveTaskProgressCard(state, page, activity, download, telemetry, tr) },
                             )
                             Page.SETTINGS -> NativeSettingsHome(
                                 state = state,
@@ -740,6 +725,7 @@ private fun NativeShell(
                                 onOpenNoviceHelp = { noviceHelpTab = it },
                                 tr = tr,
                                 navigate = ::navigate,
+                                progressBanner = { ActiveTaskProgressCard(state, page, activity, download, telemetry, tr) },
                             )
                             Page.PLUGIN_STORE -> NativePluginStorePanel(
                                 catalog = state.pluginStore, plugins = state.plugins, installed = state.installed,
@@ -756,6 +742,7 @@ private fun NativeShell(
                                     onGoHome = { navigate(Page.HOME) },
                                     onRequest = vm::plugins,
                                     onStore = { query -> storeQuery = query; navigate(Page.PLUGIN_STORE) },
+                                    progressBanner = { ActiveTaskProgressCard(state, page, activity, download, telemetry, tr) },
                                 )
                             }
                             Page.MODELS -> state.settings?.let { settings ->
@@ -1110,6 +1097,7 @@ private fun NativeShell(
                                 onEdit = vm::editText,
                                 onUpload = vm::prepareUpload,
                                 onMutate = vm::mutate,
+                                progressBanner = { ActiveTaskProgressCard(state, page, activity, download, telemetry, tr) },
                             )
                             Page.STORAGE -> DshCard {
                                 NativeStoragePanel(state.storage, state.busy, tr, vm::requestDirectory, vm::removeDirectory, vm::shared, vm::storage) { navigate(Page.PERMISSIONS) }
@@ -1209,20 +1197,231 @@ private fun NativeShell(
                                 }
                             }
                             Page.WORKFLOWS -> {
-                                DshLinkCard(tr("无障碍与白名单"), DshIcons.Shield, onClick = { navigate(Page.TARGETS) })
-                                DshLinkCard(tr("MAA 配置包"), DshIcons.Workflow, onClick = { navigate(Page.MAA) })
-                                DshCard { NativeWorkflowsPanel(state.workflows, state.run, state.busy, tr, vm::workflow) }
-                            }
-                            Page.HISTORY -> DshCard { NativeRunHistory(state.history, state.detail, state.busy, tr, vm::readHistory) }
-                            Page.MAA -> {
-                                DshLinkCard(tr("运行记录"), DshIcons.History, onClick = { navigate(Page.HISTORY) })
-                                DshCard {
-                                    NativeMaaPanel(state.maaPackages, state.maaSelected, state.maaProgress, state.busy,
-                                        state.automation == AutomationRuntime.RUNNING, tr, {
-                                            try { packagePicker.launch(arrayOf("application/zip", "application/x-zip-compressed")) }
-                                            catch (_: Exception) { vm.pickerFailed() }
-                                        }, vm::maa)
+                                val automationVersion = remember(text) { text.automationVersion(activity) }
+                                fun startOrResume(action: AutomationControlAction) {
+                                    if (AutomationControlStore.hasAcknowledged(activity, automationVersion)) {
+                                        vm.automationControl(action, automationVersion)
+                                    } else {
+                                        automationConsent = action
+                                    }
                                 }
+                                NativeAutomationHubPanel(
+                                    runtime = state.automation,
+                                    serviceStatus = state.serviceStatus,
+                                    maaProgress = state.maaProgress,
+                                    workflowRun = state.run,
+                                    recording = state.recording,
+                                    busy = state.busy,
+                                    tr = tr,
+                                    onStart = { startOrResume(AutomationControlAction.START) },
+                                    onPause = { vm.automationControl(AutomationControlAction.PAUSE) },
+                                    onResume = { startOrResume(AutomationControlAction.RESUME) },
+                                    onEmergencyStop = { vm.automationControl(AutomationControlAction.EMERGENCY_STOP) },
+                                    onControlMaa = vm::controlMaa,
+                                    onOpenCreate = { navigate(Page.AUTOMATION_CREATE) },
+                                    onOpenLibrary = { navigate(Page.AUTOMATION_LIBRARY) },
+                                    onOpenLogs = { navigate(Page.AUTOMATION_LOGS) },
+                                )
+                            }
+                            Page.AUTOMATION_CREATE -> {
+                                val candidates = remember(state.access, state.workflows, state.maaPackages, state.rulePackages) {
+                                    val fixed = state.access?.fixed.orEmpty().toSet()
+                                    (state.access?.packages.orEmpty() +
+                                        state.workflows?.workflows.orEmpty().map { it.packageName } +
+                                        state.maaPackages.orEmpty().map { it.packageName } +
+                                        state.rulePackages)
+                                        .filter { it.isNotBlank() && it !in fixed }
+                                        .distinct()
+                                        .sorted()
+                                }
+                                NativeAutomationCreatePanel(
+                                    candidatePackages = candidates,
+                                    recording = state.recording,
+                                    running = state.automation == AutomationRuntime.RUNNING,
+                                    busy = state.busy,
+                                    tr = tr,
+                                    onStartRecording = { pkg, name, w, h, ov, prev ->
+                                        vm.startRecording(pkg, name, w, h, ov, prev, activity)
+                                    },
+                                    onStopRecording = vm::stopRecording,
+                                    onCreateManual = vm::createWorkflowForPackage,
+                                    onImportWorkflow = {
+                                        try { workflowPicker.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                                        catch (_: Exception) { vm.pickerFailed() }
+                                    },
+                                    onImportMaaZip = {
+                                        try { packagePicker.launch(arrayOf("application/zip", "application/x-zip-compressed")) }
+                                        catch (_: Exception) { vm.pickerFailed() }
+                                    },
+                                    onOpenRules = { pkg ->
+                                        if (pkg.isNotBlank()) vm.loadAppRules(pkg)
+                                        navigate(Page.AUTOMATION_RULES)
+                                    },
+                                )
+                            }
+                            Page.AUTOMATION_RULES -> {
+                                val candidates = remember(state.access, state.workflows, state.maaPackages, state.rulePackages) {
+                                    val fixed = state.access?.fixed.orEmpty().toSet()
+                                    (state.access?.packages.orEmpty() +
+                                        state.workflows?.workflows.orEmpty().map { it.packageName } +
+                                        state.maaPackages.orEmpty().map { it.packageName } +
+                                        state.rulePackages)
+                                        .filter { it.isNotBlank() && it !in fixed }
+                                        .distinct()
+                                        .sorted()
+                                }
+                                LaunchedEffect(candidates, state.appRulesPkg, state.busy) {
+                                    if (state.appRulesPkg.isBlank() && candidates.isNotEmpty() && !state.busy) {
+                                        vm.loadAppRules(candidates.first())
+                                    }
+                                }
+                                AutomationRulesAndConfigCards(
+                                    selectedPackage = state.appRulesPkg,
+                                    candidatePackages = candidates,
+                                    showPackageSelector = true,
+                                    rules = state.appRules,
+                                    appConfigState = state.appConfigState,
+                                    busy = state.busy,
+                                    tr = tr,
+                                    onSelectPackage = vm::loadAppRules,
+                                    onRefresh = vm::loadAppRules,
+                                    onToggleRule = vm::toggleAppRule,
+                                    onDeleteRule = vm::deleteAppRule,
+                                    onReadRuleForEdit = vm::readAppRuleForEdit,
+                                    onSaveRule = vm::saveAppRule,
+                                    onSaveAppConfig = vm::saveAppConfig,
+                                )
+                            }
+                            Page.AUTOMATION_LIBRARY -> NativeAutomationLibraryPanel(
+                                workflows = state.workflows,
+                                maaPackages = state.maaPackages,
+                                rulePackages = state.rulePackages,
+                                batchPreflight = state.batchPreflight,
+                                busy = state.busy,
+                                canRun = state.automation == AutomationRuntime.RUNNING,
+                                tr = tr,
+                                onRefresh = { vm.workflow("list", null) },
+                                onOpenApp = { pkg ->
+                                    vm.selectAutomationApp(pkg)
+                                    navigate(Page.AUTOMATION_APP)
+                                },
+                                onPreflightBatch = vm::preflightBatch,
+                                onRunMultiAppBatch = vm::runMultiAppBatch,
+                            )
+                            Page.AUTOMATION_APP -> {
+                                val pkg = state.selectedAppPackage
+                                val appFlows = remember(state.workflows, pkg) {
+                                    state.workflows?.workflows.orEmpty().filter { it.packageName == pkg }
+                                }
+                                val maaForApp = remember(state.maaPackages, pkg) {
+                                    state.maaPackages.orEmpty().firstOrNull { it.packageName == pkg }
+                                }
+                                LaunchedEffect(maaForApp?.id, state.maaDetail?.id, state.busy) {
+                                    if (maaForApp != null && state.maaDetail?.id != maaForApp.id && !state.busy) {
+                                        vm.loadMaaDetail(maaForApp.id)
+                                    }
+                                }
+                                NativeAutomationAppDetailPanel(
+                                    packageName = pkg,
+                                    workflows = appFlows,
+                                    activeWorkflowDetailId = state.activeWorkflowDetailId,
+                                    activeWorkflowSteps = state.activeWorkflowSteps,
+                                    maaDetail = state.maaDetail?.takeIf { maaForApp != null && it.id == maaForApp.id },
+                                    hasMaaPackage = maaForApp != null,
+                                    appQueue = state.appQueue,
+                                    run = state.run,
+                                    maaProgress = state.maaProgress,
+                                    maaConflict = state.maaConflict,
+                                    maaHistory = state.maaHistory,
+                                    maaHistoryDetail = state.maaHistoryDetail,
+                                    maaFailureFrame = state.maaFailureFrame,
+                                    reviewWorkflow = state.reviewWorkflow,
+                                    reviewRevisions = state.reviewRevisions,
+                                    appConfigState = state.appConfigState,
+                                    appRules = state.appRules,
+                                    surfaceHost = state.surfaceHost,
+                                    busy = state.busy,
+                                    canRun = state.automation == AutomationRuntime.RUNNING,
+                                    tr = tr,
+                                    onRefresh = { if (pkg.isNotBlank()) vm.loadAutomationAppDetail(pkg) },
+                                    onSelectWorkflowPreview = vm::loadWorkflowStepsPreview,
+                                    onActionWorkflow = vm::workflow,
+                                    onToggleWorkflowEnabled = vm::toggleWorkflowEnabled,
+                                    onDeleteWorkflow = vm::deleteWorkflowDirect,
+                                    onOpenReview = vm::openWorkflowReview,
+                                    onCloseReview = vm::closeWorkflowReview,
+                                    onRollbackReview = vm::rollbackWorkflowReview,
+                                    onResolvePatch = vm::resolveWorkflowPatch,
+                                    onRevertPatch = vm::revertWorkflowPatch,
+                                    onSaveAppQueue = vm::saveAppQueue,
+                                    onRecomputeMaaDetail = { id, t, draftObj -> vm.loadMaaDetail(id, t, draftObj) },
+                                    onSaveMaaState = vm::saveMaaState,
+                                    onDeleteMaaPackage = { id -> vm.deleteMaa(id); back() },
+                                    onRunMaa = vm::runMaa,
+                                    onDismissMaaConflict = vm::dismissMaaConflict,
+                                    onControlMaa = vm::controlMaa,
+                                    onLoadMaaHistory = vm::loadMaaHistory,
+                                    onLoadMaaHistoryDetail = vm::loadMaaHistoryDetail,
+                                    onLoadMaaFailureFrame = vm::loadMaaFailureFrame,
+                                    onClearMaaFailureFrame = vm::clearMaaFailureFrame,
+                                    onSwitchHost = { host, pkgOverride, w, h ->
+                                        vm.switchSurfaceHost(activity, host, pkgOverride.ifBlank { pkg }, w, h)
+                                    },
+                                    onToggleRule = vm::toggleAppRule,
+                                    onDeleteRule = vm::deleteAppRule,
+                                    onReadRuleForEdit = vm::readAppRuleForEdit,
+                                    onSaveRule = vm::saveAppRule,
+                                    onSaveAppConfig = vm::saveAppConfig,
+                                    onOpenCreate = { navigate(Page.AUTOMATION_CREATE) },
+                                )
+                            }
+                            Page.AUTOMATION_LOGS, Page.HISTORY -> NativeAutomationLogsPanel(
+                                taskState = state.automationTaskState,
+                                sessionRuns = state.sessionRuns,
+                                maaProgress = state.maaProgress,
+                                history = state.history,
+                                detail = state.detail,
+                                failureFrame = state.maaFailureFrame,
+                                busy = state.busy,
+                                tr = tr,
+                                onRefreshAll = vm::loadAutomationLogs,
+                                onCancelTask = vm::cancelAutomationTask,
+                                onReadHistory = vm::readHistory,
+                                onLoadFailureFrame = vm::loadMaaFailureFrame,
+                                onClearFailureFrame = vm::clearMaaFailureFrame,
+                            )
+                            Page.MAA -> {
+                                LaunchedEffect(state.maaPackages, state.maaDetail, state.busy) {
+                                    val first = state.maaPackages?.firstOrNull()
+                                    if (first != null && state.maaDetail == null && !state.busy) {
+                                        vm.loadMaaDetail(first.id)
+                                    }
+                                }
+                                NativeMaaPanel(
+                                    detail = state.maaDetail,
+                                    progress = state.maaProgress,
+                                    conflict = state.maaConflict,
+                                    history = state.maaHistory,
+                                    historyDetail = state.maaHistoryDetail,
+                                    failureFrame = state.maaFailureFrame,
+                                    surfaceHost = state.surfaceHost,
+                                    busy = state.busy,
+                                    canRun = state.automation == AutomationRuntime.RUNNING,
+                                    tr = tr,
+                                    onRecomputeDetail = { id, t, draftObj -> vm.loadMaaDetail(id, t, draftObj) },
+                                    onSaveState = vm::saveMaaState,
+                                    onDeletePackage = vm::deleteMaa,
+                                    onRun = vm::runMaa,
+                                    onDismissConflict = vm::dismissMaaConflict,
+                                    onControl = vm::controlMaa,
+                                    onSwitchHost = { host, targetPkg, w, h ->
+                                        vm.switchSurfaceHost(activity, host, targetPkg, w, h)
+                                    },
+                                    onLoadHistory = vm::loadMaaHistory,
+                                    onLoadHistoryDetail = vm::loadMaaHistoryDetail,
+                                    onLoadFailureFrame = vm::loadMaaFailureFrame,
+                                    onClearFailureFrame = vm::clearMaaFailureFrame,
+                                )
                             }
                             Page.DIAGNOSTICS_HUB -> DshCard(contentPadding = PaddingValues(top = 18.dp, bottom = 4.dp), verticalSpacing = 0.dp) {
                                 Box(Modifier.padding(horizontal = 18.dp)) {
@@ -1360,12 +1559,12 @@ private fun NativeShell(
                 }
             }
 
-            // 悬浮底部 Toast（对齐 .toast，采样滚动内容层并浮在液态玻璃 Dock 上方）
+            // 悬浮底部 Toast（只显示对应语言的处理措施，不暴露原始技术错误码）
             val activeError = state.error?.takeIf { it != dismissedError }
             val activeNotice = state.notice?.takeIf { it != dismissedNotice }
             if (activeError != null) {
                 DshFloatingToast(
-                    message = "${tr(errorLabel(activeError))} · $activeError",
+                    message = tr(launcherErrorMessage(activeError)),
                     isError = true,
                     actionLabel = if (page != Page.DIAGNOSTICS) tr("排障日志") else null,
                     onAction = if (page != Page.DIAGNOSTICS) { { dismissedError = activeError; navigate(Page.DIAGNOSTICS) } } else null,
@@ -1447,37 +1646,142 @@ private fun syncHarnessThemeIfActive(context: Context, appearance: LauncherAppea
     }
 }
 
-private fun errorLabel(code: String): String = when (code) {
+/** 按页面作用域决定是否展示顶部任务进度卡，防止切换至设置等页面时残留插件管理等跨页标签。 */
+internal fun shouldShowTaskProgress(task: String, page: Page): Boolean = when (task) {
+    "预启动", "启动服务", "正在进入对话", "正在停止运行环境",
+    "安装运行时", "保留数据修复", "Harness 版本", "重置运行环境" -> true
+    "插件管理" -> page == Page.PLUGINS
+    "文件管理", "上传文件", "编辑", "分享" -> page == Page.FILES
+    "共享目录", "选择目录", "移除共享目录" -> page == Page.STORAGE
+    "自动化工作流" -> page in setOf(Page.WORKFLOWS, Page.AUTOMATION_CREATE, Page.AUTOMATION_RULES, Page.AUTOMATION_LIBRARY, Page.AUTOMATION_APP)
+    "配置包", "导入配置包" -> page in setOf(Page.MAA, Page.WORKFLOWS, Page.AUTOMATION_CREATE, Page.AUTOMATION_LIBRARY, Page.AUTOMATION_APP)
+    "无障碍自动化授权" -> page == Page.TARGETS
+    "历史记录" -> page in setOf(Page.HISTORY, Page.AUTOMATION_LOGS, Page.AUTOMATION_APP, Page.MAA)
+    "诊断日志", "清空诊断日志" -> page == Page.DIAGNOSTICS
+    "运行时自检" -> page == Page.DIAGNOSTICS_CAPABILITY
+    "设备协同" -> page == Page.PAIRING
+    "副屏设置", "目标应用副屏" -> page in setOf(Page.VIRTUAL, Page.WORKFLOWS, Page.AUTOMATION_APP, Page.MAA)
+    "AI 高危操作控制", "设备电源操作", "Shizuku 设备操作" -> page in setOf(Page.POLICY, Page.DEVICE_CONTROL, Page.DEVICE_SHIZUKU)
+    "悬浮球", "应用内对话外观" -> page in setOf(Page.APPEARANCE_DSH, Page.RUNTIME_KEEPALIVE, Page.APPEARANCE)
+    "数据保留" -> page == Page.PRESERVE
+    "运行时清理" -> page == Page.CLEANUP
+    "本机数据备份" -> page == Page.BACKUPS
+    "版本管理", "获取在线版本" -> page in setOf(Page.VERSIONS, Page.ENVIRONMENT, Page.VERSIONS_RUNTIME, Page.VERSIONS_HARNESS)
+    "启动器更新" -> page == Page.UPDATES
+    "获取可用模型", "测试连接" -> page in setOf(Page.MODELS, Page.MODELS_PROVIDERS)
+    "打开终端", "终端输入", "关闭终端" -> page == Page.TERMINAL
+    "会话工作区", "删除归档会话", "刷新", "保存", "界面语言", "兼容管理页" -> false
+    else -> page != Page.SETTINGS
+}
+
+/** 面向用户的可操作处理措施（不向悬浮提示暴露底层错误码）。 */
+internal fun launcherErrorMessage(code: String): String = when (code) {
+    "HARNESS_WEBVIEW_INCOMPATIBLE", "HARNESS_WEBVIEW_UNAVAILABLE" -> "应用内浏览器不可用，请到设置切换外部浏览器。"
+    "HARNESS_BROWSER_UNAVAILABLE" -> "没有可用的浏览器，请先安装常用浏览器后再试。"
+    "EXTERNAL_BROWSER_UNAVAILABLE" -> "所选浏览器当前不可用，请重新选择浏览器。"
+    "RUNTIME_NOT_INSTALLED", "RUNTIME_SOURCE_NEEDED" -> "尚未安装 Ubuntu 运行时，请先回到首页完成安装。"
+    "RUNTIME_OPERATION_BUSY" -> "运行时正在处理安装或版本操作，请等待完成后再试。"
+    "STORAGE_DIR_NEEDS_PERMISSION" -> "请先授予所有文件访问权限后再操作。"
+    "STORAGE_DIR_PICKER_UNAVAILABLE" -> "当前设备无法打开系统目录选择器，请检查系统文件应用后重试。"
+    "STORAGE_DIR_NOT_FOUND" -> "找不到该共享目录，请返回共享目录页重新添加。"
+    "FILES_UPLOAD_FAILED", "FILES_TARGET_INVALID" -> "文件操作未完成，请刷新目录后重试。"
+    "RUNTIME_BUSY" -> "请先停止 Harness 和 Ubuntu 终端后再操作。"
+    "BRIDGE_TIMEOUT" -> "设备长时间未响应，请刷新确认状态后再试。"
+    "SETTINGS_RESTART_FAILED" -> "设置已保存，但服务重启失败，请回到首页手动重启服务。"
+    "VIRTUAL_SCREEN_CONFLICT" -> "副屏正在使用中，请先停止当前副屏任务后再试。"
+    "VIRTUAL_SCREEN_NOT_RUNNING" -> "副屏尚未启动，请先在「目标应用副屏」选择应用或先运行任务。"
+    "VIRTUAL_SCREEN_UNSUPPORTED" -> "目标应用副屏需要 Android 10 或更高版本。"
+    "VIRTUAL_SCREEN_LAUNCH_UNRESOLVED" -> "设备上未找到该目标应用的可启动入口，请先确认已安装对应应用。"
+    "OVERLAY_PERMISSION_REQUIRED" -> "请先在系统设置中授予「显示在其他应用上层」悬浮窗权限。"
+    "PIP_UNAVAILABLE" -> "当前设备不支持画中画模式，或系统已禁用画中画权限。"
+    "ACTIVITY_UNAVAILABLE" -> "当前页面暂不可用，请返回重试。"
+    "VIRTUAL_SCREEN_UNAVAILABLE", "VIRTUAL_SCREEN_STOPPED", "VIRTUAL_SCREEN_BUSY" -> "副屏当前不可用，请打开原生副屏确认连接状态后重试。"
+    "DEVICE_SHELL_DISABLED" -> "请先到高危权限与设备操作开启 AI Shell 后再试。"
+    "SETTINGS_CHANGED", "PRESERVE_CHANGED", "WORKFLOW_CHANGED" -> "数据已更新，请先刷新页面后再试。"
+    "WORKFLOW_BUSY" -> "当前已有自动化任务在运行，请先停止后再启动新任务。"
+    "WORKFLOW_INVALID", "AUTOMATION_WORKFLOW_INVALID", "AUTOMATION_WORKFLOW_NOT_FOUND", "AUTOMATION_WORKFLOW_CORRUPT" ->
+        "工作流配置不可用，请刷新列表或检查步骤设置。"
+    "AUTOMATION_WORKFLOW_EXISTS" -> "已存在同名标识的工作流，请修改后再保存。"
+    "AUTOMATION_WORKFLOW_SCREEN_MISMATCH" -> "工作流画布宽高配置不完整，请同时填写或留空跟随副屏。"
+    "AUTOMATION_WORKFLOW_PATTERN_UNSUPPORTED", "AUTOMATION_WORKFLOW_PATTERN_INVALID" ->
+        "工作流里的文字匹配规则不受支持，请改用普通文字或简化表达式。"
+    "AUTOMATION_NO_TASKS" -> "当前未勾选任何可执行任务，请先确认配置包任务列表。"
+    "MAA_IMPORT_FAILED" -> "无法读取该配置包，请确认选择的是有效的 ZIP 配置包后重试。"
+    "ACCESSIBILITY_SERVICE_DISABLED" -> "请先在系统无障碍设置中开启 Harness 无障碍服务。"
+    "ACCESSIBILITY_PASSWORD_REQUIRED" -> "请先输入当前验证密码。"
+    "ACCESSIBILITY_PASSWORD_INVALID" -> "验证密码错误，请核对后重新输入。"
+    "ACCESSIBILITY_PASSWORD_LOCKED" -> "密码输入错误次数过多，请稍后再试。"
+    "AUTOMATION_APP_NOT_ALLOWED" -> "目标应用未在授权白名单内，请先前往「无障碍与白名单」添加。"
+    "AUTOMATION_DISABLED" -> "自动化总开关未开启，请先点击「开启自动化」。"
+    "DIAGNOSTIC_EXPORT_EMPTY" -> "当前还没有可导出的诊断日志。"
+    "POWER_CONFIRM_CANCELLED" -> "已取消系统身份确认，未执行电源操作。"
+    "POWER_CONFIRM_UNAVAILABLE" -> "请先在系统设置中开启锁屏密码或生物识别，再执行电源操作。"
+    "ROOT_ENGINE_UNAVAILABLE" -> "根通道当前不可用，请先检查 Root 授权状态。"
+    "DEVICE_POWER_FAILED" -> "设备电源操作未能执行，请检查 Root 授权后重试。"
+    "CLEANUP_LEDGER_UNAVAILABLE" -> "插件版本账本不可用，为保护数据未执行清理，请刷新后重试。"
+    "CLEANUP_PLUGIN_UNKNOWN" -> "账本里找不到该插件，请刷新列表后再试。"
+    "RESET_CONFIRMATION_INVALID" -> "重置确认文本不匹配，请按提示完整输入后再试。"
+    "DOWNLOAD_NETWORK_UNAVAILABLE", "DOWNLOAD_TIMEOUT", "DOWNLOAD_FAILED" -> "网络连接中断或下载超时，请检查网络后继续下载。"
+    "HARNESS_PORT_IN_USE" -> "本机服务端口被占用，请先停止占用端口的程序后重试。"
+    "HARNESS_START_TIMEOUT", "HARNESS_EXITED" -> "服务启动未能在预期时间内完成，请重试或查看诊断日志。"
+    "SHIZUKU_SERVICE_TIMEOUT", "SHIZUKU_SERVICE_FAILED", "SHIZUKU_BINDER_TIMEOUT", "SHIZUKU_BINDER_UNAVAILABLE" ->
+        "无法连接 Shizuku，请打开 Shizuku 确认或重启服务后再试。"
+    "LANGUAGE_SYNC_FAILED" -> "界面语言同步失败，请稍后重新切换。"
+    "PLUGIN_INPUT_INVALID" -> "插件来源或参数无效，请核对后重试。"
     "PLUGIN_STORE_IN_USE" -> "请先解除版本锁定或绑定，已接管的插件请在商店管理。"
     "PLUGIN_STORE_STALE" -> "Harness 已切换，请刷新商店后重新确认。"
     "PLUGIN_STORE_INTEGRITY" -> "安装包校验失败，请重新下载。"
     "PLUGIN_DEPENDENCY_UNSUPPORTED", "PLUGIN_ENGINE_UNSUPPORTED" -> "插件或依赖不适配此 Harness，请选择其他版本。"
     "PLUGIN_UPDATE_FAILED" -> "插件下载或安装失败，请检查网络和存储空间。"
-    "HARNESS_WEBVIEW_INCOMPATIBLE", "HARNESS_WEBVIEW_UNAVAILABLE" -> "应用内浏览器不可用，请改用外部浏览器。"
-    "HARNESS_BROWSER_UNAVAILABLE" -> "没有可用的浏览器"
-    "EXTERNAL_BROWSER_UNAVAILABLE" -> "请重新选择浏览器"
-    "RUNTIME_OPERATION_BUSY" -> "运行时正在处理其他操作，请稍后重试。"
-    "STORAGE_DIR_NEEDS_PERMISSION" -> "请先授予所有文件访问权限"
-    "RUNTIME_BUSY" -> "请先停止 Harness 和 Ubuntu 终端"
-    "BRIDGE_TIMEOUT" -> "打开请求已超时"
-    "SETTINGS_RESTART_FAILED" -> "设置已保存，服务重启失败"
-    "VIRTUAL_SCREEN_CONFLICT" -> "副屏正在使用中，请先停止当前任务。"
-    "SETTINGS_CHANGED", "PRESERVE_CHANGED", "WORKFLOW_CHANGED" -> "数据已变更，请刷新"
-    "WORKFLOW_BUSY" -> "请先停止正在执行的任务"
-    "ACCESSIBILITY_PASSWORD_REQUIRED" -> "请输入当前密码"
-    "ACCESSIBILITY_PASSWORD_INVALID" -> "验证密码错误"
-    "ACCESSIBILITY_PASSWORD_LOCKED" -> "尝试次数过多，请稍后重试"
-    "AUTOMATION_APP_NOT_ALLOWED" -> "目标应用不在自动化授权范围内"
-    "AUTOMATION_DISABLED" -> "请先开启自动化"
-    "DIAGNOSTIC_EXPORT_EMPTY" -> "没有可导出的诊断日志"
-    "POWER_CONFIRM_CANCELLED" -> "已取消系统身份确认"
-    "POWER_CONFIRM_UNAVAILABLE" -> "设备上没有可用的生物识别或锁屏密码"
-    "ROOT_ENGINE_UNAVAILABLE" -> "根通道当前不可用，无法执行电源操作"
-    "DEVICE_POWER_FAILED" -> "设备电源操作失败"
-    "CLEANUP_LEDGER_UNAVAILABLE" -> "插件版本账本不可用，未清理任何数据"
-    "CLEANUP_PLUGIN_UNKNOWN" -> "账本里没有这个插件，请刷新后再试"
-    "RESET_CONFIRMATION_INVALID" -> "重置确认文本无效"
-    else -> "操作失败，请重试"
+    "SOURCE_INCOMPLETE" -> "版本信息已过期，请刷新版本列表后重试。"
+    else -> "操作未能完成，请刷新页面或检查相关设置后重试。"
+}
+
+/** 活动任务进度卡（始终渲染在各页面标题下方，进度条速度跟随真实文件/阶段加载逻辑）。 */
+@Composable
+private fun ActiveTaskProgressCard(
+    state: LauncherState,
+    page: Page,
+    activity: MainActivity,
+    download: io.deepseekharness.mobile.runtime.RuntimeStateSnapshot?,
+    telemetry: DownloadStats?,
+    tr: (String) -> String,
+) {
+    val task = state.task?.takeIf { shouldShowTaskProgress(it, page) } ?: return
+    val palette = LocalDshPalette.current
+    val progress = state.progress ?: state.status?.let { s ->
+        when {
+            s.phase == RuntimePhase.DOWNLOADING && s.totalBytes > 0 ->
+                (s.downloadedBytes * 100L / s.totalBytes).toInt().coerceIn(0, 100)
+            s.phase == RuntimePhase.VERIFYING -> 90
+            s.phase == RuntimePhase.EXTRACTING -> 94
+            s.phase == RuntimePhase.PREPARING -> 97
+            else -> null
+        }
+    }
+    DshCard(contentPadding = PaddingValues(14.dp), verticalSpacing = 8.dp) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(tr(task), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = palette.cardInk)
+            Text(
+                progress?.let { "$it%" } ?: tr("处理中"),
+                color = palette.accent,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+            )
+        }
+        WhaleProgressTrack(progress = progress?.let { it / 100f })
+        if (download != null) telemetry?.let { sample ->
+            val size = android.text.format.Formatter.formatShortFileSize(activity, download.downloadedBytes)
+            val rate = android.text.format.Formatter.formatShortFileSize(activity, sample.speed)
+            val eta = sample.etaSeconds?.let { " · ${tr("预计剩余")} ${it}s" }.orEmpty()
+            Text("$size · $rate/s · ${sample.elapsedSeconds}s$eta", fontSize = 12.sp, color = palette.cardMuted)
+            if (sample.stalled) Text(tr("下载暂时没有进展"), fontSize = 12.sp, color = palette.amberText)
+        }
+    }
 }
 
 /** 首页（1:1 还原 orig_light_home.png / orig_home_uninstalled.png / orig_home_ready.png / orig_home_scroll.png）。 */
@@ -1495,6 +1799,7 @@ private fun HomePanel(
     onOpenNoviceHelp: (NoviceHelpTab) -> Unit,
     navigate: (Page) -> Unit,
     confirm: (String) -> Unit,
+    progressBanner: @Composable () -> Unit = {},
 ) {
     val palette = LocalDshPalette.current
     val status = state.status ?: return
@@ -1561,6 +1866,9 @@ private fun HomePanel(
             )
         }
     }
+
+    // 进度条紧贴首页大标题文字下方
+    progressBanner()
 
     // 2. Hero 启动卡片（.launch-panel）
     DshCard(focus = true, tone = panelTone, cornerRadius = 20.dp, contentPadding = PaddingValues(20.dp), verticalSpacing = 16.dp) {

@@ -631,31 +631,85 @@ internal fun WhaleAlertBadge(modifier: Modifier = Modifier) {
     }
 }
 
-/** 深海能量流光进度条 + 游动小蓝鲸前沿标记（布局/绘制阶段读动画值，0 重组）。 */
+/**
+ * 深海能量流光进度条 + Nano Banana 3 定制 DS 鲸鱼娘泳姿前沿图标。
+ *
+ * - 真实进度模式（`progress != null`）：按真实文件/阶段加载进度与更新速率动态调整滑动速度，
+ *   传输快时顺滑加速追赶，慢速或停滞时自然放缓，绝不以固定速率来回往复。
+ * - 未知总长兜底模式（`progress == null`）：采用单调渐近加载曲线（快启缓收），只随耗时向前推进。
+ */
 @Composable
 internal fun WhaleProgressTrack(progress: Float?, modifier: Modifier = Modifier) {
     val palette = LocalDshPalette.current
-    val indeterminate = progress == null
+    val reducedMotion = LocalDshReducedMotion.current
+    val visualProgress = remember { Animatable(progress?.coerceIn(0.02f, 1f) ?: 0.06f) }
+    var lastProgressAtMs by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    var lastProgressValue by remember { mutableFloatStateOf(progress ?: 0f) }
+    var activeFlowRate by remember { mutableFloatStateOf(0.5f) }
+
+    LaunchedEffect(progress) {
+        if (progress != null) {
+            val target = progress.coerceIn(0.02f, 1f)
+            val now = android.os.SystemClock.elapsedRealtime()
+            val dtSec = ((now - lastProgressAtMs).coerceAtLeast(16L)) / 1000f
+            val delta = kotlin.math.abs(target - lastProgressValue)
+            lastProgressAtMs = now
+            lastProgressValue = target
+            // 按实际加载速度（每秒进度变化量）调整过渡时长，贴合真实文件/阶段加载节奏
+            val rate = (delta / dtSec).coerceIn(0.02f, 4f)
+            activeFlowRate = (rate * 2.2f).coerceIn(0.25f, 1f)
+            if (reducedMotion || target < visualProgress.value) {
+                visualProgress.snapTo(target)
+            } else {
+                val durationMs = ((delta / rate.coerceAtLeast(0.18f)) * 420f)
+                    .roundToInt()
+                    .coerceIn(110, 950)
+                visualProgress.animateTo(
+                    targetValue = target,
+                    animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
+                )
+            }
+        } else {
+            // 未知总字节数时的单调渐近加载曲线：初期快步加载元数据，后续随等待平滑缓收，不往返倒退
+            activeFlowRate = 0.45f
+            if (reducedMotion) {
+                visualProgress.snapTo(0.5f)
+            } else {
+                val startedAt = android.os.SystemClock.elapsedRealtime()
+                if (visualProgress.value > 0.85f) visualProgress.snapTo(0.08f)
+                while (true) {
+                    val elapsedSec = (android.os.SystemClock.elapsedRealtime() - startedAt) / 1000.0
+                    val target = (0.06 + 0.80 * (1.0 - kotlin.math.exp(-elapsedSec / 2.8))).toFloat().coerceIn(0.06f, 0.86f)
+                    visualProgress.animateTo(
+                        targetValue = maxOf(visualProgress.value, target),
+                        animationSpec = tween(durationMillis = 220, easing = LinearEasing),
+                    )
+                    kotlinx.coroutines.delay(140L)
+                }
+            }
+        }
+    }
+
     val infinite = rememberInfiniteTransition(label = "swim")
-    val cruise = infinite.animateFloat(
-        initialValue = 0.08f, targetValue = 0.92f,
-        animationSpec = infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "cruise",
-    )
     val bob = infinite.animateFloat(
         initialValue = -2f, targetValue = 2f,
-        animationSpec = infiniteRepeatable(tween(550, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "bob",
+    )
+    val tilt = infinite.animateFloat(
+        initialValue = -2.6f, targetValue = 2.6f,
+        animationSpec = infiniteRepeatable(tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "tilt",
     )
     val shimmer = infinite.animateFloat(
         initialValue = -0.3f, targetValue = 1.3f,
         animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Restart),
         label = "shimmer",
     )
-    val clamped = (progress ?: 1f).coerceIn(0f, 1f)
 
-    BoxWithConstraints(modifier.fillMaxWidth().height(28.dp)) {
+    BoxWithConstraints(modifier.fillMaxWidth().height(46.dp)) {
         val trackWidthPx = constraints.maxWidth.toFloat()
+        val frac = visualProgress.value.coerceIn(0.02f, 1f)
         Box(
             Modifier
                 .align(Alignment.BottomStart)
@@ -667,72 +721,42 @@ internal fun WhaleProgressTrack(progress: Float?, modifier: Modifier = Modifier)
             Box(
                 Modifier
                     .fillMaxHeight()
-                    .fillMaxWidth(if (indeterminate) 1f else clamped)
+                    .fillMaxWidth(frac)
                     .clip(RoundedCornerShape(999.dp))
                     .background(Brush.horizontalGradient(listOf(palette.accent, palette.accentGlow))),
             ) {
-                Canvas(Modifier.matchParentSize()) {
-                    val x = size.width * shimmer.value
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.42f), Color.Transparent),
-                            startX = x - size.width * 0.25f,
-                            endX = x + size.width * 0.25f,
-                        ),
-                    )
+                if (!reducedMotion) {
+                    Canvas(Modifier.matchParentSize()) {
+                        val x = size.width * shimmer.value
+                        val glowAlpha = (0.18f + 0.30f * activeFlowRate).coerceIn(0.16f, 0.48f)
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, Color.White.copy(alpha = glowAlpha), Color.Transparent),
+                                startX = x - size.width * 0.25f,
+                                endX = x + size.width * 0.25f,
+                            ),
+                        )
+                    }
                 }
             }
         }
-        MiniSwimmingWhale(
-            color = palette.accent,
-            modifier = Modifier.offset {
-                val frac = if (indeterminate) cruise.value else clamped.coerceIn(0.05f, 0.95f)
-                val whaleW = 26.dp.toPx()
-                val x = (trackWidthPx * frac - whaleW / 2f).coerceIn(0f, (trackWidthPx - whaleW).coerceAtLeast(0f))
-                IntOffset(x.roundToInt(), bob.value.dp.toPx().roundToInt())
-            },
+        Image(
+            painter = painterResource(R.drawable.whale_progress_swim),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(width = 40.dp, height = 34.dp)
+                .offset {
+                    val whaleW = 40.dp.toPx()
+                    val x = (trackWidthPx * frac - whaleW * 0.72f).coerceIn(0f, (trackWidthPx - whaleW).coerceAtLeast(0f))
+                    val amplitude = if (reducedMotion) 0f else activeFlowRate
+                    val y = (2.dp.toPx() + bob.value.dp.toPx() * amplitude).roundToInt()
+                    IntOffset(x.roundToInt(), y)
+                }
+                .graphicsLayer {
+                    rotationZ = if (reducedMotion) 0f else tilt.value * activeFlowRate
+                },
         )
-    }
-}
-
-@Composable
-private fun MiniSwimmingWhale(color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier.size(width = 26.dp, height = 18.dp)) {
-        val sx = size.width / 32f
-        val sy = size.height / 22f
-        val body = Path().apply {
-            moveTo(5.5f * sx, 12.2f * sy)
-            cubicTo(3.5f * sx, 10.4f * sy, 2f * sx, 8.2f * sy, 1.5f * sx, 6.3f * sy)
-            cubicTo(3.7f * sx, 6.8f * sy, 5.4f * sx, 8f * sy, 6.8f * sx, 9.6f * sy)
-            cubicTo(8.6f * sx, 6.2f * sy, 12.7f * sx, 4f * sy, 17.6f * sx, 4f * sy)
-            cubicTo(24.2f * sx, 4f * sy, 29f * sx, 7.8f * sy, 29f * sx, 12.5f * sy)
-            cubicTo(29f * sx, 16.4f * sy, 25.1f * sx, 19f * sy, 19.2f * sx, 19f * sy)
-            cubicTo(13.6f * sx, 19f * sy, 9.5f * sx, 16.9f * sy, 7.1f * sx, 14.3f * sy)
-            cubicTo(5.3f * sx, 15.8f * sy, 3.6f * sx, 16.7f * sy, 1.8f * sx, 17f * sy)
-            cubicTo(2.6f * sx, 15.1f * sy, 3.9f * sx, 13.5f * sy, 5.5f * sx, 12.2f * sy)
-            close()
-        }
-        drawPath(body, color = color)
-        val belly = Path().apply {
-            moveTo(14.5f * sx, 18.6f * sy)
-            cubicTo(18.8f * sx, 18.8f * sy, 23.6f * sx, 17.9f * sy, 26.8f * sx, 15.4f * sy)
-            cubicTo(24.7f * sx, 14.8f * sy, 21.8f * sx, 14.6f * sy, 18.8f * sx, 15.1f * sy)
-            cubicTo(16.4f * sx, 15.5f * sy, 14.8f * sx, 16.8f * sy, 14.5f * sx, 18.6f * sy)
-            close()
-        }
-        drawPath(belly, color = Color.White.copy(alpha = 0.42f))
-        drawCircle(Color.White, radius = 1.5f * sx, center = Offset(22.8f * sx, 10.8f * sy))
-        drawCircle(Color(0xFF0F172A), radius = 0.65f * sx, center = Offset(23.2f * sx, 10.6f * sy))
-        val spoutL = Path().apply {
-            moveTo(18.2f * sx, 4.2f * sy)
-            cubicTo(18f * sx, 2.4f * sy, 16.9f * sx, 1.4f * sy, 15.3f * sx, 1.2f * sy)
-        }
-        val spoutR = Path().apply {
-            moveTo(19.4f * sx, 4.1f * sy)
-            cubicTo(19.8f * sx, 2.2f * sy, 21.1f * sx, 1.4f * sy, 22.6f * sx, 1.4f * sy)
-        }
-        drawPath(spoutL, color.copy(alpha = 0.8f), style = Stroke(width = 1.4f * sx, cap = StrokeCap.Round))
-        drawPath(spoutR, color.copy(alpha = 0.8f), style = Stroke(width = 1.4f * sx, cap = StrokeCap.Round))
     }
 }
 

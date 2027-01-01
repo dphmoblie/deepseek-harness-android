@@ -1050,6 +1050,10 @@ class VirtualScreenService : Service() {
     }
 
     fun hideOverlay(nextHost: io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { hideOverlay(nextHost) }
+            return
+        }
         releaseOverlayWindow(overlayMachine.hide())
         if (nextHost == io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.INLINE) {
             io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(nextHost)

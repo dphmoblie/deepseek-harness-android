@@ -55,4 +55,72 @@ class HarnessActivityPolicyTest {
         assertFalse(isHarnessBackgroundRequest(origin, path, "GET", true))
         assertFalse(isHarnessBackgroundRequest(origin, "https://dsh-market.com/__shell/background", "GET", false))
     }
+
+    @Test
+    fun reopenPolicyReusesHealthyLivePageForSameRunAndReloadsOtherwise() {
+        assertFalse(
+            HarnessReopenPolicy.shouldReloadOnNewIntent(
+                resetToHome = false,
+                nextSessionId = null,
+                sameAccess = true,
+                ownsAccess = true,
+                pageHealthy = true,
+            ),
+        )
+        assertTrue(
+            HarnessReopenPolicy.shouldReloadOnNewIntent(
+                resetToHome = true,
+                nextSessionId = null,
+                sameAccess = true,
+                ownsAccess = true,
+                pageHealthy = true,
+            ),
+        )
+        assertTrue(
+            HarnessReopenPolicy.shouldReloadOnNewIntent(
+                resetToHome = false,
+                nextSessionId = "session-1",
+                sameAccess = true,
+                ownsAccess = true,
+                pageHealthy = true,
+            ),
+        )
+        assertTrue(
+            HarnessReopenPolicy.shouldReloadOnNewIntent(
+                resetToHome = false,
+                nextSessionId = null,
+                sameAccess = false,
+                ownsAccess = true,
+                pageHealthy = true,
+            ),
+        )
+        assertTrue(
+            HarnessReopenPolicy.shouldReloadOnNewIntent(
+                resetToHome = false,
+                nextSessionId = null,
+                sameAccess = true,
+                ownsAccess = false,
+                pageHealthy = true,
+            ),
+        )
+        assertTrue(
+            HarnessReopenPolicy.shouldReloadOnNewIntent(
+                resetToHome = false,
+                nextSessionId = null,
+                sameAccess = true,
+                ownsAccess = true,
+                pageHealthy = false,
+            ),
+        )
+    }
+
+    @Test
+    fun basicAuthHeaderMatchesRfc7617Encoding() {
+        val header = HarnessBasicAuthHeader.encode("dsh-mobile", "secret-token")
+        org.junit.Assert.assertEquals("Basic ZHNoLW1vYmlsZTpzZWNyZXQtdG9rZW4=", header)
+        org.junit.Assert.assertEquals(
+            mapOf("Authorization" to header),
+            HarnessBasicAuthHeader.headers("dsh-mobile", "secret-token"),
+        )
+    }
 }

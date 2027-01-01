@@ -181,11 +181,11 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
      *   覆盖而不再取历史最大值（否则重装好插件后再修一次，界面还会停在上一轮的「缺失 N 个」）；
      *   失败也会**抛出**而不是吞掉，让界面能如实回显失败原因。
      */
-    fun repairInstalledIfNeeded(explicit: Boolean = false, checkBundled: Boolean = false) {
+    fun repairInstalledIfNeeded(explicit: Boolean = false, checkBundled: Boolean = false): Boolean {
         val generation = installedGeneration()
         // 自愈路径读不到清单就直接放弃；用户主动修复继续往下走，由 run() 抛出受控错误码
         // （例如 RUNTIME_NOT_INSTALLED），而不是按钮点下去毫无反应。
-        if (generation == null && !explicit) return
+        if (generation == null && !explicit) return false
         val now = System.currentTimeMillis()
         val attempt = PluginRepairPolicy.shouldAttempt(
             generation = generation.orEmpty(),
@@ -195,9 +195,9 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
             nowMillis = now,
             explicit = explicit,
         )
-        if (!attempt) return
+        if (!attempt) return false
         if (checkBundled && !explicit && !lockWriteFailed && recoveryStatus == "none") {
-            val manifest = store.installedManifest() ?: return
+            val manifest = store.installedManifest() ?: return false
             BundledPluginInventory.verifiedCount(store.currentRoot, manifest) {
                 appContext.assets.open("support/mobile-profile.example.json").bufferedReader().use { reader ->
                     RuntimeManifest.readBundleNames(JSONObject(reader.readText()))
@@ -210,7 +210,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
                     DiagnosticLevel.INFO, DiagnosticEvent.REPAIR,
                     mapOf("result" to "skipped", "reason" to "bundled-verified", "plugins" to count.toString()),
                 )
-                return
+                return true
             }
         }
         try {
@@ -280,21 +280,26 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
                 throw failure
             }
         }
+        return false
     }
 
     /** 当前已安装运行时的代次指纹（runtimeId + 版本 + rootfs 摘要）；未安装时为 null。 */
     private fun installedGeneration(): String? =
         store.installedManifest()?.let { "${it.runtimeId}|${it.version}|${it.rootfs.sha256}|${HarnessVersions.selectedOrBundled(store)}" }
 
-    fun prepareForStart(currentVersionCode: Int, selectedHarness: String) {
+    fun prepareForStart(currentVersionCode: Int, selectedHarness: String): Boolean? {
         val checkBundled = selectedHarness == HarnessVersions.BUNDLED
-        if (!migrateIfNeeded(currentVersionCode, checkBundled)) recoverAndRepair(checkBundled)
+        var bundledVerified: Boolean? = null
+        if (!migrateIfNeeded(currentVersionCode, checkBundled) { bundledVerified = it }) {
+            bundledVerified = recoverAndRepair(checkBundled).takeIf { it }
+        }
+        return bundledVerified
     }
 
-    private fun recoverAndRepair(checkBundled: Boolean) {
+    private fun recoverAndRepair(checkBundled: Boolean): Boolean {
         // 升级也可能只有内置插件。回放过事务或快照时仍交给访客修复刚恢复的链接。
         val recovered = recoverIfNeeded()
-        repairInstalledIfNeeded(checkBundled = checkBundled && !recovered)
+        return repairInstalledIfNeeded(checkBundled = checkBundled && !recovered)
     }
 
     /**
@@ -319,7 +324,11 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
      *   这样策略与判定都能在纯 JVM 单测里覆盖）。
      * @return true 表示本次判定需要迁移并已执行；调用方不必再单独调用上面那两步。
      */
-    fun migrateIfNeeded(currentVersionCode: Int, checkBundled: Boolean = false): Boolean {
+    fun migrateIfNeeded(
+        currentVersionCode: Int,
+        checkBundled: Boolean = false,
+        onBundledVerified: ((Boolean) -> Unit)? = null,
+    ): Boolean {
         val stateFile = File(home, PluginMigrationState.FILE_NAME)
         val recorded = PluginMigrationState.read(stateFile)
         val generation = installedGeneration()
@@ -330,7 +339,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
         )
         if (!decision.migrate) return false
         try {
-            recoverAndRepair(checkBundled)
+            if (recoverAndRepair(checkBundled)) onBundledVerified?.invoke(true)
         } catch (failure: Exception) {
             // recover 的失败在本次改动前就会中断启动（recoverIfNeeded 直接向上抛）：保持同一语义，
             // 但先留下「迁移没跑成」的状态与一条受控诊断，免得只看到一句运行时错误。

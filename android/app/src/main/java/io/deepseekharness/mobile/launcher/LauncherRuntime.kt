@@ -50,7 +50,7 @@ internal class LauncherRuntime(private val app: Context, val controller: MobileR
         }
     }
 
-    fun start(expected: Long, startedAt: Long): RuntimeStateSnapshot {
+    fun start(expected: Long, startedAt: Long, syncAfterStart: Boolean = true): RuntimeStateSnapshot {
         val startEpoch = controller.currentStartEpoch()
         val elapsed = { SystemClock.elapsedRealtime() - startedAt }
         val timings = HarnessStartTimings(elapsed)
@@ -64,7 +64,7 @@ internal class LauncherRuntime(private val app: Context, val controller: MobileR
                 store.diagnostics.record(DiagnosticLevel.INFO, DiagnosticEvent.HARNESS_START, mapOf(
                     "result" to "ok", "phase" to next.phase.wireValue, "elapsed_ms" to elapsed().toString(),
                 ) + timings.fields)
-                syncServices()
+                if (syncAfterStart) syncServices()
                 next
             } catch (error: Exception) {
                 store.diagnostics.record(DiagnosticLevel.ERROR, DiagnosticEvent.HARNESS_START, mapOf(

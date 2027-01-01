@@ -169,4 +169,69 @@ class NativeManagementTest {
             temp.deleteRecursively()
         }
     }
+
+    @Test fun `活动任务进度卡按页面作用域隔离且插件管理不串入设置页`() {
+        assertTrue(shouldShowTaskProgress("插件管理", Page.PLUGINS))
+        assertFalse(shouldShowTaskProgress("插件管理", Page.SETTINGS))
+        assertFalse(shouldShowTaskProgress("插件管理", Page.HOME))
+        assertFalse(shouldShowTaskProgress("刷新", Page.SETTINGS))
+        assertFalse(shouldShowTaskProgress("会话工作区", Page.HOME))
+        assertTrue(shouldShowTaskProgress("自动化工作流", Page.WORKFLOWS))
+        assertFalse(shouldShowTaskProgress("自动化工作流", Page.SETTINGS))
+        assertTrue(shouldShowTaskProgress("配置包", Page.MAA))
+        assertFalse(shouldShowTaskProgress("配置包", Page.SETTINGS))
+        // 全局生命周期任务跨页可见
+        for (globalTask in listOf("预启动", "启动服务", "正在进入对话", "正在停止运行环境", "安装运行时", "保留数据修复")) {
+            assertTrue(shouldShowTaskProgress(globalTask, Page.HOME))
+            assertTrue(shouldShowTaskProgress(globalTask, Page.SETTINGS))
+        }
+    }
+
+    @Test fun `悬浮报错仅返回可操作提示措施且不暴露底层错误码`() {
+        val codes = listOf(
+            "RUNTIME_BUSY",
+            "RUNTIME_OPERATION_BUSY",
+            "AUTOMATION_DISABLED",
+            "AUTOMATION_APP_NOT_ALLOWED",
+            "VIRTUAL_SCREEN_CONFLICT",
+            "VIRTUAL_SCREEN_NOT_RUNNING",
+            "VIRTUAL_SCREEN_UNSUPPORTED",
+            "VIRTUAL_SCREEN_LAUNCH_UNRESOLVED",
+            "OVERLAY_PERMISSION_REQUIRED",
+            "PIP_UNAVAILABLE",
+            "ACTIVITY_UNAVAILABLE",
+            "WORKFLOW_BUSY",
+            "MAA_IMPORT_FAILED",
+            "NATIVE_OPERATION_FAILED",
+            "UNKNOWN_ERROR_CODE_123",
+        )
+        codes.forEach { code ->
+            val msg = launcherErrorMessage(code)
+            assertTrue("Expected non-blank measure for $code", msg.isNotBlank())
+            assertFalse("Message must not leak raw error code $code: $msg", msg.contains(code))
+        }
+    }
+
+    @Test fun `工作流打包导入校验模板摘要并支持幂等更新`() {
+        val store = Memory()
+        val bundle = JSONObject()
+            .put("workflow", JSONObject()
+                .put("schema", 1)
+                .put("id", "sample.import.1")
+                .put("name", "测试导入流")
+                .put("packageName", "org.example.app")
+                .put("enabled", true)
+                .put("steps", JSONArray().put(JSONObject()
+                    .put("id", "s1")
+                    .put("title", "等待")
+                    .put("action", "wait")
+                    .put("locateMode", "coordinate"))))
+            .toString()
+        val created = WorkflowBundleImporter.importJson(store, bundle)
+        assertEquals("sample.import.1", created.id)
+        assertEquals("r1", created.revision)
+        val updated = WorkflowBundleImporter.importJson(store, bundle.replace("测试导入流", "测试导入流二"))
+        assertEquals("测试导入流二", updated.name)
+        assertEquals("r2", updated.revision)
+    }
 }

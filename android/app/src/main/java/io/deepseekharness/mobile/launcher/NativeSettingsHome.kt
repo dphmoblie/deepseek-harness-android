@@ -117,6 +117,7 @@ internal fun NativeSettingsHome(
     onOpenNoviceHelp: (NoviceHelpTab) -> Unit,
     tr: (String) -> String,
     navigate: (Page) -> Unit,
+    progressBanner: @Composable () -> Unit = {},
 ) {
     val palette = LocalDshPalette.current
     var query by remember { mutableStateOf("") }
@@ -180,6 +181,8 @@ internal fun NativeSettingsHome(
             glow = false,
         )
     }
+
+    progressBanner()
 
     // 统一药丸搜索框 + 圆形筛选钮 + 实色主色圆形搜索钮
     DshSearchBar(

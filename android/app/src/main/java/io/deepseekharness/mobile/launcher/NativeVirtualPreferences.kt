@@ -2,11 +2,14 @@ package io.deepseekharness.mobile.launcher
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenPolicy
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenPreferences
 import io.deepseekharness.mobile.virtualscreen.VirtualScreenSettings
@@ -32,7 +35,17 @@ private fun String.nonNegativeInt(): Int? =
     trim().takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }?.toIntOrNull()
 
 private fun trModeValue(v: String, tr: (String) -> String) =
-    tr(when (v) { "off" -> "关闭"; "pull_back" -> "拉回"; "promote" -> "切换到主屏"; "auto" -> "自动"; "portrait" -> "竖屏"; "landscape" -> "横屏"; else -> v })
+    tr(
+        when (v) {
+            "off" -> "关闭"
+            "pull_back" -> "拉回"
+            "promote" -> "切换到主屏"
+            "auto" -> "自动"
+            "portrait" -> "竖屏"
+            "landscape" -> "横屏"
+            else -> v
+        },
+    )
 
 private fun FormState.diff(base: VirtualScreenSettings): JSONObject? {
     val width = widthPx.nonNegativeInt() ?: return null
@@ -59,6 +72,7 @@ internal fun NativeVirtualPreferences(
     save: (JSONObject) -> Unit,
     open: () -> Unit,
 ) {
+    val palette = LocalDshPalette.current
     var base by remember { mutableStateOf(settings) }
     var form by remember { mutableStateOf(settings?.toForm() ?: FormState()) }
     var dirty by remember { mutableStateOf(emptySet<String>()) }
@@ -81,47 +95,124 @@ internal fun NativeVirtualPreferences(
     val payload = base?.let { form.diff(it) }
     val enabled = !busy && base != null
     val numbersValid = listOf(form.widthPx, form.heightPx, form.densityDpi, form.overlayWidthPx).all { it.nonNegativeInt() != null }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(tr("副屏设置"))
-        Button(onClick = open, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(tr("打开原生副屏")) }
-        Text(tr("预览模式"))
-        Column {
-            VirtualScreenPolicy.FRAME_MODES.keys.forEach { mode ->
-                Choice(if (mode == "limited") tr("限帧") else mode, form.previewMode == mode, enabled) { edit("previewMode", form.copy(previewMode = mode)) }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        DshSectionHeader(
+            icon = DshIcons.Monitor,
+            title = tr("副屏设置"),
+            subtitle = tr("启停控制、分辨率、帧率与悬浮窗"),
+            chip = if (base != null) "${trModeValue(form.orientation, tr)} · ${if (form.previewMode == "limited") tr("限帧") else form.previewMode}" else null,
+            chipTone = DshChipTone.ACCENT,
+        )
+        DshPrimaryButton(
+            text = tr("打开原生副屏"),
+            icon = DshIcons.Monitor,
+            enabled = !busy,
+            onClick = open,
+        )
+
+        HorizontalDivider(color = palette.line)
+
+        Text(tr("预览模式"), color = palette.fieldLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        val previewOptions = remember(tr) {
+            VirtualScreenPolicy.FRAME_MODES.keys.map { mode -> mode to if (mode == "limited") tr("限帧") else mode }
+        }
+        if (previewOptions.size <= 4) {
+            DshSegmentedControl(
+                options = previewOptions,
+                selected = form.previewMode,
+                enabled = enabled,
+                onSelect = { edit("previewMode", form.copy(previewMode = it)) },
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                previewOptions.forEach { (mode, label) ->
+                    Choice(label, form.previewMode == mode, enabled) { edit("previewMode", form.copy(previewMode = mode)) }
+                }
             }
         }
-        Text(tr("自动跟随"))
-        Column {
-            VirtualScreenPreferences.FOLLOW_VALUES.forEach { value ->
-                Choice(trModeValue(value, tr), form.autoFollow == value, enabled) { edit("autoFollow", form.copy(autoFollow = value)) }
-            }
+
+        Text(tr("自动跟随"), color = palette.fieldLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        DshSegmentedControl(
+            options = VirtualScreenPreferences.FOLLOW_VALUES.map { it to trModeValue(it, tr) },
+            selected = form.autoFollow,
+            enabled = enabled,
+            onSelect = { edit("autoFollow", form.copy(autoFollow = it)) },
+        )
+
+        Text(tr("屏幕方向"), color = palette.fieldLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        DshSegmentedControl(
+            options = VirtualScreenPreferences.ORIENTATION_VALUES.map { it to trModeValue(it, tr) },
+            selected = form.orientation,
+            enabled = enabled,
+            onSelect = { edit("orientation", form.copy(orientation = it)) },
+        )
+
+        DshToggleRow(
+            title = tr("自适应"),
+            subtitle = tr("按当前窗口比例自动适配副屏分辨率"),
+            checked = form.adaptive,
+            enabled = enabled,
+            onCheckedChange = { edit("adaptive", form.copy(adaptive = it)) },
+        )
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            VirtualNumberField(
+                label = tr("宽度（像素，0 为自动）"),
+                value = form.widthPx,
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+            ) { edit("widthPx", form.copy(widthPx = it)) }
+            VirtualNumberField(
+                label = tr("高度（像素，0 为自动）"),
+                value = form.heightPx,
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+            ) { edit("heightPx", form.copy(heightPx = it)) }
         }
-        Text(tr("屏幕方向"))
-        Column {
-            VirtualScreenPreferences.ORIENTATION_VALUES.forEach { value ->
-                Choice(trModeValue(value, tr), form.orientation == value, enabled) { edit("orientation", form.copy(orientation = value)) }
-            }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            VirtualNumberField(
+                label = tr("DPI（0 为自动）"),
+                value = form.densityDpi,
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+            ) { edit("densityDpi", form.copy(densityDpi = it)) }
+            VirtualNumberField(
+                label = tr("悬浮小窗宽度（像素，0 为自动）"),
+                value = form.overlayWidthPx,
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+            ) { edit("overlayWidthPx", form.copy(overlayWidthPx = it)) }
         }
-        Toggle(tr("自适应"), form.adaptive, enabled) { edit("adaptive", form.copy(adaptive = it)) }
-        NumberField(tr("宽度（像素，0 为自动）"), form.widthPx, enabled) { edit("widthPx", form.copy(widthPx = it)) }
-        NumberField(tr("高度（像素，0 为自动）"), form.heightPx, enabled) { edit("heightPx", form.copy(heightPx = it)) }
-        NumberField(tr("DPI（0 为自动）"), form.densityDpi, enabled) { edit("densityDpi", form.copy(densityDpi = it)) }
-        NumberField(tr("悬浮小窗宽度（像素，0 为自动）"), form.overlayWidthPx, enabled) { edit("overlayWidthPx", form.copy(overlayWidthPx = it)) }
-        if (!numbersValid) Text(tr("以上数值需为非负整数"), color = MaterialTheme.colorScheme.error)
-        Button(
-            onClick = { payload?.takeIf { it.length() > 0 }?.let { dirty = emptySet(); save(it) } },
+        if (!numbersValid) {
+            DshInlineAlert(tr("参数无效"), tr("以上数值需为非负整数"), isDanger = true)
+        }
+        DshPrimaryButton(
+            text = tr("保存副屏设置"),
+            icon = DshIcons.Save,
             enabled = enabled && payload != null && payload.length() > 0,
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(tr("保存副屏设置")) }
+            glow = false,
+            onClick = { payload?.takeIf { it.length() > 0 }?.let { dirty = emptySet(); save(it) } },
+        )
     }
 }
 
 @Composable
-private fun NumberField(label: String, value: String, enabled: Boolean, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = value, onValueChange = { next -> if (next.length <= 5 && next.all { it in '0'..'9' }) onChange(next) }, label = { Text(label) }, singleLine = true,
-        enabled = enabled, isError = value.nonNegativeInt() == null,
+private fun VirtualNumberField(
+    label: String,
+    value: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onChange: (String) -> Unit,
+) {
+    DshTextField(
+        value = value,
+        onValueChange = { next -> if (next.length <= 5 && next.all { it in '0'..'9' }) onChange(next) },
+        label = label,
+        enabled = enabled,
+        singleLine = true,
+        isError = value.nonNegativeInt() == null,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
     )
 }

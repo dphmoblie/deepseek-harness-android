@@ -96,6 +96,7 @@ internal fun NativePluginsPanel(
     onGoHome: () -> Unit,
     onStore: (String) -> Unit,
     onRequest: (operation: String, id: String?, enabled: Boolean?, childId: String?, source: String?) -> Unit,
+    progressBanner: @Composable () -> Unit = {},
 ) {
     val palette = LocalDshPalette.current
     val blocked = busy || running || !installed
@@ -168,6 +169,8 @@ internal fun NativePluginsPanel(
             )
         }
     }
+
+    progressBanner()
 
     if (running) {
         DshInlineAlert(

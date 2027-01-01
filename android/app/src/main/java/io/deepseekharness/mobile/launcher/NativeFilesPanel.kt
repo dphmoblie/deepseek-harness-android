@@ -60,6 +60,7 @@ internal fun NativeFilesPanel(
     onEdit: (path: String) -> Unit,
     onUpload: (path: String?) -> Unit,
     onMutate: (action: String, path: String, target: String?) -> Unit,
+    progressBanner: @Composable () -> Unit = {},
 ) {
     val palette = LocalDshPalette.current
     val path = directory?.path.orEmpty()
@@ -132,6 +133,8 @@ internal fun NativeFilesPanel(
             fontWeight = FontWeight.SemiBold,
         )
     }
+
+    progressBanner()
 
     // 3 栏位置切换（工作区 | 投递区 | 共享目录）
     DshSegmentedControl(

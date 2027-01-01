@@ -31,7 +31,7 @@ internal fun NativeTextEditor(file: OpenText, busy: Boolean, error: String?, tr:
                 OutlinedTextField(text, { if (!busy && it.length <= 1_048_576) text = it },
                     Modifier.weight(1f).fillMaxWidth(), readOnly = busy,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
-                if (error != null) Text(tr("保存失败") + " · " + error, color = MaterialTheme.colorScheme.error)
+                if (error != null) Text(tr(launcherErrorMessage(error)), color = MaterialTheme.colorScheme.error)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(::dismiss, enabled = !busy) { Text(tr("取消")) }
                     Button({ save(text) }, enabled = !busy && dirty) { Text(tr("保存")) }

@@ -463,6 +463,7 @@ class MobileRuntimeController(
             recoverPendingHarnessSwitch("start")
             selectedHarness = HarnessVersions.BUNDLED
         }
+        var bundledPluginsVerified: Boolean? = null
         if (coldStart) {
             // 选择文件损坏或包已失效时退回内置：一个坏包不能挡住 Harness 启动，
             // 也不能让设置页失去「切回内置」的入口。
@@ -500,7 +501,7 @@ class MobileRuntimeController(
                 }
             }
             timings.measureStage(HarnessStartTimings.Stage.PLUGINS) {
-                plugins.prepareForStart(BuildConfig.VERSION_CODE, selectedHarness)
+                bundledPluginsVerified = plugins.prepareForStart(BuildConfig.VERSION_CODE, selectedHarness)
             }
         }
         val snapshot = HarnessLaunchRecovery.launch(
@@ -513,10 +514,13 @@ class MobileRuntimeController(
             fallback = {
                 useBundled()
                 timings.measureStage(HarnessStartTimings.Stage.PLUGINS) {
-                    plugins.prepareForStart(BuildConfig.VERSION_CODE, selectedHarness)
+                    bundledPluginsVerified = plugins.prepareForStart(BuildConfig.VERSION_CODE, selectedHarness)
                 }
             },
-        ) { supervisor.startHarness(epoch, timings, selectedHarness) }
+        ) {
+            supervisor.hintBundledPluginsVerified(bundledPluginsVerified)
+            supervisor.startHarness(epoch, timings, selectedHarness)
+        }
         // 启动前取证：自愈按代次指纹只跑一次，探测则每次冷启动都跑 —— 它只读、只遍历固定候选根，
         // 而「装了新插件」不换代次，缓存会漏掉那个时机。
         // 结果只写计数（MODULE_GRAPH）。判读要分清方向：**count=1 是很强的否定结论**

@@ -234,11 +234,27 @@ internal class ManagedFiles(
         }
 
         /** 上传先在应用私有暂存区流式接收，磁盘写入失败时清理半成品。 */
-        fun stage(directory: File, open: () -> java.io.InputStream?): File {
+        fun stage(
+            directory: File,
+            onBytesCopied: ((Long) -> Unit)? = null,
+            open: () -> java.io.InputStream?,
+        ): File {
             val pending = Files.createTempFile(directory.toPath(), "dsh-upload-", ".tmp").toFile()
             try {
                 val input = open() ?: throw IOException("系统未返回文件内容")
-                input.use { stream -> pending.outputStream().use { stream.copyTo(it) } }
+                input.use { stream ->
+                    pending.outputStream().use { out ->
+                        val buffer = ByteArray(32 * 1024)
+                        var copied = 0L
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                            copied += read
+                            onBytesCopied?.invoke(copied)
+                        }
+                    }
+                }
                 return pending
             } catch (error: Exception) {
                 pending.delete()

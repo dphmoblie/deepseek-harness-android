@@ -85,13 +85,35 @@ internal data class LauncherState(
     val automation: AutomationRuntime? = null,
     val maaPackages: List<MaaPackageItem>? = null,
     val maaSelected: MaaSelection? = null,
+    val maaDetail: MaaPackageDetail? = null,
     val maaProgress: MaaProgress? = null,
+    val maaConflict: MaaConflict? = null,
+    val maaHistory: List<PastRun>? = null,
+    val maaHistoryDetail: RunDetail? = null,
+    val maaFailureFrame: ByteArray? = null,
     val access: TargetAccess? = null,
     val history: List<PastRun>? = null,
     val detail: RunDetail? = null,
     val workflows: WorkflowListResult? = null,
     val draft: WorkflowDraft? = null,
     val run: JSONObject? = null,
+    val recording: JSONObject? = null,
+    val appQueue: AutomationAppQueueConfig? = null,
+    val reviewWorkflow: AutomationWorkflow? = null,
+    val reviewRevisions: List<WorkflowRevision> = emptyList(),
+    val batchPreflight: JSONObject? = null,
+    val appRulesPkg: String = "",
+    val appPaused: Boolean? = null,
+    val appConfigState: AppConfigStateUi? = null,
+    val appRules: List<AutomationRuleSummaryUi> = emptyList(),
+    val rulePackages: List<String> = emptyList(),
+    val serviceStatus: String = "off",
+    val selectedAppPackage: String = "",
+    val activeWorkflowSteps: List<WorkflowStep> = emptyList(),
+    val activeWorkflowDetailId: String = "",
+    val sessionRuns: JSONObject? = null,
+    val automationTaskState: JSONObject? = null,
+    val surfaceHost: String = "inline",
 ) {
     val installed get() = status?.installedVersion != null
     val running get() = status?.phase == RuntimePhase.RUNNING
@@ -191,6 +213,10 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     override fun onTerminalOutput(sessionId: String, dataBase64: String, suppressPublicOutput: Boolean) = console.append(sessionId, dataBase64, suppressPublicOutput)
     override fun onTerminalExit(sessionId: String, exitCode: Int) = console.exit(sessionId, exitCode)
     override fun onHarnessProgress(stage: String, percent: Int) { data.update { it.copy(progress = percent.coerceIn(0, 100)) } }
+
+    private fun reportProgress(percent: Int) {
+        data.update { it.copy(progress = percent.coerceIn(0, 100)) }
+    }
 
     fun resume() {
         foreground = true
@@ -316,6 +342,7 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     }
 
     fun refresh() = submit("刷新") {
+        automation.importStagedWorkflowsIfPresent()
         val current = controller.stateAfterPendingRecovery()
         val prefs = store.settings()
         val browser = store.externalBrowserPackage()
@@ -357,6 +384,10 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
         val preAccepted = runtime?.epoch
         val generation = openGeneration
         val at = SystemClock.elapsedRealtime()
+        // 打开应用内对话（或预启动）时立即与 startHarness 并行预热 Chromium 内核与渲染进程。
+        if (target == RenderTarget.EMBEDDED || prewarm) {
+            io.deepseekharness.mobile.HarnessWebViewWarmup.warmUp(app)
+        }
         submit(if (prewarm) "预启动" else if (target == null) "启动服务" else "正在进入对话") {
             val accepted = preAccepted ?: epoch
             val browser = if (target == RenderTarget.EXTERNAL) {
@@ -374,9 +405,16 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
                 preferred
             } else null
             reconnect.request()
-            if (controller.state().phase != RuntimePhase.RUNNING) start(accepted, at)
-            if (target != null && foreground && !closed && generation == openGeneration && epoch == accepted) open(target, sessionId, browser) {
-                foreground && !closed && generation == openGeneration && epoch == accepted
+            val startedNow = controller.state().phase != RuntimePhase.RUNNING
+            if (startedNow) start(accepted, at, syncAfterStart = target == null)
+            try {
+                if (target != null && foreground && !closed && generation == openGeneration && epoch == accepted) {
+                    open(target, sessionId, browser) {
+                        foreground && !closed && generation == openGeneration && epoch == accepted
+                    }
+                }
+            } finally {
+                if (startedNow && target != null) syncServices()
             }
         }
     }
@@ -541,7 +579,9 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
             require(PluginSourcePolicy.classify(source) != null)
             require(id == null || (id.length <= 214 && PluginSourcePolicy.classify(id) == "npm"))
         } else require(source == null)
+        reportProgress(18)
         val result = audited(event) { controller.managePlugins(op, id, enabled, child, source) }
+        reportProgress(94)
         data.update { it.copy(plugins = result) }
     }
 
@@ -620,13 +660,17 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     }
 
     fun readVersions() = submit("版本管理") {
+        reportProgress(15)
         try { readLocal() } catch (e: RuntimeFailure) { report(e) }
+        reportProgress(48)
         // 本机列表与在线目录独立失败；一个失败不能抹掉另一个已经取得的结果。
         try {
             val list = if (data.value.installed) controller.manageHarnessVersions("list", null) else null
             data.update { it.copy(harness = list) }
         } catch (e: RuntimeFailure) { report(e) }
+        reportProgress(76)
         if (data.value.installed) loadUbuntu()
+        reportProgress(100)
     }
 
     private fun loadUbuntu() {
@@ -750,7 +794,9 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
             return
         }
         submit("上传文件") {
-            val folder = files.upload(request, uri)
+            reportProgress(4)
+            val folder = files.upload(request, uri, ::reportProgress)
+            reportProgress(100)
             data.update { it.copy(directory = folder, notice = "已保存") }
         }
     }
@@ -780,7 +826,9 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
         val before = data.value
         val old = before.directory
         if (cursor != null) require(place == before.place && path == old?.path.orEmpty() && cursor == old?.nextCursor)
+        reportProgress(24)
         val next = files.list(place, path, cursor)
+        reportProgress(92)
         val merged = if (cursor == null) next else next.copy(entries = old!!.entries + next.entries)
         data.update { it.copy(place = place, directory = merged) }
     }
@@ -924,7 +972,9 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
 
     fun diagnostics() = sendIntent { shareDiagnostics() }
     fun checkRuntime() = submit("运行时自检") {
+        reportProgress(22)
         val checks = controller.runRuntimeSelfCheck("check").getJSONArray("checks")
+        reportProgress(92)
         val items = List(checks.length()) { i -> checks.getJSONObject(i).let { row -> row.getString("id") to row.getString("status") } }
         data.update { it.copy(checks = items) }
     }
@@ -982,25 +1032,165 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     }
 
     fun importMaa(uri: android.net.Uri) = submit("导入配置包") {
-        automation.importPackage(uri)
+        automation.importPackage(uri, ::reportProgress)
         val list = automation.list()
+        reportProgress(100)
         data.update { it.copy(maaPackages = list, notice = "导入成功") }
+    }
+
+    fun importMaaInbox() = submit("导入配置包") {
+        reportProgress(18)
+        automation.importInboxPackage()
+        reportProgress(86)
+        val list = automation.list()
+        reportProgress(100)
+        data.update { it.copy(maaPackages = list, notice = "导入成功") }
+    }
+
+    fun loadMaaDetail(id: String, task: String? = null, draft: JSONObject? = null) = submit("配置包") {
+        reportProgress(24)
+        val detail = automation.detail(id, task, draft)
+        val sel = automation.selection(id)
+        reportProgress(96)
+        data.update { it.copy(maaDetail = detail, maaSelected = sel) }
+    }
+
+    fun saveMaaState(id: String, state: JSONObject?, currentTask: String? = null) = submit("配置包") {
+        reportProgress(22)
+        automation.saveMaaState(id, state)
+        val detail = automation.detail(id, currentTask, null)
+        val sel = automation.selection(id)
+        val items = automation.list()
+        reportProgress(98)
+        data.update {
+            it.copy(
+                maaPackages = items,
+                maaDetail = detail,
+                maaSelected = sel,
+                notice = if (state == null) "已恢复默认配置" else "已保存",
+            )
+        }
+    }
+
+    fun deleteMaa(id: String) = submit("配置包") {
+        reportProgress(28)
+        automation.deleteMaaPackage(id)
+        val items = automation.list()
+        reportProgress(98)
+        data.update {
+            it.copy(
+                maaPackages = items,
+                maaDetail = if (it.maaDetail?.id == id) null else it.maaDetail,
+                maaSelected = if (it.maaSelected?.id == id) null else it.maaSelected,
+                notice = "已删除",
+            )
+        }
+    }
+
+    fun runMaa(id: String, mode: String, task: String? = null, forceSwitch: Boolean = false) = submit("配置包") {
+        reportProgress(28)
+        val conflict = automation.runMaa(id, mode, task, forceSwitch)
+        val progress = automation.progress()
+        reportProgress(100)
+        data.update {
+            it.copy(
+                maaConflict = conflict,
+                maaProgress = progress,
+                notice = if (conflict == null) "已启动执行" else null,
+            )
+        }
+    }
+
+    fun dismissMaaConflict() {
+        data.update { it.copy(maaConflict = null) }
+    }
+
+    fun controlMaa(action: String) = submit("配置包") {
+        automation.controlMaa(action)
+        val progress = automation.progress()
+        data.update { it.copy(maaProgress = progress) }
+    }
+
+    fun loadMaaHistory(packageId: String?) = submit("历史记录") {
+        reportProgress(30)
+        val rows = automation.runs(packageId)
+        reportProgress(96)
+        data.update { it.copy(maaHistory = rows, maaHistoryDetail = null, maaFailureFrame = null) }
+    }
+
+    fun loadMaaHistoryDetail(runId: String) = submit("历史记录") {
+        reportProgress(32)
+        val detail = automation.events(runId)
+        reportProgress(96)
+        data.update { it.copy(maaHistoryDetail = detail, maaFailureFrame = null) }
+    }
+
+    fun loadMaaFailureFrame(runId: String, index: Int) = submit("历史记录") {
+        reportProgress(35)
+        val bytes = automation.failureFrameBytes(runId, index)
+        reportProgress(98)
+        data.update { it.copy(maaFailureFrame = bytes) }
+    }
+
+    fun clearMaaFailureFrame() {
+        data.update { it.copy(maaFailureFrame = null) }
+    }
+
+    fun switchSurfaceHost(
+        activity: android.app.Activity?,
+        hostWire: String,
+        targetPackage: String? = null,
+        widthPx: Int = 0,
+        heightPx: Int = 0,
+    ) {
+        if (closed || !foreground) return
+        if (!automation.needsVirtualScreenStart(hostWire)) {
+            scope.launch(Dispatchers.Main.immediate) {
+                try {
+                    automation.validateHostPreconditions(hostWire)
+                    val next = automation.applySurfaceHostOnMain(activity, hostWire)
+                    data.update { it.copy(surfaceHost = next, error = null) }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    report(error)
+                    data.update { it.copy(surfaceHost = automation.resolveLiveSurfaceHost()) }
+                }
+            }
+            return
+        }
+        submit("目标应用副屏") {
+            reportProgress(15)
+            automation.validateHostPreconditions(hostWire)
+            reportProgress(35)
+            automation.ensureVirtualScreenReady(targetPackage, widthPx, heightPx)
+            reportProgress(82)
+            val next = withContext(Dispatchers.Main.immediate) {
+                automation.applySurfaceHostOnMain(activity, hostWire)
+            }
+            reportProgress(100)
+            data.update { it.copy(surfaceHost = next) }
+        }
     }
 
     fun maa(action: String, id: String, value: String?) = submit("配置包") {
         val selected = data.value.maaSelected
-        if (action != "list" && action !in setOf("pause", "resume", "stop")) {
+        if (action != "list" && action !in setOf("pause", "resume", "stop", "skip")) {
             require(data.value.maaPackages?.any { it.id == id } == true)
         }
+        reportProgress(24)
         if (action !in setOf("list", "detail")) automation.operate(action, id, value, selected)
         if (action in setOf("list", "delete", "target")) {
             val items = automation.list()
-            data.update { it.copy(maaPackages = items, maaSelected = null) }
+            val access = data.value.access ?: runCatching { TargetAccess.read(app) }.getOrNull()
+            data.update { it.copy(maaPackages = items, maaSelected = null, access = access ?: it.access) }
         }
         if (action == "detail" || action == "target") {
             val next = automation.selection(id)
-            data.update { it.copy(maaSelected = next) }
+            val detail = automation.detail(id, null, null)
+            data.update { it.copy(maaSelected = next, maaDetail = detail) }
         }
+        reportProgress(100)
     }
 
     suspend fun observeWorkflow() = withContext(Dispatchers.IO) {
@@ -1008,9 +1198,21 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
             val active = synchronized(workflowUpdates) {
                 val run = AutomationWorkflowRunner.snapshotJson()
                 val progress = automation.progress()
+                val rec = automation.recordingState()
                 val control = AutomationControlStore.runtime(app)
-                data.update { it.copy(run = run, automation = control, maaProgress = progress) }
-                run.optBoolean("active") || progress.active
+                val svcStatus = automation.readServiceStatus()
+                val liveHost = automation.resolveLiveSurfaceHost()
+                data.update {
+                    it.copy(
+                        run = run,
+                        recording = rec,
+                        automation = control,
+                        serviceStatus = svcStatus,
+                        maaProgress = progress,
+                        surfaceHost = liveHost,
+                    )
+                }
+                run.optBoolean("active") || progress.active || rec.optBoolean("active") || liveHost != "inline"
             }
             delay(if (active) 800L else 3000L)
         }
@@ -1031,13 +1233,318 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
         data.update { it.copy(workflows = list) }
     }
 
+    fun writeDraftFull(draft: WorkflowDraft, value: AutomationWorkflow?, revision: String?) = submit("自动化工作流") {
+        require(data.value.draft === draft)
+        val source = AutomationWorkflowPreferences.from(app)
+        reportProgress(28)
+        audited(AuditEvent.ACCESSIBILITY_CONFIG) {
+            if (value != null) draft.saveFull(source, value, System.currentTimeMillis()) else draft.revise(source, revision)
+        }
+        val list = AutomationWorkflowStore.list(source)
+        reportProgress(100)
+        data.update { it.copy(draft = null, workflows = list, notice = "已保存") }
+    }
+
+    fun createWorkflowForPackage(defaultPackage: String) {
+        val generation = openGeneration
+        submit("自动化工作流") {
+            val draft = WorkflowDraft.create(defaultPackage)
+            withContext(Dispatchers.Main.immediate) {
+                if (foreground && generation == openGeneration) data.update { it.copy(draft = draft) }
+            }
+        }
+    }
+
+    fun toggleWorkflowEnabled(id: String, enabled: Boolean) = submit("自动化工作流") {
+        audited(AuditEvent.ACCESSIBILITY_CONFIG) {
+            automation.toggleWorkflowEnabled(id, enabled)
+        }
+        val list = AutomationWorkflowStore.list(AutomationWorkflowPreferences.from(app))
+        data.update { it.copy(workflows = list, notice = if (enabled) "已启用" else "已停用") }
+    }
+
+    fun deleteWorkflowDirect(id: String) = submit("自动化工作流") {
+        audited(AuditEvent.ACCESSIBILITY_CONFIG) {
+            automation.deleteWorkflow(id)
+        }
+        val list = AutomationWorkflowStore.list(AutomationWorkflowPreferences.from(app))
+        data.update {
+            it.copy(
+                workflows = list,
+                reviewWorkflow = if (it.reviewWorkflow?.id == id) null else it.reviewWorkflow,
+                notice = "已删除",
+            )
+        }
+    }
+
+    fun openWorkflowReview(id: String) = submit("自动化工作流") {
+        reportProgress(28)
+        val wf = automation.getWorkflow(id) ?: throw RuntimeFailure("WORKFLOW_CHANGED", "工作流已变更，请刷新")
+        val revs = automation.listWorkflowRevisions(id)
+        reportProgress(100)
+        data.update { it.copy(reviewWorkflow = wf, reviewRevisions = revs) }
+    }
+
+    fun closeWorkflowReview() {
+        data.update { it.copy(reviewWorkflow = null, reviewRevisions = emptyList()) }
+    }
+
+    fun rollbackWorkflowReview(id: String, targetRevision: String) = submit("自动化工作流") {
+        val wf = audited(AuditEvent.ACCESSIBILITY_CONFIG) { automation.rollbackWorkflow(id, targetRevision) }
+        val revs = automation.listWorkflowRevisions(id)
+        val list = AutomationWorkflowStore.list(AutomationWorkflowPreferences.from(app))
+        data.update { it.copy(workflows = list, reviewWorkflow = wf, reviewRevisions = revs, notice = "已回退版本") }
+    }
+
+    fun resolveWorkflowPatch(id: String, patchId: String, action: String) = submit("自动化工作流") {
+        val wf = audited(AuditEvent.ACCESSIBILITY_CONFIG) { automation.resolveWorkflowPatch(id, patchId, action) }
+        val revs = automation.listWorkflowRevisions(id)
+        val list = AutomationWorkflowStore.list(AutomationWorkflowPreferences.from(app))
+        data.update {
+            it.copy(
+                workflows = list,
+                reviewWorkflow = wf,
+                reviewRevisions = revs,
+                notice = if (action == "merge") "已合并补丁" else "已忽略补丁",
+            )
+        }
+    }
+
+    fun revertWorkflowPatch(id: String, revision: String) = submit("自动化工作流") {
+        val wf = audited(AuditEvent.ACCESSIBILITY_CONFIG) { automation.revertWorkflowPatch(id, revision) }
+        val revs = automation.listWorkflowRevisions(id)
+        val list = AutomationWorkflowStore.list(AutomationWorkflowPreferences.from(app))
+        data.update { it.copy(workflows = list, reviewWorkflow = wf, reviewRevisions = revs, notice = "已撤回补丁") }
+    }
+
+    fun loadAppQueue(packageName: String) = submit("自动化工作流") {
+        if (packageName.isBlank()) {
+            data.update { it.copy(appQueue = null) }
+            return@submit
+        }
+        val queue = automation.getAppQueue(packageName)
+        data.update { it.copy(appQueue = queue) }
+    }
+
+    fun saveAppQueue(config: AutomationAppQueueConfig, andRun: Boolean = false) = submit("自动化工作流") {
+        reportProgress(28)
+        val saved = audited(AuditEvent.ACCESSIBILITY_CONFIG) { automation.saveAppQueue(config) }
+        val nextRun = if (andRun) automation.startAppQueue(config.packageName) else data.value.run
+        reportProgress(100)
+        data.update {
+            it.copy(
+                appQueue = saved,
+                run = nextRun,
+                notice = if (andRun) "已开始执行应用队列" else "已保存",
+            )
+        }
+    }
+
+    fun startRecording(
+        packageName: String,
+        workflowName: String?,
+        width: Int,
+        height: Int,
+        showOverlay: Boolean,
+        openPreview: Boolean,
+        activity: android.app.Activity?,
+    ) = submit("自动化工作流") {
+        val rec = audited(AuditEvent.ACCESSIBILITY_CONFIG) {
+            automation.startRecording(packageName, workflowName, width, height, showOverlay, openPreview, activity)
+        }
+        data.update { it.copy(recording = rec, notice = "已开始录制") }
+    }
+
+    fun stopRecording(save: Boolean, discard: Boolean, workflowName: String?, openEditor: Boolean) {
+        val generation = openGeneration
+        submit("自动化工作流") {
+            val (rec, saved) = audited(AuditEvent.ACCESSIBILITY_CONFIG) {
+                automation.stopRecording(save, discard, workflowName)
+            }
+            val list = AutomationWorkflowStore.list(AutomationWorkflowPreferences.from(app))
+            val draft = if (openEditor && saved != null) {
+                WorkflowDraft.editById(AutomationWorkflowPreferences.from(app), saved.id)
+            } else null
+            withContext(Dispatchers.Main.immediate) {
+                data.update {
+                    it.copy(
+                        recording = rec,
+                        workflows = list,
+                        draft = if (draft != null && foreground && generation == openGeneration) draft else it.draft,
+                        notice = when {
+                            discard -> "已丢弃录制"
+                            saved != null -> "已保存录制工作流"
+                            else -> "已停止录制"
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    fun preflightBatch(selectedPackages: List<String>) = submit("自动化工作流") {
+        val packages = data.value.maaPackages ?: automation.list()
+        val report = automation.preflightMultiApp(selectedPackages, packages)
+        data.update { it.copy(maaPackages = packages, batchPreflight = report) }
+    }
+
+    fun runMultiAppBatch(selectedPackages: List<String>, policyWire: String) = submit("自动化工作流") {
+        val packages = data.value.maaPackages ?: automation.list()
+        val result = automation.startMultiAppBatch(selectedPackages, packages, policyWire)
+        val preflight = result.optJSONObject("preflight")
+        val progress = automation.progress()
+        data.update {
+            it.copy(
+                maaPackages = packages,
+                batchPreflight = preflight ?: it.batchPreflight,
+                maaProgress = progress,
+                notice = if (result.optBoolean("started", true) && preflight == null) "已启动多应用批跑" else null,
+            )
+        }
+    }
+
+    fun selectAutomationApp(packageName: String) {
+        data.update { it.copy(selectedAppPackage = packageName) }
+        if (packageName.isNotBlank()) {
+            loadAutomationAppDetail(packageName)
+        }
+    }
+
+    fun loadAutomationAppDetail(packageName: String) = submit("自动化工作流") {
+        reportProgress(20)
+        automation.importStagedWorkflowsIfPresent()
+        val list = AutomationWorkflowStore.list(AutomationWorkflowPreferences.from(app))
+        val packages = runCatching { automation.list() }.getOrElse { data.value.maaPackages.orEmpty() }
+        val access = runCatching { TargetAccess.read(app) }.getOrElse { data.value.access }
+        val rulePkgs = runCatching { automation.readRulePackages() }.getOrElse { emptyList() }
+        val cfg = runCatching { automation.readAppConfigState(packageName) }.getOrNull()
+        val rules = runCatching { automation.readAppRules(packageName) }.getOrElse { emptyList() }
+        val queue = runCatching { automation.getAppQueue(packageName) }.getOrNull()
+        val maaForApp = packages.firstOrNull { it.packageName == packageName }
+        val maaDetail = maaForApp?.let { runCatching { automation.detail(it.id, null, null) }.getOrNull() }
+        val firstFlowId = list.workflows.firstOrNull { it.packageName == packageName }?.id.orEmpty()
+        val firstSteps = firstFlowId.takeIf { it.isNotBlank() }?.let { runCatching { automation.getWorkflow(it)?.steps.orEmpty() }.getOrElse { emptyList() } }.orEmpty()
+        reportProgress(100)
+        data.update {
+            it.copy(
+                selectedAppPackage = packageName,
+                workflows = list,
+                maaPackages = packages,
+                maaDetail = maaDetail ?: if (maaForApp == null) null else it.maaDetail,
+                access = access,
+                rulePackages = rulePkgs,
+                appQueue = queue,
+                appRulesPkg = packageName,
+                appConfigState = cfg,
+                appPaused = cfg?.config?.paused,
+                appRules = rules,
+                activeWorkflowDetailId = firstFlowId,
+                activeWorkflowSteps = firstSteps,
+                serviceStatus = automation.readServiceStatus(),
+            )
+        }
+    }
+
+    fun loadWorkflowStepsPreview(workflowId: String) = submit("自动化工作流") {
+        val steps = automation.getWorkflow(workflowId)?.steps.orEmpty()
+        data.update { it.copy(activeWorkflowDetailId = workflowId, activeWorkflowSteps = steps) }
+    }
+
+    fun loadAppRules(packageName: String) = submit("自动化工作流") {
+        if (packageName.isBlank()) {
+            data.update { it.copy(appRulesPkg = "", appPaused = null, appConfigState = null, appRules = emptyList()) }
+            return@submit
+        }
+        val cfg = automation.readAppConfigState(packageName)
+        val rules = automation.readAppRules(packageName)
+        val rulePkgs = runCatching { automation.readRulePackages() }.getOrElse { emptyList() }
+        data.update {
+            it.copy(
+                appRulesPkg = packageName,
+                appConfigState = cfg,
+                appPaused = cfg.config.paused,
+                appRules = rules,
+                rulePackages = rulePkgs,
+            )
+        }
+    }
+
+    fun saveAppConfig(packageName: String, config: AccessibilityAppConfig) = submit("自动化工作流") {
+        val saved = audited(AuditEvent.ACCESSIBILITY_CONFIG) { automation.saveAppConfigState(packageName, config) }
+        data.update { it.copy(appRulesPkg = packageName, appConfigState = saved, appPaused = saved.config.paused, notice = "已保存") }
+    }
+
+    fun readAppRuleForEdit(packageName: String, ruleId: String, onLoaded: (AutomationRule?) -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val loaded = runCatching { automation.readAppRuleFull(packageName, ruleId) }.getOrNull()
+            withContext(Dispatchers.Main.immediate) { onLoaded(loaded) }
+        }
+    }
+
+    fun saveAppRule(packageName: String, mode: String, rule: AutomationRule) = submit("自动化工作流") {
+        val rules = audited(AuditEvent.ACCESSIBILITY_CONFIG) { automation.saveAppRule(packageName, mode, rule) }
+        val rulePkgs = runCatching { automation.readRulePackages() }.getOrElse { emptyList() }
+        data.update { it.copy(appRulesPkg = packageName, appRules = rules, rulePackages = rulePkgs, notice = "已保存") }
+    }
+
+    fun setAppPaused(packageName: String, paused: Boolean) = submit("自动化工作流") {
+        val next = audited(AuditEvent.ACCESSIBILITY_CONFIG) { automation.setAppAutomationPaused(packageName, paused) }
+        val cfg = automation.readAppConfigState(packageName)
+        data.update { it.copy(appRulesPkg = packageName, appConfigState = cfg, appPaused = next, notice = "已保存") }
+    }
+
+    fun toggleAppRule(packageName: String, ruleId: String, enabled: Boolean) = submit("自动化工作流") {
+        val rules = audited(AuditEvent.ACCESSIBILITY_CONFIG) { automation.setAppRuleEnabled(packageName, ruleId, enabled) }
+        data.update { it.copy(appRulesPkg = packageName, appRules = rules, notice = "已保存") }
+    }
+
+    fun deleteAppRule(packageName: String, ruleId: String) = submit("自动化工作流") {
+        val rules = audited(AuditEvent.ACCESSIBILITY_CONFIG) { automation.deleteAppRule(packageName, ruleId) }
+        val rulePkgs = runCatching { automation.readRulePackages() }.getOrElse { emptyList() }
+        data.update { it.copy(appRulesPkg = packageName, appRules = rules, rulePackages = rulePkgs, notice = "已删除") }
+    }
+
+    fun loadAutomationLogs() = submit("历史记录") {
+        reportProgress(25)
+        val taskState = automation.readAutomationTaskState()
+        val sessionRuns = automation.readSessionRuns()
+        val records = automation.runs()
+        val progress = automation.progress()
+        reportProgress(100)
+        data.update {
+            it.copy(
+                automationTaskState = taskState,
+                sessionRuns = sessionRuns,
+                history = records,
+                detail = null,
+                maaProgress = progress,
+                serviceStatus = automation.readServiceStatus(),
+            )
+        }
+    }
+
+    fun cancelAutomationTask() = submit("历史记录") {
+        val next = automation.cancelAutomationTask()
+        data.update { it.copy(automationTaskState = next, notice = "已停止当前任务") }
+    }
+
     fun workflow(action: String, id: String?) {
         val generation = openGeneration
         submit("自动化工作流") {
-            if (action == "create" || action == "edit") {
-                val draft = if (action == "create") WorkflowDraft.create() else {
-                    val row = data.value.workflows?.workflows?.singleOrNull { it.id == id } ?: throw RuntimeFailure("WORKFLOW_CHANGED", "工作流已变更，请刷新")
-                    WorkflowDraft.edit(AutomationWorkflowPreferences.from(app), row)
+            if (action == "create" || action == "edit" || action == "clone") {
+                val store = AutomationWorkflowPreferences.from(app)
+                val draft = when (action) {
+                    "create" -> WorkflowDraft.create()
+                    "clone" -> {
+                        val existing = id?.let { AutomationWorkflowStore.get(store, it) }
+                            ?: throw RuntimeFailure("WORKFLOW_CHANGED", "工作流已变更，请刷新")
+                        WorkflowDraft.cloneFrom(existing)
+                    }
+                    else -> {
+                        val row = data.value.workflows?.workflows?.singleOrNull { it.id == id }
+                            ?: throw RuntimeFailure("WORKFLOW_CHANGED", "工作流已变更，请刷新")
+                        WorkflowDraft.edit(store, row)
+                    }
                 }
                 withContext(Dispatchers.Main.immediate) {
                     if (foreground && generation == openGeneration) data.update { it.copy(draft = draft) }
@@ -1046,11 +1553,40 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
         }
     }
 
+    fun importWorkflow(uri: android.net.Uri) = submit("自动化工作流") {
+        automation.importWorkflowUri(uri, ::reportProgress)
+        val list = AutomationWorkflowStore.list(AutomationWorkflowPreferences.from(app))
+        data.update { it.copy(workflows = list, notice = "导入成功") }
+    }
+
     private fun runWorkflowAction(action: String, id: String?) {
         val source = AutomationWorkflowPreferences.from(app)
         if (action == "list") {
+            reportProgress(20)
+            automation.importStagedWorkflowsIfPresent()
             val list = AutomationWorkflowStore.list(source)
-            data.update { it.copy(workflows = list) }
+            reportProgress(60)
+            val packages = runCatching { automation.list() }.getOrElse { data.value.maaPackages }
+            val access = runCatching { TargetAccess.read(app) }.getOrElse { data.value.access }
+            val rulePkgs = runCatching { automation.readRulePackages() }.getOrElse { emptyList() }
+            val rec = automation.recordingState()
+            val svcStatus = automation.readServiceStatus()
+            reportProgress(100)
+            data.update {
+                it.copy(
+                    workflows = list,
+                    maaPackages = packages,
+                    access = access,
+                    rulePackages = rulePkgs,
+                    recording = rec,
+                    serviceStatus = svcStatus,
+                )
+            }
+        } else if (action == "skip") {
+            synchronized(workflowUpdates) {
+                val run = automation.skipWorkflowQueue()
+                data.update { it.copy(run = run) }
+            }
         } else synchronized(workflowUpdates) {
             val run = if (action == "start") {
                 val selected = data.value.workflows?.workflows?.singleOrNull { it.id == id && it.enabled }

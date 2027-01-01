@@ -20,6 +20,8 @@ internal class LauncherText(context: Context, val language: String) {
     fun tr(key: String): String = dictionary?.optString(key, key) ?: key
 
     // 自动化是独立授权；普通启动器条款的同意记录不能代替它。
+    fun automationVersion(context: Context): Int = read(context, "automation").getInt("version").also { check(it > 0) }
+
     fun automation(context: Context): Pair<Int, DisclaimerText> {
         val body = read(context, "automation")
         val version = body.getInt("version")
@@ -56,6 +58,8 @@ internal object LauncherConsent {
     private const val FILE = "native_launcher"
     private const val TERMS = "terms_version"
     private const val INTRO = "intro_v1"
+    private const val WORKFLOW_PROMPT_SEEN = "workflow_control_prompt_v1"
+    private const val WORKFLOW_OUTCOME_TIP_SEEN = "workflow_outcome_tip_v1"
     private fun preferences(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     fun decide(language: String?, required: Int, agreed: Any?, introduced: Any?): EntryStep = when {
@@ -76,6 +80,18 @@ internal object LauncherConsent {
     }
 
     fun finishIntro(context: Context) = preferences(context).edit().putBoolean(INTRO, true).apply()
+
+    fun needsWorkflowControlPrompt(context: Context): Boolean = preferences(context).all[WORKFLOW_PROMPT_SEEN] != true
+
+    fun markWorkflowControlPromptSeen(context: Context) {
+        preferences(context).edit().putBoolean(WORKFLOW_PROMPT_SEEN, true).apply()
+    }
+
+    fun shouldShowWorkflowOutcomeTip(context: Context): Boolean = preferences(context).all[WORKFLOW_OUTCOME_TIP_SEEN] != true
+
+    fun markWorkflowOutcomeTipSeen(context: Context) {
+        preferences(context).edit().putBoolean(WORKFLOW_OUTCOME_TIP_SEEN, true).apply()
+    }
 
     /** 兼容管理页仅能读取已明确确认的同版本记录，不能反向替用户同意。 */
     fun approvedVersion(context: Context): Int? {

@@ -2,9 +2,16 @@ package io.deepseekharness.mobile.virtualscreen
 
 import android.app.Activity
 import android.content.Context
-import android.graphics.PorterDuff
-import android.graphics.drawable.GradientDrawable
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PorterDuff
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -12,21 +19,31 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
+import android.text.TextUtils
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
-import android.view.WindowManager
+import android.view.ViewGroup
 import android.widget.*
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.CompoundButtonCompat
 import io.deepseekharness.mobile.APP_LIST_PERMISSION
-import io.deepseekharness.mobile.AppListAccess
-import io.deepseekharness.mobile.AppThemePreference
-import io.deepseekharness.mobile.AppOrientationPreference
-import io.deepseekharness.mobile.AppLanguage
 import io.deepseekharness.mobile.AppForeground
+import io.deepseekharness.mobile.AppLanguage
+import io.deepseekharness.mobile.AppListAccess
+import io.deepseekharness.mobile.AppOrientationPreference
+import io.deepseekharness.mobile.AppThemePreference
 import io.deepseekharness.mobile.R
+import io.deepseekharness.mobile.launcher.DshPalette
+import io.deepseekharness.mobile.launcher.LauncherAppearance
+import io.deepseekharness.mobile.launcher.LauncherAppearanceStore
+import io.deepseekharness.mobile.launcher.LauncherText
+import io.deepseekharness.mobile.launcher.buildDshPalette
+import io.deepseekharness.mobile.launcher.launcherErrorMessage
 import io.deepseekharness.mobile.runtime.TaskNotification
 import io.deepseekharness.mobile.shizuku.DeviceShellAccess
 import org.json.JSONObject
@@ -39,8 +56,11 @@ class VirtualScreenActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var rootLayout: LinearLayout
     private lateinit var headerRow: LinearLayout
+    private lateinit var statusCard: LinearLayout
+    private lateinit var controlsDock: LinearLayout
     private lateinit var controlsRow: LinearLayout
     private lateinit var status: TextView
+    private lateinit var statusBadge: TextView
     private lateinit var picker: LinearLayout
     private lateinit var content: FrameLayout
     private lateinit var back: Button
@@ -49,6 +69,9 @@ class VirtualScreenActivity : Activity() {
     private lateinit var stop: Button
     private lateinit var record: Button
     private lateinit var modes: HorizontalScrollView
+    private lateinit var palette: DshPalette
+    private var wallpaperBitmap: Bitmap? = null
+    private val appIcons = mutableMapOf<String, Drawable?>()
     private var inPipMode = false
     private var pendingEnterPip = false
     private val modeButtons = mutableMapOf<String, Button>()
@@ -78,10 +101,11 @@ class VirtualScreenActivity : Activity() {
     private var launchPendingUntil = 0L
     private var createdLanguage = ""
     private var createdTheme = ""
+    private var createdAppearance: LauncherAppearance? = null
 
     /** 连续刷新失败次数；一次成功即清零（重试节奏与提示见 [VirtualScreenPolicy]）。 */
     private var consecutiveRefreshFailures = 0
-    private data class Entry(val label: String, val component: String)
+    private data class Entry(val label: String, val component: String, val packageName: String)
 
     /**
      * 让本页面的颜色令牌与控件默认样式都按**已保存的应用主题**解析。
@@ -97,40 +121,241 @@ class VirtualScreenActivity : Activity() {
         super.attachBaseContext(AppThemePreference.palette(AppLanguage.localizedContext(base)))
     }
 
+    private fun cardDrawable(
+        fillColor: Int = palette.cardBg.toArgb(),
+        strokeColor: Int = palette.line.toArgb(),
+        radiusDp: Int = 18,
+        strokeWidthDp: Float = 1f,
+    ): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(radiusDp).toFloat()
+        setColor(fillColor)
+        if ((strokeColor ushr 24) > 0) {
+            setStroke((strokeWidthDp * resources.displayMetrics.density).toInt().coerceAtLeast(1), strokeColor)
+        }
+    }
+
+    private fun ripplePillDrawable(
+        fillColor: Int,
+        strokeColor: Int,
+        radiusDp: Int = 14,
+        strokeWidthDp: Float = 1f,
+    ): Drawable {
+        val base = cardDrawable(fillColor, strokeColor, radiusDp, strokeWidthDp)
+        val mask = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(Color.WHITE)
+        }
+        val rippleColor = if (palette.isDark) 0x33FFFFFF else 0x22000000
+        return RippleDrawable(ColorStateList.valueOf(rippleColor), base, mask)
+    }
+
+    private fun stylePillButton(
+        button: Button,
+        fillColor: Int,
+        textColor: Int,
+        strokeColor: Int,
+        radiusDp: Int = 14,
+        bold: Boolean = true,
+    ) {
+        button.isAllCaps = false
+        button.stateListAnimator = null
+        button.elevation = 0f
+        button.background = ripplePillDrawable(fillColor, strokeColor, radiusDp)
+        button.setTextColor(textColor)
+        button.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        button.minHeight = dp(40)
+        button.minimumHeight = dp(40)
+    }
+
+    private fun themedBorderColor(focus: Boolean = false): Int {
+        val app = palette.appearance
+        return if (focus || app.borderScope == io.deepseekharness.mobile.launcher.CardBorderScope.ALL) {
+            palette.borderColor.copy(alpha = if (palette.isDark) 0.42f else 0.32f).toArgb()
+        } else {
+            palette.line.toArgb()
+        }
+    }
+
+    private fun styleModeChips(running: Boolean, activeMode: String) {
+        val border = themedBorderColor()
+        modeButtons.forEach { (mode, button) ->
+            val selected = running && mode == activeMode
+            val fill = if (selected) palette.accent.toArgb() else palette.cardBg.toArgb()
+            val fg = if (selected) palette.onAccent.toArgb() else palette.cardInk.toArgb()
+            val stroke = if (selected) palette.accent.toArgb() else border
+            stylePillButton(button, fill, fg, stroke, radiusDp = 999, bold = selected)
+            button.alpha = if (!running) 0.45f else if (selected || !actionPending) 1f else 0.65f
+        }
+    }
+
+    private fun styleControlButtons(running: Boolean, recording: Boolean, hasSession: Boolean) {
+        val accentSoft = palette.accentSoft.copy(alpha = palette.effectiveControlAlpha).toArgb()
+        val accentLine = palette.accentLine.toArgb()
+        val normalBg = palette.cardBg.toArgb()
+        val normalLine = themedBorderColor()
+        val cardInk = palette.cardInk.toArgb()
+        stylePillButton(back, normalBg, cardInk, normalLine, radiusDp = 12, bold = false)
+        stylePillButton(floating, accentSoft, palette.accent.toArgb(), accentLine, radiusDp = 12, bold = true)
+        stylePillButton(pipButton, normalBg, cardInk, normalLine, radiusDp = 12, bold = false)
+        if (recording) {
+            stylePillButton(record, palette.amberSoft.toArgb(), palette.amberText.toArgb(), palette.amberLine.toArgb(), radiusDp = 12, bold = true)
+        } else {
+            stylePillButton(record, normalBg, cardInk, normalLine, radiusDp = 12, bold = false)
+        }
+        stylePillButton(stop, palette.redSoft.toArgb(), palette.redText.toArgb(), palette.redLine.toArgb(), radiusDp = 12, bold = true)
+
+        back.alpha = if (back.isEnabled) 1f else 0.42f
+        floating.alpha = if (floating.isEnabled) 1f else 0.42f
+        pipButton.alpha = if (running) 1f else 0.42f
+        record.alpha = if (record.isEnabled) 1f else 0.42f
+        stop.alpha = if (hasSession && !stopPending) 1f else 0.42f
+    }
+
+    private fun localizedVirtualScreenError(): String {
+        val code = VirtualScreenService.lastErrorCode
+        if (code.isNotBlank()) {
+            val tr = LauncherText(this, AppLanguage.current(this))::tr
+            val mapped = tr(launcherErrorMessage(code))
+            if (mapped.isNotBlank()) return mapped
+        }
+        return VirtualScreenService.lastError
+    }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         AppOrientationPreference.apply(this)
         createdLanguage = AppLanguage.current(this)
         createdTheme = AppThemePreference.current(this)
-        // 这一页**不再加 FLAG_SECURE**：加了以后用户自己截不了图、远端也取不了证，
-        // 排查「预览页读到白帧」这类问题时就只能靠猜。悬浮小窗（0.2.9 起）同样没加，两边行为一致。
-        // 隐私提醒仍写在页面上与 docs/design/目标应用副屏.md 里：画面按需发送至当前模型服务，不要打开含隐私信息的页面。
+        val appearance = LauncherAppearanceStore.read(this)
+        createdAppearance = appearance
+        val systemDark = (applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val isDark = AppThemePreference.isDark(createdTheme, systemDark)
+        palette = buildDshPalette(isDark, appearance)
+
         val shortScreen = resources.configuration.screenHeightDp < 480
-        // 颜色一律取主题令牌（res/values{,-night}/colors.xml），不在这里写死十六进制色值：
-        // surface 与 Web 侧 --bg 同值、ink 与 Web 侧 --ink 同值，深浅两套在资源里成对定义。
-        val surface = AppThemePreference.color(this, R.color.harness_toolbar_background)
-        val ink = AppThemePreference.color(this, R.color.harness_toolbar_foreground)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val surface = palette.bg.toArgb()
+        val ink = palette.ink.toArgb()
+        val cardInk = palette.cardInk.toArgb()
+        val cardMuted = palette.cardMuted.toArgb()
+        val cardBorder = themedBorderColor()
+        val accentArgb = palette.accent.toArgb()
+
+        // 顶层承载壁纸 / 深海极光背景 + 透明前景滚动层，使原生副屏与启动器视觉主题完全一致。
+        val windowRoot = FrameLayout(this).apply {
             setBackgroundColor(surface)
         }
+        val ambientBackdrop = View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(
+                    palette.accent.copy(alpha = if (isDark) 0.16f else 0.10f).toArgb(),
+                    surface,
+                    palette.accentGlow.copy(alpha = if (isDark) 0.12f else 0.08f).toArgb(),
+                ),
+            )
+        }
+        windowRoot.addView(ambientBackdrop, FrameLayout.LayoutParams(-1, -1))
+        val wallpaperView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+        }
+        val scrimView = View(this).apply {
+            setBackgroundColor(palette.bgScrim.toArgb())
+            visibility = View.GONE
+        }
+        windowRoot.addView(wallpaperView, FrameLayout.LayoutParams(-1, -1))
+        windowRoot.addView(scrimView, FrameLayout.LayoutParams(-1, -1))
+        appearance.backgroundUri?.let { uriString ->
+            worker.execute {
+                val bmp = LauncherAppearanceStore.decodeSampledBitmap(this, uriString, maxEdge = 1600)
+                main.post {
+                    if (isDestroyed) {
+                        bmp?.recycle()
+                        return@post
+                    }
+                    if (bmp != null && !bmp.isRecycled) {
+                        wallpaperBitmap?.recycle()
+                        wallpaperBitmap = bmp
+                        wallpaperView.setImageBitmap(bmp)
+                        wallpaperView.visibility = View.VISIBLE
+                        scrimView.visibility = View.VISIBLE
+                    }
+                }
+            }
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.TRANSPARENT)
+        }
         rootLayout = root
+        windowRoot.addView(root, FrameLayout.LayoutParams(-1, -1))
+        activeInstance?.takeIf { it !== this && !it.isFinishing && !it.isDestroyed }?.finish()
+        activeInstance = this
         pendingEnterPip = intent?.getBooleanExtra(EXTRA_ENTER_PIP, false) == true
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             if (inPipMode) {
                 view.setPadding(0, 0, 0, 0)
             } else {
                 val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-                view.setPadding(dp(12) + safe.left, safe.top, dp(12) + safe.right, safe.bottom)
+                view.setPadding(dp(14) + safe.left, safe.top + dp(6), dp(14) + safe.right, safe.bottom + dp(8))
             }
             insets
         }
-        headerRow = LinearLayout(this)
-        headerRow.addView(Button(this).apply { setText(R.string.virtual_screen_back); setOnClickListener { finish() } })
-        headerRow.addView(TextView(this).apply { text = getString(R.string.virtual_screen_title); textSize = 17f; setTextColor(ink) }, LinearLayout.LayoutParams(0, -2, 1f))
+
+        // 顶部页头：圆角返回胶囊 + 页面标题 + 运行态胶囊
+        headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(8))
+        }
+        val backPageBtn = Button(this).apply {
+            setText(R.string.virtual_screen_back)
+            textSize = 13f
+            setPadding(dp(14), 0, dp(14), 0)
+            stylePillButton(this, palette.cardBg.toArgb(), cardInk, cardBorder, radiusDp = 999, bold = true)
+            setOnClickListener { finish() }
+        }
+        val titleView = TextView(this).apply {
+            text = getString(R.string.virtual_screen_title)
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ink)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(12), 0, dp(8), 0)
+        }
+        statusBadge = TextView(this).apply {
+            text = getString(R.string.virtual_screen_title)
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setTextColor(accentArgb)
+            background = cardDrawable(palette.accentSoft.toArgb(), palette.accentLine.toArgb(), radiusDp = 999)
+            visibility = View.GONE
+        }
+        headerRow.addView(backPageBtn, LinearLayout.LayoutParams(-2, dp(38)))
+        headerRow.addView(titleView, LinearLayout.LayoutParams(0, -2, 1f))
+        headerRow.addView(statusBadge, LinearLayout.LayoutParams(-2, -2))
         root.addView(headerRow)
-        status = TextView(this).apply { setTextColor(ink); textSize = 12f; maxLines = if (shortScreen) 1 else 3 }
-        root.addView(status)
+
+        // 状态摘要玻璃卡
+        statusCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardDrawable(palette.cardBg.toArgb(), themedBorderColor(focus = true), radiusDp = 14)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        status = TextView(this).apply {
+            setTextColor(cardInk)
+            textSize = 12.5f
+            maxLines = if (shortScreen) 1 else 3
+        }
+        statusCard.addView(status, LinearLayout.LayoutParams(-1, -2))
+        root.addView(statusCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         // 容器尺寸变了（旋转、分屏）就按新容器重算一次画面尺寸：宽度偏好不变，
@@ -142,39 +367,42 @@ class VirtualScreenActivity : Activity() {
         fun searchBackground(focused: Boolean) = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(16).toFloat()
-            setColor(ContextCompat.getColor(this@VirtualScreenActivity, R.color.harness_search_surface))
-            setStroke(dp(1), ContextCompat.getColor(this@VirtualScreenActivity,
-                if (focused) R.color.harness_search_focus else R.color.harness_search_border))
+            setColor(palette.cardBg.toArgb())
+            setStroke(
+                dp(if (focused) 2 else 1).coerceAtLeast(1),
+                if (focused) accentArgb else cardBorder,
+            )
         }
         val search = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(2), dp(6), dp(2))
             background = searchBackground(false)
         }
         val query = EditText(this).apply {
             hint = getString(R.string.virtual_screen_search)
             setSingleLine()
-            setTextColor(ink)
-            setHintTextColor(ContextCompat.getColor(this@VirtualScreenActivity, R.color.harness_search_muted))
-            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            setTextColor(cardInk)
+            setHintTextColor(cardMuted)
+            setBackgroundColor(Color.TRANSPARENT)
             setPadding(0, 0, 0, 0)
+            textSize = 14f
             minHeight = dp(44)
             filters = arrayOf(android.text.InputFilter.LengthFilter(160))
         }
         val clear = ImageButton(this).apply {
             setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
-            setColorFilter(ContextCompat.getColor(this@VirtualScreenActivity, R.color.harness_search_muted), PorterDuff.Mode.SRC_IN)
+            setColorFilter(cardMuted, PorterDuff.Mode.SRC_IN)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(ContextCompat.getColor(this@VirtualScreenActivity, R.color.harness_search_action))
+                setColor(palette.surfaceMuted.copy(alpha = 0.72f).toArgb())
             }
             contentDescription = getString(R.string.virtual_screen_clear_search)
             visibility = View.GONE
             setOnClickListener { query.text.clear(); query.requestFocus() }
         }
         search.addView(query, LinearLayout.LayoutParams(0, dp(48), 1f))
-        search.addView(clear, LinearLayout.LayoutParams(dp(44), dp(44)))
+        search.addView(clear, LinearLayout.LayoutParams(dp(40), dp(40)))
         query.setOnFocusChangeListener { _, focused -> search.background = searchBackground(focused) }
         query.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -183,63 +411,147 @@ class VirtualScreenActivity : Activity() {
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
-        picker.addView(search, LinearLayout.LayoutParams(-1, dp(52)))
+        picker.addView(search, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(8) })
         // 未授予「读取应用列表」时才显示：解释为什么列表里只有自己，并给出申请 / 设置页两个出口。
         // 权限在 AOSP 上不存在（AppListAccess.supported=false），那里这条提示条永远不出现。
         appListNotice = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(8), 0, dp(8))
+            background = cardDrawable(palette.amberSoft.toArgb(), palette.amberLine.toArgb(), radiusDp = 16)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         appListNotice.addView(TextView(this).apply {
             text = getString(R.string.virtual_screen_app_list_permission)
-            setTextColor(ink)
+            setTextColor(palette.amberText.toArgb())
             textSize = 12f
         })
-        val appListActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        appListActions.addView(Button(this).apply {
+        val appListActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        val grantBtn = Button(this).apply {
             setText(R.string.virtual_screen_app_list_grant)
+            textSize = 12.5f
+            stylePillButton(this, accentArgb, palette.onAccent.toArgb(), accentArgb, radiusDp = 12)
             setOnClickListener { requestAppListPermission() }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        appListActions.addView(Button(this).apply {
+        }
+        val settingsBtn = Button(this).apply {
             setText(R.string.virtual_screen_app_list_settings)
+            textSize = 12.5f
+            stylePillButton(this, palette.cardBg.toArgb(), cardInk, cardBorder, radiusDp = 12)
             setOnClickListener { openApplicationSettings() }
-        }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        appListActions.addView(grantBtn, LinearLayout.LayoutParams(0, dp(40), 1f).apply { rightMargin = dp(8) })
+        appListActions.addView(settingsBtn, LinearLayout.LayoutParams(0, dp(40), 1f))
         appListNotice.addView(appListActions)
-        picker.addView(appListNotice, LinearLayout.LayoutParams(-1, -2))
+        picker.addView(appListNotice, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         refreshAppListNotice()
         // 两档尺寸都从规格对象读：文案里的数字与真正建会话用的像素值同源，
         // 不会再出现「文案写 800 × 363、代码里却是 1280 × 580」这种两处各写一遍的漂移。
         val density = resources.displayMetrics.density
         val portraitSpec = VirtualScreenSpec.PORTRAIT
         val landscapeSpec = VirtualScreenSpec.LANDSCAPE
+        val orientationCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardDrawable(palette.cardBg.toArgb(), cardBorder, radiusDp = 16)
+            setPadding(dp(10), dp(6), dp(12), dp(8))
+        }
         val landscape = CheckBox(this).apply {
             text = getString(
                 R.string.virtual_screen_orientation_landscape,
                 landscapeSpec.dpWidth(density),
                 landscapeSpec.dpHeight(density),
             )
-            setTextColor(ink)
+            textSize = 13.5f
+            setTextColor(cardInk)
+            CompoundButtonCompat.setButtonTintList(
+                this,
+                ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(accentArgb, palette.lineStrong.toArgb()),
+                ),
+            )
         }
-        picker.addView(landscape)
-        picker.addView(TextView(this).apply {
+        orientationCard.addView(landscape)
+        orientationCard.addView(TextView(this).apply {
             text = getString(
                 R.string.virtual_screen_orientation_hint,
                 portraitSpec.dpWidth(density),
                 portraitSpec.dpHeight(density),
             )
-            setTextColor(ink); textSize = 12f
+            setTextColor(cardMuted)
+            textSize = 11.5f
+            setPadding(dp(8), 0, 0, dp(2))
             visibility = if (shortScreen) View.GONE else View.VISIBLE
         })
-        val list = ListView(this)
+        picker.addView(orientationCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
+        val list = ListView(this).apply {
+            divider = null
+            dividerHeight = dp(8)
+            clipToPadding = false
+            setPadding(0, dp(2), 0, dp(8))
+            setSelector(android.R.color.transparent)
+            isVerticalScrollBarEnabled = false
+        }
         picker.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         var entries = emptyList<Entry>()
         var shown = emptyList<Entry>()
         fun filter() {
             val value = query.text.toString().trim()
-            shown = entries.filter { it.label.contains(value, true) || it.component.substringBefore('/').contains(value, true) }
-            list.adapter = object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, shown.map { "${it.label}\n${it.component.substringBefore('/')}" }) {
-                override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View =
-                    super.getView(position, convertView, parent).also { (it as? TextView)?.setTextColor(ink) }
+            shown = entries.filter { it.label.contains(value, true) || it.packageName.contains(value, true) }
+            list.adapter = object : BaseAdapter() {
+                override fun getCount(): Int = shown.size
+                override fun getItem(position: Int): Entry = shown[position]
+                override fun getItemId(position: Int): Long = position.toLong()
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                    val item = shown[position]
+                    val row = (convertView as? LinearLayout) ?: LinearLayout(this@VirtualScreenActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        background = ripplePillDrawable(palette.cardBg.toArgb(), cardBorder, radiusDp = 16)
+                        val iconView = ImageView(this@VirtualScreenActivity).apply {
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            tag = "icon"
+                        }
+                        val col = LinearLayout(this@VirtualScreenActivity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(dp(12), 0, dp(8), 0)
+                            addView(TextView(this@VirtualScreenActivity).apply {
+                                tag = "label"
+                                textSize = 14.5f
+                                typeface = Typeface.DEFAULT_BOLD
+                                setTextColor(cardInk)
+                                maxLines = 1
+                                ellipsize = TextUtils.TruncateAt.END
+                            })
+                            addView(TextView(this@VirtualScreenActivity).apply {
+                                tag = "pkg"
+                                textSize = 11.5f
+                                setTextColor(cardMuted)
+                                maxLines = 1
+                                ellipsize = TextUtils.TruncateAt.END
+                            })
+                        }
+                        val chevron = TextView(this@VirtualScreenActivity).apply {
+                            text = "›"
+                            textSize = 20f
+                            setTextColor(palette.iconMuted.toArgb())
+                        }
+                        addView(iconView, LinearLayout.LayoutParams(dp(36), dp(36)))
+                        addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+                        addView(chevron, LinearLayout.LayoutParams(-2, -2))
+                    }
+                    row.findViewWithTag<TextView>("label").text = item.label
+                    row.findViewWithTag<TextView>("pkg").text = item.packageName
+                    val iconView = row.findViewWithTag<ImageView>("icon")
+                    val cached = appIcons.getOrPut(item.packageName) {
+                        runCatching { packageManager.getApplicationIcon(item.packageName) }.getOrNull()
+                    }
+                    if (cached != null) iconView.setImageDrawable(cached)
+                    else iconView.setImageResource(android.R.drawable.sym_def_app_icon)
+                    return row
+                }
             }
         }
         query.addTextChangedListener(object : TextWatcher {
@@ -268,7 +580,15 @@ class VirtualScreenActivity : Activity() {
                 status.setText(R.string.virtual_screen_creating)
             } catch (_: Exception) { launchPendingUntil = 0; toast(getString(R.string.virtual_screen_start_failed)) }
         }
-        controlsRow = LinearLayout(this)
+        controlsDock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardDrawable(palette.cardBg.toArgb(), cardBorder, radiusDp = 20)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        controlsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         back = Button(this).apply { setText(R.string.virtual_screen_app_back); setOnClickListener { sendBack() } }
         floating = Button(this).apply {
             setText(R.string.virtual_screen_floating)
@@ -287,17 +607,24 @@ class VirtualScreenActivity : Activity() {
             setOnClickListener { stopVirtualScreen() }
         }
         record = Button(this).apply { setText(R.string.virtual_screen_record_start); setOnClickListener { toggleRecording() } }
-        listOf(back, floating, pipButton, record, stop).forEach {
-            it.textSize = 11f
-            it.maxLines = 1
-            it.ellipsize = android.text.TextUtils.TruncateAt.END
-            it.setPadding(dp(2), 0, dp(2), 0)
-            it.minimumWidth = 0
-            controlsRow.addView(it, LinearLayout.LayoutParams(0, -2, 1f))
+        val actionButtons = listOf(back, floating, pipButton, record, stop)
+        actionButtons.forEachIndexed { idx, btn ->
+            btn.textSize = 11f
+            btn.maxLines = 1
+            btn.ellipsize = TextUtils.TruncateAt.END
+            btn.setPadding(dp(4), 0, dp(4), 0)
+            btn.minimumWidth = 0
+            controlsRow.addView(btn, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+                if (idx < actionButtons.lastIndex) rightMargin = dp(5)
+            })
         }
+        controlsDock.addView(controlsRow, LinearLayout.LayoutParams(-1, -2))
         // 预览帧率切换：与 AI 侧的 mobile_virtual_screen_config 走同一条 config 动作，
         // 会话不重启；实际帧率受目标渲染与设备负载限制，状态行里的 fps 才是实测值。
-        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(4), 0, dp(6))
+        }
         modes = HorizontalScrollView(this).apply {
             visibility = View.GONE
             isHorizontalScrollBarEnabled = true
@@ -308,12 +635,16 @@ class VirtualScreenActivity : Activity() {
                 text = label; textSize = 12f
                 setOnClickListener { selectMode(mode) }
             }
-            modeRow.addView(modeButtons.getValue(mode), LinearLayout.LayoutParams(dp(80), dp(48)))
+            modeRow.addView(modeButtons.getValue(mode), LinearLayout.LayoutParams(dp(80), dp(48)).apply {
+                rightMargin = dp(6)
+            })
         }
         // 独占一行并允许横向滚动：小屏不挤压按钮，也不挡住目标应用的底部内容。
         root.addView(modes, LinearLayout.LayoutParams(-1, -2))
-        root.addView(controlsRow)
-        setContentView(root)
+        root.addView(controlsDock, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        styleModeChips(running = false, activeMode = "")
+        styleControlButtons(running = false, recording = false, hasSession = false)
+        setContentView(windowRoot)
         // 传入与页面同一枚令牌：状态栏/导航栏与页面底色同源，不会在安全区露出一条色带。
         AppThemePreference.applySafely(this, surface)
         fun loadEntries() {
@@ -326,7 +657,7 @@ class VirtualScreenActivity : Activity() {
                         if (runCatching { VirtualScreenPolicy.component(component) }.isFailure) return@mapNotNull null
                         val label = packageManager.getApplicationLabel(app).toString()
                             .filterNot { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }.take(160)
-                        Entry(label, component)
+                        Entry(label, component, app.packageName)
                     }.sortedBy { it.label.lowercase() }
                 }.getOrDefault(emptyList())
                 main.post {
@@ -419,6 +750,7 @@ class VirtualScreenActivity : Activity() {
         val running = snapshot?.optBoolean("active") == true
         back.isEnabled = running && !actionPending
         floating.isEnabled = running
+        pipButton.isEnabled = running
         stop.isEnabled = snapshot != null && !stopPending
         val recording = VirtualScreenWorkflowRecorder.isRecording()
         record.isEnabled = running && !stopPending && (recording || !VirtualScreenWorkflowRecorder.isBusy())
@@ -428,6 +760,13 @@ class VirtualScreenActivity : Activity() {
         val active = snapshot?.optString("previewMode").orEmpty()
             .let { if (it == "limited-fps") "limited" else it.removePrefix("realtime-") }
         modeButtons.forEach { (mode, button) -> button.isEnabled = running && !actionPending && mode != active }
+        styleModeChips(running, active)
+        styleControlButtons(running, recording, snapshot != null)
+        statusBadge.visibility = if (running) View.VISIBLE else View.GONE
+        if (running) {
+            statusBadge.text = if (recording) getString(R.string.virtual_screen_record_stop_count, VirtualScreenWorkflowRecorder.stepCount())
+                else active.ifBlank { getString(R.string.virtual_screen_mode_limited) }
+        }
     }
 
     private val refresh = object : Runnable {
@@ -448,6 +787,12 @@ class VirtualScreenActivity : Activity() {
                             it.installResize(pageResizeGesture)
                             // 与小窗同一排芯片：画面上的出口位置与样式两处一致（本页的其余控制仍在页面上）。
                             it.installControls(VirtualScreenChrome.page(onBack = { finish() }, backLabel = getString(R.string.virtual_screen_back)))
+                            it.applyTheme(
+                                chromeColor = palette.headerBg.toArgb(),
+                                chipBgColor = palette.accentSoft.toArgb(),
+                                chipTextColor = palette.accent.toArgb(),
+                                chipBorderColor = palette.accentLine.toArgb(),
+                            )
                             it.setMinimalMode(inPipMode)
                             // 控制栏在 content 外；此处仅放画面，保留与小窗共用的缩放与坐标换算。
                             it.layoutParams = pagePreviewParams(pageWidthPreferencePx())
@@ -455,15 +800,23 @@ class VirtualScreenActivity : Activity() {
                         }
                         preview = frame
                     }
+                    VirtualScreenPipController.updateParams(
+                        this@VirtualScreenActivity,
+                        running && !inPipMode,
+                        pageSpec().widthPx,
+                        pageSpec().heightPx,
+                    )
                 }
                 if (running && preview != null && pendingEnterPip && !inPipMode) {
                     pendingEnterPip = false
                     tryEnterPip()
+                } else if (!running && service == null && android.os.SystemClock.elapsedRealtime() >= launchPendingUntil) {
+                    pendingEnterPip = false
                 }
                 updateControls(snapshot)
                 if (!running) status.text = when {
                     service != null || android.os.SystemClock.elapsedRealtime() < launchPendingUntil -> getString(R.string.virtual_screen_creating)
-                    VirtualScreenService.lastError.isNotEmpty() -> VirtualScreenService.lastError
+                    VirtualScreenService.lastError.isNotEmpty() -> localizedVirtualScreenError()
                     else -> getString(R.string.virtual_screen_select_hint)
                 }
             } catch (_: Throwable) {
@@ -517,6 +870,8 @@ class VirtualScreenActivity : Activity() {
     private fun applyPagePreviewSize(widthPx: Int = pageWidthPreferencePx()) {
         val frame = preview ?: return
         val params = pagePreviewParams(widthPx)
+        val current = frame.layoutParams
+        if (current != null && current.width == params.width && current.height == params.height) return
         if (frame.width == params.width && frame.height == params.height) return
         frame.layoutParams = params
     }
@@ -550,7 +905,8 @@ class VirtualScreenActivity : Activity() {
     override fun onResume() {
         super.onResume()
         AppOrientationPreference.apply(this)
-        if (createdLanguage != AppLanguage.current(this) || createdTheme != AppThemePreference.current(this)) {
+        val latestAppearance = LauncherAppearanceStore.read(this)
+        if (createdLanguage != AppLanguage.current(this) || createdTheme != AppThemePreference.current(this) || createdAppearance != latestAppearance) {
             recreate()
             return
         }
@@ -583,18 +939,35 @@ class VirtualScreenActivity : Activity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent?.getBooleanExtra(EXTRA_ENTER_PIP, false) == true) {
-            pendingEnterPip = true
+        val wantPip = intent?.getBooleanExtra(EXTRA_ENTER_PIP, false) == true
+        pendingEnterPip = wantPip
+        if (wantPip && resumed && preview != null && !inPipMode) {
+            pendingEnterPip = false
+            tryEnterPip()
         }
     }
 
     private fun tryEnterPip() {
+        if (inPipMode || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode)) {
+            io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(
+                io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP,
+            )
+            return
+        }
+        val service = VirtualScreenService.current
+        if (service?.state()?.optBoolean("active") != true) {
+            toast(getString(R.string.virtual_screen_pip_unavailable))
+            return
+        }
         val spec = pageSpec()
-        VirtualScreenService.current?.hideOverlay(io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP)
+        service.hideOverlay(io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP)
         io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(
             io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP,
         )
         if (!VirtualScreenPipController.enterNow(this, spec.widthPx, spec.heightPx)) {
+            io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(
+                io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.FULLSCREEN,
+            )
             toast(getString(R.string.virtual_screen_pip_unavailable))
         }
     }
@@ -604,8 +977,8 @@ class VirtualScreenActivity : Activity() {
         inPipMode = isInPictureInPictureMode
         val chromeVisibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
         headerRow.visibility = chromeVisibility
-        status.visibility = chromeVisibility
-        controlsRow.visibility = chromeVisibility
+        statusCard.visibility = chromeVisibility
+        controlsDock.visibility = chromeVisibility
         modes.visibility = if (isInPictureInPictureMode || selecting) View.GONE else View.VISIBLE
         preview?.setMinimalMode(isInPictureInPictureMode)
         if (isInPictureInPictureMode) {
@@ -633,7 +1006,15 @@ class VirtualScreenActivity : Activity() {
         }
         super.onPause()
     }
-    override fun onDestroy() { main.removeCallbacksAndMessages(null); worker.shutdown(); super.onDestroy() }
+    override fun onDestroy() {
+        if (activeInstance === this) activeInstance = null
+        main.removeCallbacksAndMessages(null)
+        worker.shutdown()
+        wallpaperBitmap?.recycle()
+        wallpaperBitmap = null
+        appIcons.clear()
+        super.onDestroy()
+    }
 
     /**
      * 重新判定「读取应用列表」并同步提示条。
@@ -703,16 +1084,34 @@ class VirtualScreenActivity : Activity() {
             }
         }
 
+        internal fun isActiveInPip(): Boolean {
+            val activity = activeInstance ?: return false
+            if (activity.isFinishing || activity.isDestroyed) return false
+            return activity.inPipMode || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode)
+        }
+
+        internal fun isActiveFullscreen(): Boolean {
+            val activity = activeInstance ?: return false
+            if (activity.isFinishing || activity.isDestroyed) return false
+            return activity.resumed && !activity.inPipMode &&
+                !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode)
+        }
+
         internal fun dismissIfActive() {
             val activity = activeInstance ?: return
-            activity.main.post {
+            val close = {
                 if (!activity.isFinishing && !activity.isDestroyed) activity.finish()
             }
+            if (Looper.myLooper() == Looper.getMainLooper()) close() else activity.main.post(close)
         }
 
         internal fun requestPipIfActive(): Boolean {
             val activity = activeInstance ?: return false
             if (activity.isFinishing || activity.isDestroyed) return false
+            if (activity.inPipMode || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode)) {
+                return true
+            }
+            if (!activity.resumed) return false
             activity.main.post { activity.tryEnterPip() }
             return true
         }

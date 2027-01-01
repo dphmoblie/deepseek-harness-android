@@ -73,23 +73,52 @@ internal class LauncherFiles(private val app: Context, private val controller: M
         UploadRequest(place, parent, manager.directoryIdentity(parent), replace, replace?.let(manager::identity))
     }
 
-    fun upload(request: UploadRequest, uri: android.net.Uri): DirectorySnapshot {
+    fun upload(request: UploadRequest, uri: android.net.Uri, onProgress: ((Int) -> Unit)? = null): DirectorySnapshot {
         if (uri.scheme != "content" || uri.authority.isNullOrBlank()) throw RuntimeFailure("FILES_UPLOAD_FAILED", "文件选择结果无效")
         val resolver = app.contentResolver
+        var totalSize = -1L
         val path = request.replace ?: run {
-            val name = resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getString(0) else null }
-            if (name == null || !ManagedFiles.isName(name)) throw RuntimeFailure("FILES_TARGET_INVALID", "所选文件名无效")
-            ManagedFiles.requirePath(if (request.parent.isEmpty()) name else "${request.parent}/$name")
+            var name: String? = null
+            resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)
+                ?.use {
+                    if (it.moveToFirst()) {
+                        name = it.getString(0)
+                        if (!it.isNull(1)) totalSize = it.getLong(1)
+                    }
+                }
+            if (name == null || !ManagedFiles.isName(name!!)) throw RuntimeFailure("FILES_TARGET_INVALID", "所选文件名无效")
+            ManagedFiles.requirePath(if (request.parent.isEmpty()) name!! else "${request.parent}/$name")
         }
+        if (totalSize <= 0L) {
+            resolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use {
+                if (it.moveToFirst() && !it.isNull(0)) totalSize = it.getLong(0)
+            }
+        }
+        onProgress?.invoke(4)
         // 内容提供方可能很慢：流式暂存不占用生命周期锁，最后在短事务中重新校验并发布。
         val staging = if (request.place in setOf("workspace", "dsh", "usr", "etc")) controller.store.runtimeParent else app.cacheDir
-        val staged = ManagedFiles.stage(staging) { resolver.openInputStream(uri) }
+        var lastReported = 4
+        val staged = ManagedFiles.stage(
+            staging,
+            onBytesCopied = { copied ->
+                val pct = if (totalSize > 0L) {
+                    (4 + (copied.coerceAtMost(totalSize) * 86L / totalSize).toInt()).coerceIn(4, 90)
+                } else {
+                    (4 + (80.0 * (1.0 - kotlin.math.exp(-copied / (1024.0 * 1024.0 * 4.0)))).toInt()).coerceIn(4, 86)
+                }
+                if (pct > lastReported) {
+                    lastReported = pct
+                    onProgress?.invoke(pct)
+                }
+            },
+        ) { resolver.openInputStream(uri) }
         return try {
+            onProgress?.invoke(94)
             access(request.place) { manager ->
                 if (manager.directoryIdentity(request.parent) != request.directory) throw RuntimeFailure("FILES_TARGET_INVALID", "目录已更换")
                 if (request.replace != null) manager.replace(path, staged, requireNotNull(request.identity))
                 else manager.write("upload", path, upload = staged)
+                onProgress?.invoke(98)
                 manager.list(request.parent)
             }
         } finally { staged.delete() }

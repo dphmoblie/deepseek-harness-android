@@ -1427,8 +1427,6 @@ class MobileRuntimePlugin : Plugin() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             if (sessionId != null) {
                 intent.putExtra(HarnessActivity.EXTRA_SESSION_ID, sessionId)
-            } else {
-                intent.putExtra(HarnessActivity.EXTRA_RESET_TO_HOME, true)
             }
             // access 阶段只读；真正授权放在 HarnessOpenRequests 的最终派发门内，
             // 这样取消/超时不会先把旧凭据发布到 AppAuthenticationState。
@@ -4118,7 +4116,7 @@ class MobileRuntimePlugin : Plugin() {
                 when (host) {
                     io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.OVERLAY -> {
                         VirtualScreenActivity.dismissIfActive()
-                        service?.showOverlay()
+                        runCatching { service?.showOverlay() }
                     }
                     io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.INLINE -> {
                         service?.hideOverlay(host)
