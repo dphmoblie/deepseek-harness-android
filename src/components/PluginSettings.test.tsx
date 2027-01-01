@@ -80,6 +80,15 @@ describe('应用外层插件管理', () => {
     fireEvent.click(update)
     expect(await screen.findByText('插件包已更新，下次启动时生效')).toBeInTheDocument()
   })
+  it('插件数据无法重建硬链接时说明旧版仍在，不显示访客路径', async () => {
+    const bridge = setup()
+    fireEvent.click(await screen.findByText('example-plugin'))
+    bridge.managePlugins.mockRejectedValueOnce({ code: 'PLUGIN_DATA_HARDLINK_UNSUPPORTED', message: 'EACCES /private/data' })
+    fireEvent.click(screen.getAllByRole('button', { name: '更新所属插件包' }).find(button => !(button as HTMLButtonElement).disabled)!)
+    const message = await screen.findByRole('alert')
+    expect(message).toHaveTextContent('设备无法保留插件数据的硬链接，已停止更新并保留原版本')
+    expect(message).not.toHaveTextContent('/private/data')
+  })
   it('英文界面翻译管理操作', async () => {
     await saveLanguage('en')
     setup()

@@ -378,22 +378,34 @@ http.Server.prototype.emit = function authenticatedEmit(event, ...args) {
  * 位于 dsh 后装的钩子下游：上游拒绝、改写和权限判断仍照常执行。首个服务就绪信号后卸载。
  */
 function startResolutionCache(mode, secret) {
-  const { registerHooks, isBuiltin } = require('node:module')
+  const Module = require('node:module')
+  const { registerHooks, isBuiltin } = Module
   if (typeof registerHooks !== 'function' || !require('node:worker_threads').isMainThread ||
       process.argv[1] !== '/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js' || !process.argv.includes('web')) return
   const fs = require('node:fs')
+  const { fileURLToPath } = require('node:url')
   const name = '/usr/local/lib/.dsh-module-cache-v1'
   const prefix = 'file:///opt/dsh/node_modules/'
+  const rootDir = fileURLToPath(prefix)
   const limit = 2 * 1024 * 1024
   const maxEntries = 8192
   const digest = /^[a-f0-9]{64}$/u
+  const isSafeRel = rel => rel.length > 0 && rel.length < 1024 &&
+    /^[a-zA-Z0-9_@+./\\-]+$/u.test(rel) && !/(?:^|[/\\])\.{1,2}(?:[/\\]|$)/u.test(rel)
   const moduleFile = url => typeof url === 'string' && url.length < 1024 && url.startsWith(prefix) &&
     /^[a-zA-Z0-9_@+./-]+\.m?js$/u.test(url.slice(prefix.length)) &&
     !/\/(?:\.{0,2})\//u.test(url.slice(prefix.length - 1))
+  const moduleNodePath = value => typeof value === 'string' && value.startsWith(rootDir) &&
+    isSafeRel(value.slice(rootDir.length))
+  const cjsFile = value => moduleNodePath(value) && /\.(?:c|m)?js$/u.test(value)
+  const isPkgJson = value => moduleNodePath(value) && (value.endsWith('/package.json') || value.endsWith('\\package.json'))
   const validSource = source => typeof source === 'string' && source.length <= 256 &&
-    /^(?:\.\/|@[a-zA-Z0-9_-]+\/)?[a-zA-Z0-9_][a-zA-Z0-9._-]*(?:\/[a-zA-Z0-9_][a-zA-Z0-9._-]*)*$/u.test(source) && !isBuiltin(source)
-  // 只记录有明确模块格式的 ESM。CommonJS 的扩展名分派、JSON 和原生扩展必须交回 Node。
+    /^(?:\.\/|(?:\.\.\/){1,8}|@[a-zA-Z0-9_-]+\/)?[a-zA-Z0-9_][a-zA-Z0-9._-]*(?:\/[a-zA-Z0-9_][a-zA-Z0-9._-]*)*$/u.test(source) && !isBuiltin(source)
+  // ESM、CJS 与 /opt/dsh/node_modules 下的只读 realpath 均受同一宿主目录指纹与单次令牌保护；
+  // JSON 与原生 .node 扩展始终交回 Node。
   const table = new Map()
+  const cjsTable = new Map()
+  const realpathTable = new Map()
   function restore() {
     if (!digest.test(mode)) return false
     let fd
@@ -404,17 +416,33 @@ function startResolutionCache(mode, secret) {
       const bytes = Buffer.alloc(stat.size)
       if (fs.readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length ||
           crypto.createHash('sha256').update(bytes).digest('hex') !== mode) return false
-      const [version, entries] = JSON.parse(bytes.toString('utf8', 65))
-      if (version !== process.versions.node || !Array.isArray(entries) || entries.length > maxEntries) return false
+      const parsed = JSON.parse(bytes.toString('utf8', 65))
+      if (!Array.isArray(parsed) || (parsed.length !== 2 && parsed.length !== 4)) return false
+      const [version, entries, cjsEntries = [], rpEntries = []] = parsed
+      if (version !== process.versions.node || !Array.isArray(entries) || entries.length > maxEntries ||
+          !Array.isArray(cjsEntries) || cjsEntries.length > maxEntries ||
+          !Array.isArray(rpEntries) || rpEntries.length > maxEntries) return false
       for (const [key, url, format] of entries) {
         if (typeof key !== 'string' || key.length > 1500 || !moduleFile(url) || format !== 'module') return false
         table.set(key, { url, format, shortCircuit: true })
       }
-      return table.size !== 0
+      for (const [key, resolved] of cjsEntries) {
+        if (typeof key !== 'string' || key.length > 1500 || !cjsFile(resolved)) return false
+        cjsTable.set(key, resolved)
+      }
+      for (const [src, resolved] of rpEntries) {
+        if (!moduleNodePath(src) || !moduleNodePath(resolved)) return false
+        realpathTable.set(src, resolved)
+      }
+      return table.size !== 0 || cjsTable.size !== 0
     } catch { return false } finally { if (fd !== undefined) fs.closeSync(fd) }
   }
   const replay = restore()
-  if (!replay) table.clear()
+  if (!replay) {
+    table.clear()
+    cjsTable.clear()
+    realpathTable.clear()
+  }
   let size = 0
   const hook = registerHooks({
     resolve(source, context, nextResolve) {
@@ -438,10 +466,100 @@ function startResolutionCache(mode, secret) {
       return result
     },
   })
+  let active = true
+  const origResolveFilename = Module._resolveFilename
+  function cachedResolveFilename(request, parent, isMain, options) {
+    if (!active || isMain || (options != null && (typeof options !== 'object' || options.paths !== undefined)) ||
+        !parent || typeof parent.filename !== 'string' || !cjsFile(parent.filename) || !validSource(request)) {
+      return origResolveFilename.call(this, request, parent, isMain, options)
+    }
+    const key = `${parent.filename}\n${request}`
+    if (replay) {
+      const hit = cjsTable.get(key)
+      if (hit !== undefined) return hit
+      return origResolveFilename.call(this, request, parent, isMain, options)
+    }
+    const resolved = origResolveFilename.call(this, request, parent, isMain, options)
+    if (cjsTable.size < maxEntries && size < limit && !cjsTable.has(key) && cjsFile(resolved)) {
+      size += key.length + resolved.length + 16
+      cjsTable.set(key, [key, resolved])
+    }
+    return resolved
+  }
+  Module._resolveFilename = cachedResolveFilename
+  const origRealpathSync = fs.realpathSync
+  const origRealpathNative = origRealpathSync.native
+  const origExistsSync = fs.existsSync
+  const origReadFileSync = fs.readFileSync
+  const existsMemo = new Map()
+  const pkgReadMemo = new Map()
+  const isUtf8Opts = options => options === undefined || options === 'utf8' || options === 'utf-8'
+  const wrapRealpath = fn => function cachedRealpath(p, options) {
+    if (!active || !isUtf8Opts(options) || !moduleNodePath(p)) return fn(p, options)
+    const hit = realpathTable.get(p)
+    if (hit !== undefined) return replay ? hit : hit[1]
+    const resolved = fn(p, options)
+    if (!replay && realpathTable.size < maxEntries && size < limit && moduleNodePath(resolved)) {
+      size += p.length + resolved.length + 16
+      realpathTable.set(p, [p, resolved])
+    }
+    return resolved
+  }
+  const wrappedRealpath = wrapRealpath(origRealpathSync)
+  wrappedRealpath.native = wrapRealpath(origRealpathNative)
+  function cachedExistsSync(p) {
+    if (!active || !moduleNodePath(p)) return origExistsSync(p)
+    const hit = existsMemo.get(p)
+    if (hit !== undefined) return hit
+    const result = origExistsSync(p)
+    if (existsMemo.size < 16384) existsMemo.set(p, result)
+    return result
+  }
+  function cachedReadFileSync(p, options) {
+    if (!active) return origReadFileSync(p, options)
+    const utf8Only = options === 'utf8' || options === 'utf-8' ||
+      (options !== null && typeof options === 'object' && !Array.isArray(options) &&
+        (options.encoding === 'utf8' || options.encoding === 'utf-8') && options.flag === undefined)
+    if (!utf8Only || !isPkgJson(p)) return origReadFileSync(p, options)
+    const hit = pkgReadMemo.get(p)
+    if (hit !== undefined) return hit
+    const content = origReadFileSync(p, options)
+    if (typeof content === 'string' && content.length <= 65536 && pkgReadMemo.size < 4096) {
+      pkgReadMemo.set(p, content)
+    }
+    return content
+  }
+  fs.realpathSync = wrappedRealpath
+  fs.existsSync = cachedExistsSync
+  fs.readFileSync = cachedReadFileSync
+  syncBuiltinESMExports()
   return () => {
+    active = false
     hook.deregister()
-    if (replay || table.size === 0) return
-    const payload = JSON.stringify([process.versions.node, [...table.values()]])
+    // 若 dsh-app-boot 在本预载之后叠挂了外层 _resolveFilename，不得覆盖外层钩子；
+    // 本层已由 active=false 旁路直通 origResolveFilename。
+    if (Module._resolveFilename === cachedResolveFilename) Module._resolveFilename = origResolveFilename
+    if (fs.realpathSync === wrappedRealpath) fs.realpathSync = origRealpathSync
+    if (fs.existsSync === cachedExistsSync) fs.existsSync = origExistsSync
+    if (fs.readFileSync === cachedReadFileSync) fs.readFileSync = origReadFileSync
+    syncBuiltinESMExports()
+    existsMemo.clear()
+    pkgReadMemo.clear()
+    if (replay || (table.size === 0 && cjsTable.size === 0)) {
+      table.clear()
+      cjsTable.clear()
+      realpathTable.clear()
+      return
+    }
+    const payload = JSON.stringify([
+      process.versions.node,
+      [...table.values()],
+      [...cjsTable.values()],
+      [...realpathTable.values()],
+    ])
+    table.clear()
+    cjsTable.clear()
+    realpathTable.clear()
     if (Buffer.byteLength(payload) + 65 > limit) return
     // 用每次启动独有的凭据证明来源；宿主仅在鉴权和稳定性检查通过后才认可摘要。
     const mac = crypto.createHmac('sha256', secret).update('dsh-module-cache-v1\0').update(payload).digest('hex')

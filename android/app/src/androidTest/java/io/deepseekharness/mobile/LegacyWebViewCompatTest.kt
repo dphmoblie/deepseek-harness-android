@@ -1,6 +1,13 @@
 package io.deepseekharness.mobile
 
+import android.app.Activity
+import android.content.Intent
 import android.graphics.Bitmap
+import android.view.View
+import android.view.ViewGroup
+import io.deepseekharness.mobile.launcher.LauncherConsent
+import io.deepseekharness.mobile.launcher.LauncherText
+import org.junit.Assume.assumeTrue
 import android.os.Build
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
@@ -42,9 +49,40 @@ import org.junit.runner.RunWith
 class LegacyWebViewCompatTest {
     @Test
     fun shellRendersAndCanCallNativeBridge() {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        assumeTrue("纯原生构建没有兼容管理页", BuildConfig.LEGACY_MANAGEMENT)
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val language = ctx.getSharedPreferences("app_language", 0)
+        val consent = ctx.getSharedPreferences("native_launcher", 0)
+        val previousLanguage = language.all["language"] as? String
+        val version = consent.all["terms_version"] as? Int
+        val intro = consent.all["intro_v1"] as? Boolean
+        try {
+            // 只在仪器测试中设置同版本记录，生产环境的原生门禁不能被启动参数绕过。
+            assertTrue(AppLanguage.save(ctx, "zh-CN"))
+            LauncherConsent.accept(ctx, LauncherText.requiredVersion(ctx))
+            LauncherConsent.finishIntro(ctx)
+            val intent = Intent().setClassName(ctx, "io.deepseekharness.mobile.LegacyManagementActivity")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            verifyManagement(intent)
+        } finally {
+            language.edit().putString("language", previousLanguage).commit()
+            consent.edit().apply {
+                if (version != null) putInt("terms_version", version) else remove("terms_version")
+                if (intro != null) putBoolean("intro_v1", intro) else remove("intro_v1")
+            }.commit()
+        }
+    }
+
+    private fun browser(view: View): WebView? {
+        if (view is WebView) return view
+        if (view is ViewGroup) for (index in 0 until view.childCount) browser(view.getChildAt(index))?.let { return it }
+        return null
+    }
+
+    private fun verifyManagement(intent: Intent) {
+        ActivityScenario.launch<Activity>(intent).use { scenario ->
             val view = AtomicReference<WebView?>()
-            scenario.onActivity { activity -> view.set(activity.bridge.webView) }
+            scenario.onActivity { activity -> view.set(browser(activity.window.decorView)) }
             assertTrue("应用外壳未渲染", waitForRootChildren(view.get()) > 0)
 
             val bridgeReady = evaluate(view.get()) {

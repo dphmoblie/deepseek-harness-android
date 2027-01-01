@@ -118,9 +118,18 @@ internal class RuntimeModuleCache(
             runCatching { prefs(context).edit().remove(KEY).commit() }
         }
 
-        fun begin(context: Context, store: RuntimeStore, key: String, bundled: Boolean, verified: Boolean): Pair<RuntimeModuleCache, String>? {
+        fun begin(
+            context: Context,
+            store: RuntimeStore,
+            key: String,
+            bundled: Boolean,
+            verified: Boolean,
+            precomputedBundledEligible: Boolean? = null,
+            precomputedFingerprint: String? = null,
+        ): Pair<RuntimeModuleCache, String>? {
             val prefs = prefs(context)
             val root = store.currentRoot
+            var initialFingerprint = precomputedFingerprint
             val cache = RuntimeModuleCache(
                 read = { prefs.getString(KEY, null) },
                 save = { value ->
@@ -129,18 +138,44 @@ internal class RuntimeModuleCache(
                     if (saved && value != null) invalidated = false
                     saved
                 },
-                fingerprint = { ModuleInventory.fingerprint(root, key) },
+                fingerprint = {
+                    val prefetched = initialFingerprint
+                    if (prefetched != null) {
+                        initialFingerprint = null
+                        prefetched
+                    } else {
+                        ModuleInventory.fingerprint(root, key)
+                    }
+                },
                 candidate = { readCandidate(root) },
             )
             val manifest = store.installedManifest()
             // 独立 Harness、第三方插件、恢复未完成或账本不符，均使用原解析器。
-            val eligible = bundled && manifest != null && BundledPluginInventory.verifiedCount(root, manifest) {
+            val eligible = bundled && manifest != null && (precomputedBundledEligible ?: (BundledPluginInventory.verifiedCount(root, manifest) {
                 context.assets.open("support/mobile-profile.example.json").bufferedReader().use {
                     RuntimeManifest.readBundleNames(JSONObject(it.readText()))
                 }
-            } != null
+            } != null))
             val mode = cache.prepare(eligible, verified && !invalidated) ?: return null
             return cache to mode
+        }
+
+        /** 纯只读预计算当前运行时的内置插件合规性与模块树指纹，不消费或修改已存缓存令牌。 */
+        fun prefetchFingerprint(
+            context: Context,
+            store: RuntimeStore,
+            key: String,
+            bundledPluginsVerified: Boolean? = null,
+        ): Pair<Boolean, String?> {
+            val manifest = store.installedManifest() ?: return false to null
+            val root = store.currentRoot
+            val eligible = bundledPluginsVerified ?: (BundledPluginInventory.verifiedCount(root, manifest) {
+                context.assets.open("support/mobile-profile.example.json").bufferedReader().use {
+                    RuntimeManifest.readBundleNames(JSONObject(it.readText()))
+                }
+            } != null)
+            if (!eligible) return false to null
+            return true to ModuleInventory.fingerprint(root, key)
         }
 
         internal fun readCandidate(root: File): ByteArray? {

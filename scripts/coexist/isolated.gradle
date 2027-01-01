@@ -1,0 +1,35 @@
+// 只由共存构建显式载入。正式版、既有 .test 版、原始归档和所有可写目录保持各自独立。
+gradle.beforeProject { p ->
+    if (p.path != ':app') return
+    def repo = p.rootDir.parentFile
+    def pluginLab = p.findProperty('dshPluginLab') == 'true'
+    def out = new File(repo, pluginLab ? 'output/plugin-links-prototype' : 'output/coexist')
+    p.layout.buildDirectory.set(new File(out, 'android-build'))
+    p.afterEvaluate {
+        def debug = p.android.buildTypes.debug
+        debug.applicationIdSuffix = pluginLab ? '.pluginlab' : '.coexist'
+        debug.signingConfig = p.android.signingConfigs.debug
+        debug.debuggable = false
+        def overlay = new File(out, 'labels')
+        ['values', 'values-en', 'values-ja', 'values-ko', 'values-zh-rTW'].each { qualifier ->
+            def file = new File(overlay, qualifier + '/name.xml')
+            file.parentFile.mkdirs()
+            def label = pluginLab ? 'DSH 插件实验' : 'DSH 共存测试'
+            file.setText('<resources><string name="app_name">' + label + '</string></resources>', 'UTF-8')
+        }
+        p.android.sourceSets.debug.res.srcDir(overlay)
+        def original = p.file('src/main/assets')
+        def staging = new File(out, 'assets')
+        p.sync {
+            into staging
+            from(original) { exclude 'runtime/**', 'public/**' }
+            from(new File(repo, 'dist')) { into 'public' }
+            from(new File(out, 'runtime-manifest.json')) { into 'runtime' }
+            from(new File(repo, 'output/companion-shell/review/rootfs-741.bundle')) {
+                into 'runtime'; rename { 'rootfs.bundle' }
+            }
+        }
+        def assets = p.android.sourceSets.main.assets
+        assets.setSrcDirs(assets.srcDirs.collect { it == original ? staging : it })
+    }
+}

@@ -1,0 +1,53 @@
+package io.deepseekharness.mobile.launcher
+
+import io.deepseekharness.mobile.runtime.PluginStoreCatalog
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+
+class NativePluginStoreTest {
+    private val catalog = PluginStoreCatalog.parse(File("src/main/assets/support/plugin-store.json").readText())
+    private val a = "0.2.2-rc.5"
+    private val b = "0.3.0-rc.4"
+
+    @Test fun `商店在插件管理下逐级返回且不增加底栏入口`() {
+        val parent = listOf(Page.HOME, Page.PLUGINS)
+        val branch = parent.navigating(Page.PLUGIN_STORE)
+        assertEquals(parent, branch.dropLast(1))
+        assertEquals(parent, branch.navigating(Page.PLUGINS))
+        assertEquals(listOf(Page.HOME, Page.SETTINGS), branch.navigating(Page.SETTINGS))
+    }
+
+    @Test fun `预览其它宿主不套用当前插件状态且下载与绑定分别显示`() {
+        val group = catalog.forHost(a).getValue("dsh-context")
+        val row = group.last()
+        val copy = JSONObject().put("id", row.id).put("version", row.version).put("host", a)
+            .put("selected", true).put("locked", true).put("enabled", true)
+        val state = JSONObject().put("host", a).put("copies", JSONArray().put(copy)).put("downloads", JSONArray().put(copy))
+        val inventory = StoreInventory(JSONObject().put("store", state), catalog)
+        assertTrue(inventory.cached(row))
+        assertTrue(inventory.prepared(row, a))
+        assertTrue(inventory.hasUpdate(group.first(), a))
+        assertFalse(inventory.prepared(row, b))
+        assertFalse(inventory.hasUpdate(group.first(), b))
+        assertTrue(inventory.referenced(row))
+        assertNull(inventory.version(row.id, b))
+        assertNull(StoreInventory(null, catalog).active)
+    }
+
+    @Test fun `版本切换只显示已绑定的可信版本不输出事务路径`() {
+        val row = catalog.forHost(a).getValue("dsh-context").first()
+        val copy = JSONObject().put("id", row.id).put("host", a).put("version", row.version).put("integrity", row.integrity)
+            .put("selected", true).put("enabled", true).put("transaction", "private")
+        val index = JSONObject().put("format", 1).put("copies", JSONArray().put(copy))
+        val result = catalog.bindings(index)
+        assertEquals(1, result.length())
+        assertFalse(result.getJSONObject(0).has("transaction"))
+        copy.put("selected", false)
+        assertEquals(0, catalog.bindings(index).length())
+        copy.put("selected", true).put("id", "unknown")
+        assertThrows(Exception::class.java) { catalog.bindings(index) }
+    }
+}

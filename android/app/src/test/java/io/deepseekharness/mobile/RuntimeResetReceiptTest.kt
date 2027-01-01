@@ -1,6 +1,6 @@
 package io.deepseekharness.mobile
 
-import com.getcapacitor.JSObject
+import org.json.JSONObject
 import io.deepseekharness.mobile.runtime.RuntimeAutoSnapshotOutcome
 import io.deepseekharness.mobile.runtime.RuntimeSessionSnapshotCodes
 import org.junit.Assert.assertEquals
@@ -8,7 +8,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class RuntimeResetReceiptTest {
-    private fun resetState() = JSObject().put("phase", "not-installed").put("runnerAvailable", false)
+    private fun resetState() = JSONObject().put("phase", "not-installed").put("runnerAvailable", false)
 
     @Test
     fun `未尝试备份时保持旧版状态结构且不记快照审计`() {

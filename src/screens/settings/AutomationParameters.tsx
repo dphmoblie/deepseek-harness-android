@@ -1,5 +1,8 @@
 import { ApplicationPicker } from '../../components/ApplicationPicker'
 import { AutomationWorkflowPanel } from '../../components/AutomationWorkflowPanel'
+import { AutomationHubBar } from '../../components/AutomationMonitor'
+import { GroupedTaskLogs } from '../../components/MaaWorkbench'
+import type { MaaRunState } from '../../platform/maa'
 import { t } from '../../i18n'
 import { AutomationRuleForm, type AutomationRuleDefaults } from '../../components/AutomationRuleForm'
 import { AutomationAppConfigForm } from '../../components/AutomationAppConfigForm'
@@ -103,6 +106,7 @@ export function AutomationParameters({
    */
   const [automationRuns, setAutomationRuns] = useState<AccessibilityAutomationRuns | null>(null)
   const [automationRunsStatus, setAutomationRunsStatus] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const [maaRunState, setMaaRunState] = useState<MaaRunState | null>(null)
   /** 当前正在查看规则的应用；空串表示还没选。 */
   const [rulesPackage, setRulesPackage] = useState('')
   /** 规则读数；`null` 同样是「还没读到」，与「读到了但一条规则都没有」分开显示。 */
@@ -179,7 +183,10 @@ export function AutomationParameters({
   }, [])
   useEffect(() => {
     if (logs) loadAutomationRuns()
-  }, [logs, accessibility.automationRuntime, accessibility.serviceStatus, loadAutomationRuns])
+    if (hub || logs) {
+      void runtimeBridge.getMaaRunState().then(setMaaRunState).catch(() => undefined)
+    }
+  }, [hub, logs, accessibility.automationRuntime, accessibility.serviceStatus, loadAutomationRuns])
 
   /** 真的把动作交给桥：在途期间按钮禁用，失败提示由 App 的统一 notify 负责。 */
   const applyAutomationRuntime = (action: AccessibilityAutomationAction): void => {
@@ -549,9 +556,17 @@ export function AutomationParameters({
           </button>
         )}
       </div>
+      <AutomationHubBar
+        runState={maaRunState}
+        onOpenLibrary={() => onOpenSubpage('automation-library')}
+        onPause={() => { void runtimeBridge.pauseMaaAutomation().then(setMaaRunState).catch(() => undefined) }}
+        onResume={() => { void runtimeBridge.resumeMaaAutomation().then(setMaaRunState).catch(() => undefined) }}
+        onStop={() => { void runtimeBridge.stopMaaAutomation().then(setMaaRunState).catch(() => undefined) }}
+      />
       </>}
       {logs && <>
       <AutomationTaskCard />
+      <GroupedTaskLogs logs={maaRunState?.logs ?? []} />
       <div className="settings-subsection" aria-labelledby="accessibility-automation-runs">
         <div className="section-title section-title-action">
           <span className="section-icon"><ScrollText size={19} /></span>

@@ -162,7 +162,14 @@ internal object MobileAuthPreload {
                 val content = readAssetBytes("设备插件") { openAsset(item.asset) }
                 if (content.isEmpty()) throw RuntimeFailure("RUNTIME_CONFIG_FAILED", "设备插件资源为空")
                 val previous = if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-                    readAssetBytes("原设备插件") { Files.newInputStream(target, LinkOption.NOFOLLOW_LINKS) }
+                    val size = Files.size(target)
+                    if (size == content.size.toLong()) {
+                        val existing = Files.readAllBytes(target)
+                        if (content.contentEquals(existing)) continue
+                        existing
+                    } else {
+                        readAssetBytes("原设备插件") { Files.newInputStream(target, LinkOption.NOFOLLOW_LINKS) }
+                    }
                 } else null
                 if (!content.contentEquals(previous)) changes += Change(item, content, previous)
             } catch (_: RuntimeFailure) {

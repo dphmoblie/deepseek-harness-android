@@ -3319,8 +3319,13 @@ html[data-effects='minimal'] :is(.session-manager-embedded, .runtime-overview, .
 }
 
 /*
- * 应用级免责条款弹窗：首启强门禁与设置页回看共用。长条款只在正文区域内滚动，
- * 标题、同意勾选框与「不同意并退出 / 同意并继续」操作栏始终固定可见。
+ * 应用级免责条款弹窗：首启强门禁与设置页回看共用。现代内核里长条款只在正文区域内
+ * 滚动，标题、同意勾选框与「不同意并退出 / 同意并继续」操作栏始终固定可见。
+ *
+ * 旧 WebView 不能依赖这套嵌套滚动：部分旧内核不会把「只设了 max-height 的列向
+ * flex 容器」的高度约束传给正文项，正文按内容撑高后会被弹窗的 overflow:hidden 裁掉，
+ * 勾选框和按钮落到视口外，手势也没有可滚动区域。旧内核改为让弹窗自身滚动，
+ * 去掉内层滚动容器，保证全部条款与操作按钮都能到达。
  */
 .disclaimer-gate-screen {
   min-height: 100vh;
@@ -3402,6 +3407,21 @@ html[data-effects='minimal'] :is(.session-manager-embedded, .runtime-overview, .
   color: var(--red, var(--ink));
   font-size: 0.8rem;
   line-height: 1.5;
+}
+
+@supports not (height: 100dvh) {
+  .app-disclaimer-dialog {
+    display: block;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .app-disclaimer-body {
+    flex: none;
+    min-height: auto;
+    overflow-y: visible;
+  }
 }
 
 .toast {

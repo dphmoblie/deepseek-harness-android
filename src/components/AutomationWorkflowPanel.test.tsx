@@ -112,6 +112,7 @@ describe('AutomationWorkflowPanel', () => {
     bridge.startVirtualScreenRecording.mockRejectedValueOnce(new Error('测试结束'))
     render(<Panel start="automation-create" active={false} />)
     const size = await screen.findByLabelText('工作流副屏画布')
+    expect(screen.queryByTestId('maa-import-card')).toBeNull()
     expect(size).toHaveDisplayValue('横屏 · 1280 × 720')
     fireEvent.change(size, { target: { value: '1' } })
     fireEvent.click(screen.getByText('从副屏录制操作步骤'))
@@ -314,7 +315,7 @@ describe('AutomationWorkflowPanel', () => {
     bridge.listAutomationWorkflows.mockResolvedValue({
       workflows: [{
         id: RECORDED_WORKFLOW.id,
-        name: '每日签到流程',
+        name: '中国移动签到',
         description: '竖屏应用签到',
         packageName: RECORDED_WORKFLOW.packageName,
         componentName: null,
@@ -352,5 +353,110 @@ describe('AutomationWorkflowPanel', () => {
       preferredWidth: 1280,
       preferredHeight: 720,
     })
+  })
+
+  it('同时存在 MAA 配置包与历史自建工作流时主界面展示 MAA 工作台并折叠自建工作流', async () => {
+    const pkgId = '0123456789abcdef0123456789abcdef'
+    bridge.listMaaPackages.mockResolvedValue({
+      packages: [{
+        id: pkgId,
+        title: 'MR3A 测试包',
+        version: '1.6.4',
+        description: '',
+        packageName: RECORDED_WORKFLOW.packageName,
+        taskCount: 1,
+        builtinNodeCount: 1,
+        externalNodeCount: 0,
+        state: {
+          packageName: RECORDED_WORKFLOW.packageName,
+          order: ['每日签到'],
+          selected: ['每日签到'],
+          values: {},
+          group: '',
+          preset: '',
+          width: 1280,
+          height: 720,
+          scaleMode: 'fit',
+          fallback: {
+            retries: 1,
+            watchdogEnabled: true,
+            external: 'skip',
+            failure: 'ai',
+            homingOnSkip: true,
+            restartOnce: true,
+            multiAppPolicy: 'isolate_continue',
+            aiMaxSteps: 3,
+            harnessCallable: true,
+          },
+        },
+      }],
+    })
+    bridge.getMaaPackageDetail.mockResolvedValue({
+      id: pkgId,
+      title: 'MR3A 测试包',
+      version: '1.6.4',
+      description: '',
+      packageName: RECORDED_WORKFLOW.packageName,
+      builtinNodeCount: 1,
+      externalNodeCount: 0,
+      state: {
+        packageName: RECORDED_WORKFLOW.packageName,
+        order: ['每日签到'],
+        selected: ['每日签到'],
+        values: {},
+        group: '',
+        preset: '',
+        width: 1280,
+        height: 720,
+        scaleMode: 'fit',
+        fallback: {
+          retries: 1,
+          watchdogEnabled: true,
+          external: 'skip',
+          failure: 'ai',
+          homingOnSkip: true,
+          restartOnce: true,
+          multiAppPolicy: 'isolate_continue',
+          aiMaxSteps: 3,
+          harnessCallable: true,
+        },
+      },
+      tasks: [{ name: '每日签到', entry: 'A' }],
+      groups: [],
+      presets: [],
+      options: {},
+      active: [],
+      task: '每日签到',
+      inferred: RECORDED_WORKFLOW.packageName,
+      graph: [],
+    })
+    bridge.listSessions.mockResolvedValue({ status: 'ready', sessions: [{ id: 'main', title: '主会话' }] })
+    bridge.listAutomationWorkflows.mockResolvedValue({
+      workflows: [{
+        id: RECORDED_WORKFLOW.id,
+        name: '旧自建流程',
+        description: '',
+        packageName: RECORDED_WORKFLOW.packageName,
+        componentName: null,
+        enabled: true,
+        surface: 'virtual_screen',
+        autoLoadOnStart: true,
+        stepCount: 1,
+        ocrStepCount: 0,
+        createdAtMs: 1_700_000_000_000,
+        updatedAtMs: 1_700_000_000_500,
+        lastRunStatus: null,
+        lastRunAtMs: null,
+      }],
+      corruptCount: 0,
+    })
+
+    render(<Panel start="automation-app" />)
+    expect(await screen.findByTestId('maa-workbench')).toBeInTheDocument()
+    const legacy = await screen.findByTestId('legacy-native-workflows')
+    expect(legacy).not.toHaveAttribute('open')
+    expect(legacy).toHaveTextContent('自建工作流（1）')
+    fireEvent.click(screen.getByRole('tab', { name: '兜底' }))
+    expect(await screen.findByLabelText(/接收会话/)).toBeInTheDocument()
   })
 })

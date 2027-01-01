@@ -26,7 +26,7 @@
     "analyze": "tsc -b && vite build --mode analyze",
     "android:sync": "pnpm run build && cap sync android",
     "android:open": "cap open android",
-    "android:check": "pnpm run build && cap sync android && node scripts/run-gradle.mjs lint testDebugUnitTest",
+    "android:check": "node scripts/run-gradle.mjs lint testDebugUnitTest",
     "prepare:runner": "node scripts/prepare-runner.mjs",
     "bootstrap:wrapper": "node scripts/bootstrap-wrapper.mjs",
     "doctor": "node scripts/doctor.mjs",

@@ -114,9 +114,6 @@ class MobileRuntimeController(
             else -> throw RuntimeFailure("HARNESS_VERSION_INVALID", "Harness 版本操作无效")
         }
         val target = if (operation == "select" && version == HarnessVersions.BUNDLED) version else HarnessPackageCatalog.requireVersion(version)
-        if (operation == "select" && target != HarnessVersions.BUNDLED && !harnessVersions.supportsIndependentFrontend()) {
-            throw RuntimeFailure("HARNESS_WEBVIEW_INCOMPATIBLE", "请使用内置 Harness。切换到此版本需要系统 WebView 94 或更高版本。")
-        }
         if (terminals.hasRuntimeSessions()) throw RuntimeFailure("RUNTIME_BUSY", "请先关闭 Ubuntu 终端再管理 Harness 版本")
         if (operation != "select" && supervisor.isRunning()) throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness，再安装或删除版本")
         if (operation == "select") {
@@ -135,7 +132,7 @@ class MobileRuntimeController(
                 plugins.run("verify", null, null, null)
                 val started = HarnessLaunchRecovery.launch(target, cancelled, {
                     harnessVersions.verifyAfterFailure(target, cancelled)
-                }) { supervisor.startHarness(epoch) }
+                }) { supervisor.startHarness(epoch, selectedVersion = target) }
                 // 取消时 supervisor 可能正常返回空闲快照，不能据此提交新默认版本。
                 HarnessLaunchRecovery.requireCurrent(cancelled)
                 if (started.phase != RuntimePhase.RUNNING || !supervisor.isRunning()) {
@@ -204,6 +201,11 @@ class MobileRuntimeController(
                 HarnessVersions.fallBackToBundled(store)
                 harnessVersions.prepareProfile()
             }) { harnessVersions.prepareProfile() }
+            // 中断点可能在插件已接向目标版本、Harness 选择尚未提交之间。
+            if (plugins.hasStoreBindings()) {
+                plugins.recoverIfNeeded()
+                plugins.repairInstalledIfNeeded(explicit = true)
+            }
         }
         harnessVersions.commitSwitch()
     }
@@ -461,14 +463,14 @@ class MobileRuntimeController(
             recoverPendingHarnessSwitch("start")
             selectedHarness = HarnessVersions.BUNDLED
         }
+        var bundledPluginsVerified: Boolean? = null
         if (coldStart) {
             // 选择文件损坏或包已失效时退回内置：一个坏包不能挡住 Harness 启动，
             // 也不能让设置页失去「切回内置」的入口。
             recoverPendingHarnessSwitch("start")
             selectedHarness = HarnessVersions.selectedOrBundled(store)
             if (selectedHarness != HarnessVersions.BUNDLED) timings.measureStage(HarnessStartTimings.Stage.VERSION) {
-                if (!harnessVersions.supportsIndependentFrontend()) useBundled()
-                else HarnessLaunchRecovery.checkOrFallback(cancelled, ::useBundled) {
+                HarnessLaunchRecovery.checkOrFallback(cancelled, ::useBundled) {
                     harnessVersions.prepareForStart(selectedHarness, cancelled)
                 }
             }
@@ -499,7 +501,7 @@ class MobileRuntimeController(
                 }
             }
             timings.measureStage(HarnessStartTimings.Stage.PLUGINS) {
-                plugins.prepareForStart(BuildConfig.VERSION_CODE, selectedHarness)
+                bundledPluginsVerified = plugins.prepareForStart(BuildConfig.VERSION_CODE, selectedHarness)
             }
         }
         val snapshot = HarnessLaunchRecovery.launch(
@@ -512,10 +514,13 @@ class MobileRuntimeController(
             fallback = {
                 useBundled()
                 timings.measureStage(HarnessStartTimings.Stage.PLUGINS) {
-                    plugins.prepareForStart(BuildConfig.VERSION_CODE, selectedHarness)
+                    bundledPluginsVerified = plugins.prepareForStart(BuildConfig.VERSION_CODE, selectedHarness)
                 }
             },
-        ) { supervisor.startHarness(epoch, timings) }
+        ) {
+            supervisor.hintBundledPluginsVerified(bundledPluginsVerified)
+            supervisor.startHarness(epoch, timings, selectedHarness)
+        }
         // 启动前取证：自愈按代次指纹只跑一次，探测则每次冷启动都跑 —— 它只读、只遍历固定候选根，
         // 而「装了新插件」不换代次，缓存会漏掉那个时机。
         // 结果只写计数（MODULE_GRAPH）。判读要分清方向：**count=1 是很强的否定结论**
@@ -633,22 +638,49 @@ class MobileRuntimeController(
     }
 
     /** 把一份待处理副本取回到工作区 `recovered/<id>/`：复制、同名不覆盖。 */
-    fun recoverPreservedData(id: String): PreserveStore.Recovered = withLongOperationLock {
+    fun recoverPreservedData(id: String, expected: PreserveStore.Stamp? = null): PreserveStore.Recovered = withLongOperationLock {
         ensureOpen()
-        PreserveStore(store.runtimeParent, store.currentRoot).recover(id)
+        val preserved = PreserveStore(store.runtimeParent, store.currentRoot)
+        if (expected != null) {
+            require(expected.id == id)
+            requireStoppedForPreservation()
+            preserved.state().requireCurrent(expected)
+        }
+        preserved.recover(id)
     }
 
     /** 丢弃一份待处理副本（用户显式删除）。只删暂存目录，绝不触碰当前运行时。 */
-    fun discardPreservedData(id: String): Boolean = withLongOperationLock {
+    fun discardPreservedData(id: String, expected: PreserveStore.Stamp? = null): Boolean = withLongOperationLock {
         ensureOpen()
-        PreserveStore(store.runtimeParent, store.currentRoot).discard(id)
+        val preserved = PreserveStore(store.runtimeParent, store.currentRoot)
+        if (expected != null) {
+            require(expected.id == id)
+            requireStoppedForPreservation()
+            preserved.state().requireCurrent(expected)
+        }
+        preserved.discard(id)
+    }
+
+    private fun requireStoppedForPreservation() {
+        if (state().phase == RuntimePhase.RUNNING) throw RuntimeFailure("RUNTIME_BUSY", "请先停止运行环境")
     }
 
     /** 返回当前启动代次，供系统恢复入口校验控制器身份与取消竞态。 */
     fun currentStartEpoch(): Long = supervisor.currentStartEpoch()
 
+    /** 仅供原生商店使用。拿锁后重读宿主与固定目录，禁止把页面输入当作安装来源。 */
+    internal fun managePluginStore(request: PluginStoreRequest): org.json.JSONObject = withLongOperationLock {
+        ensureOpen()
+        if (supervisor.isRunning() || supervisor.isStarting() || terminals.hasRuntimeSessions()) {
+            throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness 和 Ubuntu 终端")
+        }
+        prepareIdleRuntime()
+        recoverPendingHarnessSwitch("store")
+        withRecovery(plugins.runStore(request))
+    }
+
     /** 权限：仅应用内部；生命周期锁防止插件写入与启动、安装、终端并发。 */
-    fun managePlugins(operation: String, id: String?, enabled: Boolean?, childId: String?, source: String? = null): com.getcapacitor.JSObject = withLongOperationLock(operation != "list") {
+    fun managePlugins(operation: String, id: String?, enabled: Boolean?, childId: String?, source: String? = null): org.json.JSONObject = withLongOperationLock(operation != "list") {
         ensureOpen()
         if (operation != "list") {
             if (supervisor.isRunning() || terminals.hasRuntimeSessions()) {
@@ -686,7 +718,7 @@ class MobileRuntimeController(
     }
 
     /** 插件页面只需要受控迁移状态；计数由原生侧生成，避免把路径或访客日志回传到 WebView。 */
-    private fun withRecovery(payload: com.getcapacitor.JSObject): com.getcapacitor.JSObject =
+    private fun withRecovery(payload: org.json.JSONObject): org.json.JSONObject =
         payload.apply { put("recovery", plugins.recoverySnapshot()) }
 
     /**
@@ -695,7 +727,7 @@ class MobileRuntimeController(
      * 与 [managePlugins] 不同，这里**不要求运行时已停止**：读数只读账本与目录属性，用户开着
      * Harness 时打开设置页也应该能看到这一档占了多少、能不能清；真正删除才需要停机。
      */
-    fun pluginCleanupState(): com.getcapacitor.JSObject = plugins.cleanupState()
+    fun pluginCleanupState(): org.json.JSONObject = plugins.cleanupState()
 
     /**
      * 缓存档清理（破坏性，只由用户显式触发）。
@@ -741,7 +773,7 @@ class MobileRuntimeController(
      * 与插件操作一致地持有生命周期锁：`repair` 会改文件系统，自检不得与安装、重置或
      * Harness 启停并发；两个操作都要求运行时已安装（未安装由自检自己抛受控错误）。
      */
-    fun runRuntimeSelfCheck(operation: String): com.getcapacitor.JSObject = lifecycleLock.withLock {
+    fun runRuntimeSelfCheck(operation: String): org.json.JSONObject = lifecycleLock.withLock {
         ensureOpen()
         selfCheck.run(operation)
     }

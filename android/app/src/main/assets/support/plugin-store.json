@@ -1,0 +1,151 @@
+{
+  "format": 1,
+  "releases": [
+    {
+      "id": "dsh-context",
+      "version": "0.103.0",
+      "integrity": "sha512-xbbfIHO2580YmGvmG5YqPsCEzghrdf0lJJGJ6B4qwpel5EB7iTpkk2il4UhsOgwktWk/IBcrGTRToiK5+Z4Zfw==",
+      "bytes": 625609,
+      "license": "Apache-2.0",
+      "author": "bowenliang123",
+      "hosts": [
+        "0.2.2-rc.5",
+        "0.3.0-rc.4",
+        "0.4.0-rc.2"
+      ],
+      "dependencies": [
+        "zod"
+      ]
+    },
+    {
+      "id": "dsh-context",
+      "version": "0.102.0",
+      "integrity": "sha512-N3c1PUZjMprRzx9JUT/iteGaFxEyBRpnJJCfZ9ONYXOb1RGHfNOCw/ptNieztbINmtlkbbKIKk8tp/3za8Nsrw==",
+      "bytes": 622823,
+      "license": "Apache-2.0",
+      "author": "bowenliang123",
+      "hosts": [
+        "0.2.2-rc.5",
+        "0.3.0-rc.4",
+        "0.4.0-rc.2"
+      ],
+      "dependencies": [
+        "zod"
+      ]
+    },
+    {
+      "id": "dsh-context",
+      "version": "0.99.1",
+      "integrity": "sha512-aOPuMEx6/5+zjrdy4pmShmFkrh1w/gSKUBAbSP/CialCPobxZAaNfJWichBC33Iu6CozaWrFSkTMbvLr6qMFwQ==",
+      "bytes": 529873,
+      "license": "Apache-2.0",
+      "author": "bowenliang123",
+      "hosts": [
+        "0.2.2-rc.5",
+        "0.3.0-rc.4",
+        "0.4.0-rc.2"
+      ],
+      "dependencies": [
+        "zod"
+      ]
+    },
+    {
+      "id": "@eduwork/dsh-side-chat",
+      "version": "0.1.5",
+      "integrity": "sha512-gNppcJW5OP+h3ljpDZolG3HLqWMUD2tvexeZg1koC2xnVkjV/GGouAyYk2e80wWOCQLwG2PIRUYqMWzS+Kddjg==",
+      "bytes": 27118,
+      "license": "MulanPSL-2.0 AND MIT",
+      "author": "ECNU",
+      "hosts": [
+        "0.2.2-rc.5",
+        "0.3.0-rc.4"
+      ],
+      "dependencies": []
+    },
+    {
+      "id": "@eduwork/dsh-side-chat",
+      "version": "0.1.4",
+      "integrity": "sha512-h5b5KXE+Tm14O/eRoRndOaeV2sAqGPkZ3z4ERI1QN03UWDUIN5ddIfzygT05BzDK9nRuudOjJMa5IPCn5QKN9A==",
+      "bytes": 27118,
+      "license": "MulanPSL-2.0 AND MIT",
+      "author": "ECNU",
+      "hosts": [
+        "0.2.2-rc.5",
+        "0.3.0-rc.4"
+      ],
+      "dependencies": []
+    },
+    {
+      "id": "@linxin666/dsh-client-ui-task-board",
+      "version": "0.4.46",
+      "integrity": "sha512-kow6i21qDmwWL4WI1wdvUmAvaArFXrna4+9LiB8gTg+VD9jfbxv9eHwxh41Aei3LcgGZurJS5HENCdvsOLMeNw==",
+      "bytes": 816684,
+      "license": "Apache-2.0",
+      "author": "zhu1090093659",
+      "hosts": [
+        "0.4.0-rc.2"
+      ],
+      "dependencies": [
+        "marked"
+      ]
+    },
+    {
+      "id": "@linxin666/dsh-client-ui-task-board",
+      "version": "0.4.37",
+      "integrity": "sha512-PxovkrSctnP1p+65lEK1N4lgRzxbDb4TGO5hA4X4BfMlVZT36RC+lc2TAa9CZveEcpI4XuhURSZAfM+NZ1C+Xw==",
+      "bytes": 776208,
+      "license": "Apache-2.0",
+      "author": "zhu1090093659",
+      "hosts": [
+        "0.3.0-rc.4"
+      ],
+      "dependencies": [
+        "marked"
+      ]
+    },
+    {
+      "id": "@linxin666/dsh-client-ui-task-board",
+      "version": "0.4.21",
+      "integrity": "sha512-pYwEXGy0x47kD7/wD43AryH34Rl6XlyeDQA21tHYx8WqOPlKyzYxzR2sFA83rzprx7Nd61dykjUcQsVK5i96JQ==",
+      "bytes": 1080142,
+      "license": "Apache-2.0",
+      "author": "zhu1090093659",
+      "hosts": [
+        "0.2.2-rc.5"
+      ],
+      "dependencies": [
+        "marked"
+      ]
+    },
+    {
+      "id": "@linxin666/dsh-client-ui-task-board",
+      "version": "0.4.20",
+      "integrity": "sha512-HmQaYQPDEHL8+M74ssVk0a/hdTA1KkSlNgD6OcLTo2z930u6rNzl2gWY9JppNHJLHc6btCjm/y+QvUcCRLM8wg==",
+      "bytes": 1073421,
+      "license": "Apache-2.0",
+      "author": "zhu1090093659",
+      "hosts": [
+        "0.2.2-rc.5"
+      ],
+      "dependencies": [
+        "marked"
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "id": "zod",
+      "version": "4.6.6",
+      "integrity": "sha512-4UmzQUF5fxvfcYHlbjBmejU+w+hbDnWFx4aS8kBx7nPBHcO2SqPbpAG8snbdg+Xse4pRefR98hgjFgIMCI/UhA==",
+      "bytes": 1141937,
+      "license": "MIT"
+    },
+    {
+      "id": "marked",
+      "version": "18.0.14",
+      "integrity": "sha512-mBHK6FBHuBAlhgRe88w9F0O1AbwwXJUcQibUbC/QcdTbVGAD7aWza+xt3N6oT/jCZx3/OMeS+8rnuiHZcQ9s7A==",
+      "bytes": 127273,
+      "license": "MIT"
+    }
+  ]
+}

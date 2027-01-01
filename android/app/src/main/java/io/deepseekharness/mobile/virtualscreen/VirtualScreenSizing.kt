@@ -57,7 +57,7 @@ data class VirtualScreenSpec(val widthPx: Int, val heightPx: Int, val densityDpi
          */
         val LANDSCAPE = VirtualScreenSpec(1280, 580, 256)
 
-        /** 标准 16:9 横屏推荐规格（适配主流横屏应用与工作流画布），不覆盖用户既有偏好。 */
+        /** 标准 16:9 横屏推荐规格（适配 MAA / 主流横屏游戏节点），不覆盖用户既有偏好。 */
         val LANDSCAPE_16_9 = VirtualScreenSpec(1280, 720, 240)
 
         /** 标准 9:16 竖屏推荐规格，不覆盖用户既有偏好。 */

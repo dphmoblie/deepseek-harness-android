@@ -11,19 +11,28 @@ import org.junit.Test
 /** 无设备时固定恢复入口的接线；profile 未修复前不能丢掉重试依据。 */
 class HarnessSwitchRecoveryContractTest {
     @Test
-    fun unknownOrOldChromiumCanStillSwitchToBundled() {
-        assertFalse(HarnessVersions.supportsIndependentFrontend(null))
-        assertFalse(HarnessVersions.supportsIndependentFrontend(""))
-        assertFalse(HarnessVersions.supportsIndependentFrontend("vendor-webview"))
-        assertFalse(HarnessVersions.supportsIndependentFrontend("74.0.3729.185"))
-        assertFalse(HarnessVersions.supportsIndependentFrontend("93.0.4577.82"))
-        assertTrue(HarnessVersions.supportsIndependentFrontend("94.0.4606.85"))
+    fun serviceAndVersionSelectionDoNotDependOnTheRenderer() {
         val manage = body("fun manageHarnessVersions(")
-        val gate = manage.indexOf("target != HarnessVersions.BUNDLED && !harnessVersions.supportsIndependentFrontend()")
-        assertTrue(gate in 0 until manage.indexOf("supervisor.stop()"))
         val start = body("fun startHarness(")
-        assertTrue(start.contains("if (!harnessVersions.supportsIndependentFrontend()) useBundled()"))
+        for (source in listOf(manage, start)) {
+            assertFalse(source.contains("supportsIndependentFrontend"))
+            assertFalse(source.contains("WebView"))
+        }
+        assertTrue(manage.contains("supervisor.startHarness(epoch, selectedVersion = target)"))
+        assertTrue(start.contains("supervisor.startHarness(epoch, timings, selectedHarness)"))
         assertTrue(start.contains("HarnessVersions.fallBackToBundled(store)"))
+    }
+
+    @Test
+    fun compatibilityIsOnlyCheckedAtTheEmbeddedRenderer() {
+        val renderer = io.deepseekharness.mobile.runtime.renderer.EmbeddedRenderer
+        assertEquals("HARNESS_WEBVIEW_UNAVAILABLE", renderer.unavailableCode(false, false to null))
+        for (version in listOf(null, "", "vendor-webview", "74.0.3729.185", "93.0.4577.82")) {
+            assertEquals("HARNESS_WEBVIEW_INCOMPATIBLE", renderer.unavailableCode(true, true to version))
+            assertNull(renderer.unavailableCode(false, true to version))
+        }
+        assertNull(renderer.unavailableCode(false, null))
+        assertNull(renderer.unavailableCode(true, true to "94.0.4606.85"))
     }
 
     @Test

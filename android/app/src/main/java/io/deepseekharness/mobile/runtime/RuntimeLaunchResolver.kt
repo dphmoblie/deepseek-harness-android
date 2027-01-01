@@ -147,6 +147,9 @@ class RuntimeLaunchResolver(
     /** 一次启动内「准备运行时」的去重状态；事务边界由 `RuntimeSupervisor.startHarness` 给出。 */
     private val preparationReuse = RuntimePreparationReuse()
     private var moduleCache: RuntimeModuleCache? = null
+    private var prefetchedModuleInventory: java.util.concurrent.Future<Pair<Boolean, String?>>? = null
+    private var prefetchedModuleKey: String? = null
+    private var prefetchedBundledVerified: Boolean? = null
 
     /**
      * ≤8 目录白名单门面。
@@ -272,6 +275,28 @@ class RuntimeLaunchResolver(
     fun endStart() = synchronized(lock) {
         preparationReuse.end()
         moduleCache = null
+        prefetchedModuleInventory?.cancel(false)
+        prefetchedModuleInventory = null
+        prefetchedModuleKey = null
+        prefetchedBundledVerified = null
+    }
+
+    /**
+     * 在 `verifyGuest` 完成后、`prepareProviderPatch` / `prepareRuntimeSecrets` 运行期间，
+     * 后台只读预计算 `ModuleInventory.fingerprint`，与 Keystore 解密及配置文件落盘重叠执行。
+     */
+    fun prefetchModuleInventory(bundledPluginsVerified: Boolean?) = synchronized(lock) {
+        prefetchedBundledVerified = bundledPluginsVerified
+        val key = cachedProfile?.key ?: return@synchronized
+        val mounts = HarnessVersions.mounts(store, selectHarness, harnessVersion)
+        if (mounts.any { it.target == "/opt/dsh" }) return@synchronized
+        prefetchedModuleInventory?.cancel(false)
+        prefetchedModuleKey = key
+        prefetchedModuleInventory = modulePrefetchExecutor.submit<Pair<Boolean, String?>> {
+            runCatching {
+                RuntimeModuleCache.prefetchFingerprint(appContext, store, key, bundledPluginsVerified)
+            }.getOrDefault(false to null)
+        }
     }
 
     /**
@@ -537,10 +562,35 @@ class RuntimeLaunchResolver(
         }
         val mounts = HarnessVersions.mounts(store, selectHarness, harnessVersion)
         val harnessSession = includeCredentials && harnessAuthToken != null
+        val pluginWorkspace = if (harnessSession && appContext.packageName == PluginLinkPrototype.PACKAGE) {
+            val manifest = store.installedManifest()
+            val eligible = PluginLinkPrototype.enabled(appContext.packageName, manifest?.version, manifest?.rootfs?.sha256,
+                mounts.none { it.target == "/opt/dsh" })
+            val mount = if (eligible) PluginLinkPrototype.workspaceMount(store.currentRoot.toPath()) else null
+            android.util.Log.i("DSHPluginLab", if (mount == null) "workspace=original" else "workspace=copy_bind_requested")
+            mount
+        } else null
         val moduleResolution = if (harnessSession) runCatching {
             val key = cachedProfile?.key ?: return@runCatching null
-            RuntimeModuleCache.begin(appContext, store, key, mounts.none { it.target == "/opt/dsh" },
-                guestVerification.allowsSkip(key))?.let { (cache, mode) ->
+            val bundled = mounts.none { it.target == "/opt/dsh" }
+            val prefetched = if (bundled && prefetchedModuleKey == key) {
+                prefetchedModuleInventory?.let { future ->
+                    prefetchedModuleInventory = null
+                    prefetchedModuleKey = null
+                    runCatching { future.get(2, TimeUnit.SECONDS) }.getOrNull()
+                }
+            } else {
+                null
+            }
+            RuntimeModuleCache.begin(
+                context = appContext,
+                store = store,
+                key = key,
+                bundled = bundled,
+                verified = guestVerification.allowsSkip(key),
+                precomputedBundledEligible = prefetched?.first ?: prefetchedBundledVerified,
+                precomputedFingerprint = prefetched?.second,
+            )?.let { (cache, mode) ->
                 moduleCache = cache
                 mode
             }
@@ -549,7 +599,7 @@ class RuntimeLaunchResolver(
             argv = RuntimeCommand.prootArgv(
                 store = store,
                 entrypoint = entrypoint,
-                bindMounts = profile.bindMounts + mounts,
+                bindMounts = if (pluginWorkspace == null) profile.bindMounts + mounts else profile.bindMounts + mounts + pluginWorkspace,
                 secrets = secrets,
                 harnessSession = harnessSession,
                 moduleResolution = moduleResolution,
@@ -561,6 +611,9 @@ class RuntimeLaunchResolver(
     }
 
     private companion object {
+        private val modulePrefetchExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "dsh-module-inventory-prefetch").apply { isDaemon = true }
+        }
         val GUEST_PROBE_ENTRYPOINT = listOf("/bin/bash", "--noprofile", "--norc", "-c", "exit 0")
         val SYSTEM_BIND_MOUNTS = listOf(ProotBindMount("/dev"), ProotBindMount("/proc"))
         const val GUEST_PROBE_TIMEOUT_SECONDS = 12L

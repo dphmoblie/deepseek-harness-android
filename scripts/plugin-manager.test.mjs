@@ -1075,6 +1075,102 @@ test('数据目录里有符号链接时受控失败，旧版本完好', t => {
   assert.equal(manager.list().plugins.find(row => row.id === 'test-plugin').version, '1.0.0')
 })
 
+// 先装入可回滚版本，再通过原型管理器导入或更新。所有样本均在独立的临时安装目录中。
+function linkFixture(t, installer = pluginInstaller('test-plugin', '3.0.0')) {
+  const baseline = fixture(t, pluginInstaller('test-plugin', '2.0.0'))
+  baseline.manager.update('test-plugin')
+  const { root, profile } = baseline
+  const old = dataFile(root, 'test-plugin', '.')
+  const home = path.join(root, 'root/.dsh-mobile/plugin-manager')
+  const versions = path.join(home, 'versions')
+  const original = fs.readFileSync(profile)
+  const originalVersions = fs.readdirSync(versions)
+  const main = path.join(old, 'data/main')
+  fs.mkdirSync(path.dirname(main))
+  fs.writeFileSync(main, 'abc')
+  const alias = path.join(old, 'data/alias')
+  fs.linkSync(main, alias)
+  const manager = createManager(root, installer, JSON.parse, undefined, { preserveHardlinks: true })
+  const unchanged = () => {
+    assert.equal(dataFile(root, 'test-plugin', '.'), old)
+    assert.equal(manager.list().plugins.find(row => row.id === 'test-plugin').version, '2.0.0')
+    assert.deepEqual(fs.readFileSync(profile), original)
+    assert.deepEqual(fs.readdirSync(versions), originalVersions)
+    assert.equal(fs.existsSync(path.join(home, 'transaction.json')), false)
+  }
+  return { root, old, main, alias, manager, unchanged }
+}
+
+test('硬链接原型：跨目录共享写入，内容相同的独立文件不合并，回滚不受新版本写入影响', t => {
+  const { root, old, main, manager } = linkFixture(t, pluginInstaller('test-plugin', '3.0.0', null, {
+    'data/main': 'default', 'data/alias': 'default', 'storage/keep': 'shipped',
+  }))
+  fs.mkdirSync(path.join(old, 'config'))
+  fs.linkSync(main, path.join(old, 'config/third'))
+  fs.writeFileSync(path.join(old, 'config/independent'), 'abc')
+  const result = manager.update('test-plugin')
+  assert.deepEqual(result.data, { directories: 2, files: 4, bytes: 12 })
+  const current = relative => dataFile(root, 'test-plugin', relative)
+  assert.equal(fs.statSync(current('config/third')).nlink, 3)
+  fs.appendFileSync(current('data/alias'), '!')
+  for (const item of ['data/main', 'config/third']) assert.equal(fs.readFileSync(current(item), 'utf8'), 'abc!')
+  assert.equal(fs.readFileSync(current('config/independent'), 'utf8'), 'abc')
+  assert.equal(fs.readFileSync(current('storage/keep'), 'utf8'), 'shipped')
+  assert.equal(fs.readFileSync(main, 'utf8'), 'abc')
+  manager.rollback('test-plugin')
+  assert.equal(current('.'), old)
+  assert.equal(fs.statSync(main).nlink, 3)
+  assert.equal(fs.readFileSync(current('data/alias'), 'utf8'), 'abc')
+})
+
+test('硬链接原型：重新导入保留共享关系，未启用的管理器不引入建链依赖', t => {
+  const { root, manager } = linkFixture(t)
+  manager.importPackage('test-plugin')
+  assert.equal(fs.statSync(dataFile(root, 'test-plugin', 'data/main')).nlink, 2)
+  const regular = createManager(root, pluginInstaller('test-plugin', '4.0.0'), JSON.parse)
+  regular.update('test-plugin')
+  assert.equal(fs.statSync(dataFile(root, 'test-plugin', 'data/main')).nlink, 1)
+})
+
+test('硬链接原型：建链被拒不降级成复制，原版、清单和事务不变', t => {
+  const { main, alias, manager, unchanged } = linkFixture(t)
+  const link = t.mock.method(fs, 'linkSync', () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }) })
+  assert.throws(() => manager.update('test-plugin'), /^Error: PLUGIN_DATA_HARDLINK_UNSUPPORTED$/)
+  assert.equal(link.mock.callCount(), 1)
+  unchanged()
+  fs.appendFileSync(alias, '!')
+  assert.equal(fs.readFileSync(main, 'utf8'), 'abc!')
+})
+
+test('硬链接原型：任一成员在四个受管目录外就停止更新', t => {
+  const { old, main, manager, unchanged } = linkFixture(t)
+  fs.linkSync(main, path.join(old, 'outside'))
+  assert.throws(() => manager.importPackage('test-plugin'), /PLUGIN_DATA_UNSAFE/)
+  unchanged()
+})
+
+test('硬链接原型：同一文件的每个名字均计入 16 MiB 限额', t => {
+  const { main, manager, unchanged } = linkFixture(t)
+  fs.truncateSync(main, 8 * 1024 * 1024 + 1)
+  assert.throws(() => manager.update('test-plugin'), /PLUGIN_DATA_TOO_LARGE/)
+  unchanged()
+})
+
+test('硬链接原型：不跟随源目录链接，也不覆盖新包中与外部共享的默认文件', t => {
+  const { old, main, manager, unchanged } = linkFixture(t, (_, dir) => {
+    const target = stagePlugin(dir, 'test-plugin', '3.0.0')
+    fs.mkdirSync(path.join(target, 'data'))
+    fs.linkSync(path.join(old, 'outside'), path.join(target, 'data/main'))
+  })
+  fs.writeFileSync(path.join(old, 'outside'), 'untouched')
+  assert.throws(() => manager.update('test-plugin'), /PLUGIN_DATA_UNSAFE/)
+  unchanged()
+  assert.equal(fs.readFileSync(path.join(old, 'outside'), 'utf8'), 'untouched')
+  fs.symlinkSync(path.dirname(main), path.join(old, 'storage'), 'junction')
+  assert.throws(() => manager.update('test-plugin'), /PLUGIN_DATA_UNSAFE/)
+  unchanged()
+})
+
 test('旧包没有数据目录时正常更新，且不误报错误', t => {
   const { manager } = fixture(t, pluginInstaller('test-plugin', '2.0.0'))
   const result = manager.update('test-plugin')

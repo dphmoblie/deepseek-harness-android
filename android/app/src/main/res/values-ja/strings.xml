@@ -234,4 +234,6 @@
     <string name="virtual_screen_pip">ピクチャーインピクチャー</string>
     <string name="virtual_screen_pip_unavailable">現在の端末または状態ではピクチャーインピクチャーを利用できません</string>
     <string name="virtual_screen_touch_locked_toast">自動化を実行中です。手動操作する前に一時停止してください。</string>
+    <string name="renderer_unavailable">アプリ内ブラウザを使用できません。ホーム画面で外部ブラウザを選択してください。</string>
+    <string name="browser_picker_title">ブラウザを選択</string>
 </resources>

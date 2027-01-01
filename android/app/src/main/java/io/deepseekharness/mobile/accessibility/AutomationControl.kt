@@ -141,6 +141,12 @@ internal object AutomationControlStore {
     private const val DISCLAIMER_KEY = "disclaimerVersion"
 
     // 旧版单独存下的运行态不能替代首次确认。仅应用内桥可在用户确认后写入版本。
+    fun hasAcknowledged(context: Context, version: Int): Boolean {
+        if (version != DISCLAIMER_VERSION) return false
+        val prefs = context.applicationContext.getSharedPreferences(AutomationControlPreferences.FILE_NAME, Context.MODE_PRIVATE)
+        return prefs.all[DISCLAIMER_KEY] == DISCLAIMER_VERSION
+    }
+
     fun acknowledge(context: Context, version: Any?) {
         if (version != DISCLAIMER_VERSION) workflowInvalid("请先确认自动化说明")
         val prefs = context.applicationContext.getSharedPreferences(AutomationControlPreferences.FILE_NAME, Context.MODE_PRIVATE)

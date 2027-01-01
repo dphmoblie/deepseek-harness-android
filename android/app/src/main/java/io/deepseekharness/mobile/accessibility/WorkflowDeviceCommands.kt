@@ -30,7 +30,33 @@ internal object WorkflowDeviceCommands {
                         config.homingWorkflowId?.let { it !in ids } == true) null else
                         workflowJson("packageName" to target, "count" to config.selectedWorkflowIds.size)
                 }
-                workflowJson("workflows" to JSONArray(summaries), "queues" to JSONArray(queues))
+                val maaStore = MaaResourcePackageStore(app.filesDir)
+                val maaSummaries = maaStore.list().many().filterIsInstance<JSONObject>().mapNotNull { item ->
+                    val id = item.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    runCatching {
+                        val state = maaStore.state(id)
+                        val targetPkg = state.optString("packageName")
+                        if (targetPkg.isBlank() || (pkg != null && pkg != targetPkg)) return@runCatching null
+                        val policy = AutomationFallbackPolicy.fromJson(state.optJSONObject("fallback"))
+                        if (!policy.harnessCallable) return@runCatching null
+                        requireWorkflowAccess(app, targetPkg)
+                        val selected = state.namesOf("selected")
+                        val ordered = state.namesOf("order").filter { it in selected }
+                        workflowJson(
+                            "packageId" to id,
+                            "title" to item.optString("title", id),
+                            "version" to item.optString("version"),
+                            "packageName" to targetPkg,
+                            "taskCount" to item.optInt("taskCount", ordered.size),
+                            "selectedTasks" to JSONArray(ordered),
+                        )
+                    }.getOrNull()
+                }
+                workflowJson(
+                    "workflows" to JSONArray(summaries),
+                    "queues" to JSONArray(queues),
+                    "maaPackages" to JSONArray(maaSummaries),
+                )
             }
             "run" -> {
                 val f = fields("workflowId", "showOverlay")
@@ -40,11 +66,28 @@ internal object WorkflowDeviceCommands {
                 val f = fields("packageName", "showOverlay")
                 AutomationWorkflowRunner.startQueue(app, f.string("packageName", 1, 160), f.boolean("showOverlay", false), external = true)
             }
+            "runMaa" -> {
+                val f = fields("packageId", "task", "showOverlay")
+                MaaAutomationRunner.startExternal(
+                    app,
+                    f.identifier("packageId"),
+                    f.stringOrNull("task", 1, 200),
+                    f.boolean("showOverlay", false),
+                )
+            }
             "status", "stop" -> {
                 fields()
-                AutomationWorkflowRunner.externalState(stop = op == "stop")
+                when {
+                    MaaAutomationRunner.isRunning() -> MaaAutomationRunner.externalState(stop = op == "stop")
+                    AutomationWorkflowRunner.isRunning() -> AutomationWorkflowRunner.externalState(stop = op == "stop")
+                    MaaAutomationRunner.hasExternalState() -> MaaAutomationRunner.externalState(stop = op == "stop")
+                    else -> AutomationWorkflowRunner.externalState(stop = op == "stop")
+                }
             }
-            "claimDraft" -> { fields(); AutomationWorkflowRunner.claimRecovery() ?: WorkflowDraftRelay.claim(app) }
+            "claimDraft" -> {
+                fields()
+                AutomationWorkflowRunner.claimRecovery() ?: MaaAutomationRunner.claimRecovery() ?: WorkflowDraftRelay.claim(app)
+            }
             "draftDelivery" -> {
                 val f = fields("id", "accepted")
                 WorkflowDraftRelay.delivered(f.identifier("id"), f.boolean("accepted", false))

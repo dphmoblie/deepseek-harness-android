@@ -10,8 +10,7 @@ import {
   assertPackageName,
   assertPatchAction,
   assertWorkflowRevision,
-  optionalWorkflowFlag,
-  workflowCanvasSize,
+  optionalWorkflowFlag, workflowCanvasSize,
   validateAppQueue,
   validateCanvasStep,
   validateStaticFrame,
@@ -42,7 +41,27 @@ import {
   type StartVirtualScreenRecordingOptions,
   type StopVirtualScreenRecordingOptions,
 } from './workflows'
-import { assertAutomationSurfaceHost, type AutomationSurfaceHost } from './automationMonitor'
+import type {
+  MaaFallbackPolicy,
+  MaaLaunchResult,
+  MaaPackageDetail,
+  MaaPackageState,
+  MaaPackageSummary,
+  MaaRunState,
+  MaaSurfaceHost,
+  MultiAppBatchItemInput,
+  MultiAppPreflightReport,
+  VirtualScreenConflict,
+} from './maa'
+import {
+  assertMaaFailureIndex,
+  assertMaaRunId,
+  maaRunHistoryLimit,
+  maaRunHistoryPackageId,
+  validateMaaFailureFrame,
+  validateMaaRunHistory,
+  validateMaaRunHistoryList,
+} from './maa'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import type { PluginListenerHandle } from '@capacitor/core'
 import { validateSyncedTheme } from '../adaptiveAccent'
@@ -215,7 +234,7 @@ interface NativeRuntimePlugin {
   managePlugins(options: PluginRequest): Promise<PluginCatalog>
   setAppLanguage(options: { language: Language }): Promise<void>
   /** 读回原生保存的应用语言；`configured` 区分「选过」与「回落值」。 */
-  getAppLanguage(): Promise<{ language: string, configured: boolean }>
+  getAppLanguage(): Promise<{ language: string, configured: boolean, nativeTermsVersion?: number }>
   /** 退出应用（结束并移除当前任务），用于首次免责条款不同意退出。 */
   exitApp(): Promise<void>
   /** 同步主题模式给原生，由原生把它落到状态栏（登记册 5.4）。 */
@@ -330,7 +349,25 @@ interface NativeRuntimePlugin {
   stopAutomationWorkflow(): Promise<unknown>
   /** 读取工作流执行实时状态。 */
   getAutomationWorkflowRunState(): Promise<unknown>
-  setVirtualScreenSurfaceHost(options: { host: AutomationSurfaceHost }): Promise<{ host: AutomationSurfaceHost; pauseInlinePreview: boolean; overlayVisible: boolean }>
+  listMaaPackages(): Promise<{ packages: MaaPackageSummary[] }>
+  getMaaPackageDetail(options: { packageId: string; task?: string; state?: MaaPackageState }): Promise<MaaPackageDetail>
+  saveMaaPackageState(options: { packageId: string; state?: MaaPackageState; reset?: boolean }): Promise<MaaPackageSummary>
+  deleteMaaPackage(options: { packageId: string }): Promise<{ deleted: boolean }>
+  importMaaPackageZip(options: { zipBase64: string }): Promise<MaaPackageSummary>
+  importMaaPackageInbox(): Promise<MaaPackageSummary>
+  runMaaTask(options: { packageId: string; task?: string; mode: 'single_task' | 'single_app'; showOverlay?: boolean; forceSwitch?: boolean; recoverySessionId?: string }): Promise<MaaLaunchResult>
+  preflightMultiAppBatch(options: { items: MultiAppBatchItemInput[] }): Promise<MultiAppPreflightReport>
+  runMultiAppBatch(options: { items: MultiAppBatchItemInput[]; policy?: MaaFallbackPolicy; showOverlay?: boolean; recoverySessionId?: string }): Promise<MaaLaunchResult>
+  pauseMaaAutomation(): Promise<MaaRunState>
+  resumeMaaAutomation(): Promise<MaaRunState>
+  stopMaaAutomation(): Promise<MaaRunState>
+  skipMaaAutomation(): Promise<MaaRunState>
+  getMaaRunState(): Promise<MaaRunState>
+  listMaaRunHistory(options: { packageId?: string; limit?: number }): Promise<unknown>
+  getMaaRunHistory(options: { runId: string; limit?: number }): Promise<unknown>
+  getMaaFailureFrame(options: { runId: string; index: number }): Promise<unknown>
+  setVirtualScreenSurfaceHost(options: { host: MaaSurfaceHost }): Promise<{ host: MaaSurfaceHost; pauseInlinePreview: boolean; overlayVisible: boolean }>
+  checkVirtualScreenConflict(options: { packageName: string }): Promise<{ conflict: VirtualScreenConflict | null }>
   /** 读某个包已保存的自动化规则（只读，不打开任何东西）；包名必填。 */
   getAccessibilityAutomationRules(options: { packageName: string }): Promise<unknown>
   /** 读一条规则的全文（选择器与动作参数），给编辑表单预填；只读，白名单外的包也读得出。 */
@@ -636,6 +673,8 @@ function createNativeBridge(): RuntimeBridge {
       // 桥上的值一律当不可信输入：非法语言按「没选过」处理，让门禁照常询问。
       language: isLanguage(value.language) ? value.language : 'zh-CN',
       configured: value.configured === true,
+      ...(value.configured === true && isLanguage(value.language) && Number.isSafeInteger(value.nativeTermsVersion)
+        ? { nativeTermsVersion: value.nativeTermsVersion } : {}),
     })),
     exitApp: () => NativeRuntime.exitApp(),
     setAppTheme: mode => {
@@ -875,7 +914,49 @@ function createNativeBridge(): RuntimeBridge {
     resumeAutomationWorkflow: () => NativeRuntime.resumeAutomationWorkflow().then(validateAutomationWorkflowRunState),
     stopAutomationWorkflow: () => NativeRuntime.stopAutomationWorkflow().then(validateAutomationWorkflowRunState),
     getAutomationWorkflowRunState: () => NativeRuntime.getAutomationWorkflowRunState().then(validateAutomationWorkflowRunState),
-    setVirtualScreenSurfaceHost: options => NativeRuntime.setVirtualScreenSurfaceHost({ host: assertAutomationSurfaceHost(options.host) }),
+  listMaaPackages: () => NativeRuntime.listMaaPackages(),
+  getMaaPackageDetail: options => NativeRuntime.getMaaPackageDetail(options),
+  saveMaaPackageState: options => NativeRuntime.saveMaaPackageState(options),
+  deleteMaaPackage: options => NativeRuntime.deleteMaaPackage(options),
+  importMaaPackageZip: options => NativeRuntime.importMaaPackageZip(options),
+  importMaaPackageInbox: () => NativeRuntime.importMaaPackageInbox(),
+  runMaaTask: options => NativeRuntime.runMaaTask(options),
+  preflightMultiAppBatch: options => NativeRuntime.preflightMultiAppBatch(options),
+  runMultiAppBatch: options => NativeRuntime.runMultiAppBatch(options),
+  pauseMaaAutomation: () => NativeRuntime.pauseMaaAutomation(),
+  resumeMaaAutomation: () => NativeRuntime.resumeMaaAutomation(),
+  stopMaaAutomation: () => NativeRuntime.stopMaaAutomation(),
+  skipMaaAutomation: () => NativeRuntime.skipMaaAutomation(),
+  getMaaRunState: () => NativeRuntime.getMaaRunState(),
+  listMaaRunHistory: options => Promise.resolve()
+    .then(() => {
+      // 只带校验过的可选字段：空白 packageId 视作不过滤，省略 limit 用原生默认值。
+      const packageId = maaRunHistoryPackageId(options?.packageId)
+      const limit = maaRunHistoryLimit(options?.limit, 200)
+      return {
+        ...(packageId === undefined ? {} : { packageId }),
+        ...(limit === undefined ? {} : { limit }),
+      }
+    })
+    .then(payload => NativeRuntime.listMaaRunHistory(payload))
+    .then(validateMaaRunHistoryList),
+  getMaaRunHistory: (options: { runId: string; limit?: number }) => Promise.resolve()
+    .then(() => {
+      const runId = assertMaaRunId(options?.runId)
+      const limit = maaRunHistoryLimit(options?.limit, 20_000)
+      return { runId, ...(limit === undefined ? {} : { limit }) }
+    })
+    .then(payload => NativeRuntime.getMaaRunHistory(payload))
+    .then(validateMaaRunHistory),
+  getMaaFailureFrame: (options: { runId: string; index: number }) => Promise.resolve()
+    .then(() => ({
+      runId: assertMaaRunId(options?.runId),
+      index: assertMaaFailureIndex(options?.index),
+    }))
+    .then(payload => NativeRuntime.getMaaFailureFrame(payload)
+      .then(frame => validateMaaFailureFrame(frame, payload.runId, payload.index))),
+  setVirtualScreenSurfaceHost: options => NativeRuntime.setVirtualScreenSurfaceHost(options),
+  checkVirtualScreenConflict: options => NativeRuntime.checkVirtualScreenConflict(options),
     // 规则：只读某个包已保存的规则；包名必填且先按同一套格式自检（不提供「省略即前台包」的兜底）。
     getAccessibilityAutomationRules: packageName => Promise.resolve()
       .then(() => ({ packageName: assertAccessibilityPackageName(packageName) }))

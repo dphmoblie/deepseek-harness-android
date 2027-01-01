@@ -170,6 +170,22 @@ describe('旧 WebView 的 CSS 兼容兜底', () => {
     expect(missing).toEqual([])
   })
 
+  it('缺 dvh 的旧 WebView 里，免责条款弹窗自身滚动而不依赖嵌套 flex 滚动', () => {
+    const css = readFileSync(join(ROOT, 'styles.css'), 'utf8')
+    /*
+     * 旧内核不一定会把「只设 max-height 的列向 flex 容器」的约束传给正文项：
+     * 正文按内容撑高后被 overflow:hidden 裁掉，勾选框和按钮落到视口外。
+     * 这里钉住旧内核的退化路径——弹窗自己成为滚动容器、正文不再嵌套滚动，
+     * 否则修复会被下一次样式整理悄悄删掉。
+     */
+    expect(css).toMatch(
+      /@supports not \(height: 100dvh\)\s*\{\s*\.app-disclaimer-dialog\s*\{[^}]*display:\s*block;[^}]*overflow-y:\s*auto;/u,
+    )
+    expect(css).toMatch(
+      /@supports not \(height: 100dvh\)\s*\{[\s\S]*?\.app-disclaimer-body\s*\{[^}]*flex:\s*none;[^}]*min-height:\s*auto;[^}]*overflow-y:\s*visible;/u,
+    )
+  })
+
   it('样式里不直接使用 :has()：旧 WebView 会丢掉整条规则', () => {
     const offenders: string[] = []
     for (const file of files) {

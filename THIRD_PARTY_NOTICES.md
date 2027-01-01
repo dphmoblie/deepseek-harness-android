@@ -30,6 +30,7 @@ PRoot, and Operit runtime materials.
 | ESLint | Source linting | MIT |
 | Kotlin | Android implementation language and runtime | Apache-2.0 |
 | AndroidX | Android application support libraries | Apache-2.0 |
+| AndroidLiquidGlass / Backdrop (`io.github.kyant0:backdrop` 1.0.4) | 原生启动器液态玻璃与实时背景折射 | Apache-2.0 |
 | Apache Commons Compress / IO | Rootfs archive handling | Apache-2.0 |
 | SnakeYAML Engine | Bounded parsing of Harness credential-presence metadata | Apache-2.0 |
 | OkHttp | Digest-pinned HTTPS downloads | Apache-2.0 |

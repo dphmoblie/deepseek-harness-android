@@ -25,7 +25,12 @@ test('Android CI workflow keeps concurrency, early parallel checks and release-s
 
   // PR/push 复用确定的 PRoot 产物缓存；手动发布强制现编。
   assert.match(workflow, /if: github\.event_name != 'workflow_dispatch'[\s\S]{0,300}hashFiles\('scripts\/ci-build-proot-runners\.sh'\)/u)
-  assert.match(workflow, /key: rootfs-inputs-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-04207713-2887a787-d3b6805d/u)
+  // 精简包、固定摘要和缓存键须配套，不能复用旧的完整包缓存。
+  const pythonSha = '82d8a025b43c9127d47490a7070aa5d8bfede2d1deb5161c0f4c2355396f9e5d'
+  assert.ok(workflow.includes('cpython-3.13.5%2B20250712-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz'))
+  assert.ok(workflow.includes(`PY_SHA="${pythonSha}"`))
+  assert.ok(workflow.includes(`key: rootfs-inputs-\${{ runner.os }}-\${{ runner.arch }}-04207713-2887a787-${pythonSha.slice(0, 8)}`))
+  assert.ok(workflow.includes('/tmp/toolchain/python/bin/python3 -I -B scripts/mobile-file-publication.selfcheck.py'))
   assert.match(workflow, /key: android-sdk-\$\{\{ runner\.os \}\}-p35-bt35\.0\.0-cmake3\.22\.1-ndk27\.1\.12297006/u)
   assert.doesNotMatch(workflow, /\n          echo "=== bundle step output ==="\n          cat \/tmp\/bundle\.log/u)
 })

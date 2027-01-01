@@ -2,7 +2,7 @@ name: Android CI (build + verify)
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/kt-native-frontend']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -204,9 +204,6 @@ jobs:
           pnpm audit --prod --audit-level=high
           pnpm --dir scripts/runtime-profile audit --prod --audit-level=high
 
-      - name: Capacitor sync
-        run: pnpm run android:sync
-
       - name: Download PRoot runners (built by the toolchain job)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -223,7 +220,7 @@ jobs:
           path: /tmp/embedded-runtime
 
       - name: Embed bundled runtime for debug (PR)
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        if: github.event_name == 'pull_request' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref != 'refs/heads/main')
         run: |
           set -euo pipefail
           install -Dm644 /tmp/embedded-runtime/rootfs.bundle android/app/src/main/assets/runtime/rootfs.bundle
@@ -305,7 +302,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk /tmp/release-apks/app-offline-release.apk
 
       - name: Build unsigned debug APK + lint + unit tests + instrumented test APK (PR)
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        if: github.event_name == 'pull_request' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref != 'refs/heads/main')
         working-directory: android
         run: ./gradlew assembleDebug lintDebug lintRelease testDebugUnitTest assembleDebugAndroidTest --no-daemon
 
@@ -322,7 +319,7 @@ jobs:
           python3 scripts/verify-bundle.py --apk /tmp/release-apks/app-offline-release.apk
 
       - name: Verify the unsigned debug APK bundled runtime integrity (PR)
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        if: github.event_name == 'pull_request' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref != 'refs/heads/main')
         run: python3 scripts/verify-bundle.py --apk android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload the launcher and offline APKs
@@ -334,7 +331,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload unsigned debug APK (PR)
-        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')
+        if: github.event_name == 'pull_request' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref != 'refs/heads/main')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dsh-harness-android-debug-pr
@@ -511,7 +508,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/rootfs-inputs
-          key: rootfs-inputs-${{ runner.os }}-${{ runner.arch }}-04207713-2887a787-d3b6805d
+          key: rootfs-inputs-${{ runner.os }}-${{ runner.arch }}-04207713-2887a787-82d8a025
 
       - name: Download pinned rootfs inputs
         run: |
@@ -551,14 +548,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/toolchain/bin /tmp/toolchain/python /tmp/rootfs-inputs
-          # python-build-standalone（aarch64，自包含；版本号以 20250712 release 实资产为准）
-          PY_SHA="d3b6805d8a12610d45917aa5cac69f53f8dd1ee3faef86fc8d2d1488825edd9a"
+          # 使用同版 ARM64 官方去调试信息包；缓存命中和重新下载后均须校验摘要。
+          PY_SHA="82d8a025b43c9127d47490a7070aa5d8bfede2d1deb5161c0f4c2355396f9e5d"
           if ! echo "${PY_SHA}  /tmp/rootfs-inputs/py.tgz" | sha256sum -c - >/dev/null 2>&1; then
-            curl -fL --retry 3 -o /tmp/rootfs-inputs/py.tgz https://github.com/astral-sh/python-build-standalone/releases/download/20250712/cpython-3.13.5%2B20250712-aarch64-unknown-linux-gnu-install_only.tar.gz
+            curl -fL --retry 3 -o /tmp/rootfs-inputs/py.tgz https://github.com/astral-sh/python-build-standalone/releases/download/20250712/cpython-3.13.5%2B20250712-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz
           fi
           echo "${PY_SHA}  /tmp/rootfs-inputs/py.tgz" | sha256sum -c -
           cp /tmp/rootfs-inputs/py.tgz /tmp/py.tgz
           tar -xzf /tmp/py.tgz -C /tmp/toolchain/python --strip-components=1
+          # 用将要打包的解释器验证会话、附件和新文件落盘，不向运行盘写入字节码缓存。
+          /tmp/toolchain/python/bin/python3 -I -B scripts/mobile-file-publication.selfcheck.py
           # 从 runner（ubuntu-24.04-arm，与 rootfs 同发行版）取工具：
           # busybox-static 为静态链接；jq/unzip 动态依赖（glibc/libm 等）rootfs 已含
           sudo apt-get update -qq
@@ -1331,9 +1330,6 @@ jobs:
       - name: Install runtime workspace dependencies for APK license assets
         run: pnpm --dir scripts/runtime-profile install --frozen-lockfile --ignore-scripts
 
-      - name: 构建并同步外壳
-        run: pnpm run android:sync
-
       - name: Set up JDK (pinned by README)
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.7.1
         with:
@@ -1398,7 +1394,7 @@ jobs:
           working-directory: android
           script: >-
             ./gradlew :app:connectedDebugAndroidTest -PdshWebViewSmoke=true
-            -Pandroid.testInstrumentationRunnerArguments.class=io.deepseekharness.mobile.LegacyWebViewCompatTest,io.deepseekharness.mobile.runtime.ManagedFilesTest${{ matrix.api == 29 && ',io.deepseekharness.mobile.runtime.MailboxDirectoryExchangeTest,io.deepseekharness.mobile.runtime.RuntimeMaintenanceRecoveryInstrumentedTest,io.deepseekharness.mobile.runtime.RuntimeTerminalPluginBackupInstrumentedTest' || '' }}
+            -Pandroid.testInstrumentationRunnerArguments.class=io.deepseekharness.mobile.launcher.NativeEntryTest,io.deepseekharness.mobile.launcher.NativeDisclaimerViewTest,io.deepseekharness.mobile.LegacyWebViewCompatTest,io.deepseekharness.mobile.runtime.ManagedFilesTest${{ matrix.api == 29 && ',io.deepseekharness.mobile.runtime.MailboxDirectoryExchangeTest,io.deepseekharness.mobile.runtime.RuntimeMaintenanceRecoveryInstrumentedTest,io.deepseekharness.mobile.runtime.RuntimeTerminalPluginBackupInstrumentedTest' || '' }}
 
       - name: Upload instrumented test reports
         if: failure()

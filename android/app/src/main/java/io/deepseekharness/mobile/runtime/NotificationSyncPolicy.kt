@@ -50,6 +50,7 @@ internal object ActiveTaskNotificationSyncPolicy {
         val activeCount: Int,
         val startedAtMs: Long,
         val localeTag: String,
+        val stepHint: String = "",
     )
 
     sealed interface ActiveTaskDecision {

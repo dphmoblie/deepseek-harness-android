@@ -235,4 +235,6 @@
     <string name="virtual_screen_pip">画中画</string>
     <string name="virtual_screen_pip_unavailable">当前设备或状态不支持画中画</string>
     <string name="virtual_screen_touch_locked_toast">自动化运行中，请先暂停再手动操作</string>
+    <string name="renderer_unavailable">应用内浏览器不可用，请在首页选择外部浏览器打开。</string>
+    <string name="browser_picker_title">选择浏览器</string>
 </resources>

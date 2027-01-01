@@ -187,9 +187,18 @@ class HarnessActivity : AppCompatActivity() {
             finish()
             return
         }
-        // 通知回到同一运行周期时保留页面；新运行周期即使没有跳转 extra 也必须重绑。
-        if (resetToHome || nextSessionId != null || access != boundAccess ||
-            !AppAuthenticationState.ownsHarnessAccess(authenticationOwner)
+        // 通知或首页回到同一运行周期时若页面健康则直接复用活跃 WebView，避免 2~3 秒整页重载；
+        // 新运行周期、指定会话、显式重置或页面曾加载失败时重新绑定并加载。
+        val pageHealthy = !pageFailureHandled && webView.url?.let { currentUrl ->
+            runCatching { ::allowedOrigin.isInitialized && allowedOrigin.allows(Uri.parse(currentUrl)) }.getOrDefault(false)
+        } == true
+        if (HarnessReopenPolicy.shouldReloadOnNewIntent(
+                resetToHome = resetToHome,
+                nextSessionId = nextSessionId,
+                sameAccess = access == boundAccess,
+                ownsAccess = AppAuthenticationState.ownsHarnessAccess(authenticationOwner),
+                pageHealthy = pageHealthy,
+            )
         ) {
             bindHarnessAccess(access, nextSessionId.takeUnless { resetToHome }, clearHistory = resetToHome,
                 openedAt = intent.getLongExtra(EXTRA_OPENED_AT, -1L))
@@ -220,17 +229,34 @@ class HarnessActivity : AppCompatActivity() {
             finish()
             return
         }
+        // 通知和悬浮窗也能进入这里；在布局创建 WebView 之前复核当前提供程序。
+        if (!io.deepseekharness.mobile.runtime.renderer.EmbeddedRenderer.supports(access)) {
+            Toast.makeText(this, R.string.renderer_unavailable, Toast.LENGTH_LONG).show()
+            returnToMainActivity()
+            finish()
+            return
+        }
         val runtimeStore = RuntimeStore(this)
         if (runtimeStore.keepScreenAwake()) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
 
-        setContentView(R.layout.activity_harness)
+        try {
+            setContentView(R.layout.activity_harness)
+        } catch (_: android.view.InflateException) {
+            // 提供程序可能在检查和初始化之间被停用，不自动把会话交给外部应用。
+            Toast.makeText(this, R.string.renderer_unavailable, Toast.LENGTH_LONG).show()
+            returnToMainActivity()
+            finish()
+            return
+        }
         AppWindowInsets.apply(this)
         // 会话页让出整条工具栏空间，返回交给系统手势与返回键。
         applyNativeChrome()
 
         webView = findViewById(R.id.harness_web_view)
+        // 真实 WebView 创建完成后再释放预热视图，保证 Chromium 渲染进程不断裂复用。
+        HarnessWebViewWarmup.onHarnessWebViewAttached()
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -414,14 +440,15 @@ class HarnessActivity : AppCompatActivity() {
             setAcceptThirdPartyCookies(webView, false)
         }
         // 每轮绑定单独持有 gate；上一轮迟到的 Cookie 回调不能触发新一轮导航。
+        val initialHeaders = HarnessBasicAuthHeader.headers(access.username, access.password)
         cookies.setCookie(HarnessSessionCookie.origin(origin.port), cookie) { accepted ->
-            pageRetryHandler.post {
+            val dispatch = Runnable {
                 if (isFinishing || isDestroyed || pageLoadGate !== gate ||
                     !AppAuthenticationState.ownsHarnessAccess(authenticationOwner)
-                ) return@post
+                ) return@Runnable
                 when (gate.onCookieStored(accepted)) {
-                    // 回调成功时会话 Cookie 已可用于请求，页面加载无需等待磁盘写入。
-                    CookieLoadDecision.LOAD -> webView.loadUrl(entryUrl)
+                    // 回调成功时会话 Cookie 已可用于请求；首帧主文档预带已校验回环源的 Basic 头，省去一次 401 挑战往返。
+                    CookieLoadDecision.LOAD -> webView.loadUrl(entryUrl, initialHeaders)
                     CookieLoadDecision.REJECT -> {
                         Toast.makeText(this, R.string.harness_session_failed, Toast.LENGTH_SHORT).show()
                         returnToMainActivity()
@@ -429,6 +456,8 @@ class HarnessActivity : AppCompatActivity() {
                     CookieLoadDecision.IGNORE -> Unit
                 }
             }
+            if (Looper.myLooper() == Looper.getMainLooper()) dispatch.run()
+            else pageRetryHandler.post(dispatch)
         }
     }
 
@@ -497,6 +526,7 @@ class HarnessActivity : AppCompatActivity() {
             webView.webViewClient = WebViewClient()
             webView.removeAllViews()
             webView.destroy()
+            HarnessWebViewWarmup.onHarnessWebViewDetached()
         }
         closeAuthorizationPopup()
         pageRetryHandler.removeCallbacksAndMessages(null)
@@ -513,7 +543,7 @@ class HarnessActivity : AppCompatActivity() {
             ) { cookieManager.flush() }
         }
         // 与 onCreate 相同：磁盘清理放后台，不占用销毁链路的主线程时间。
-        clearHttpAuthCredentialsAsync()
+        if (::webView.isInitialized) clearHttpAuthCredentialsAsync()
         super.onDestroy()
     }
 
@@ -824,8 +854,11 @@ class HarnessActivity : AppCompatActivity() {
             val delay = 300L * pageRetryCount
             pageRetryHandler.postDelayed({
                 if (isFinishing || isDestroyed || !::webView.isInitialized) return@postDelayed
+                val retryUrl = entryUrlForRetry ?: return@postDelayed
                 webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
-                webView.loadUrl(entryUrlForRetry ?: return@postDelayed)
+                val current = boundAccess
+                if (current != null) webView.loadUrl(retryUrl, HarnessBasicAuthHeader.headers(current.username, current.password))
+                else webView.loadUrl(retryUrl)
             }, delay)
             Toast.makeText(this, "页面连接中断，正在重试（${pageRetryCount}/2）", Toast.LENGTH_SHORT).show()
             return
@@ -1098,6 +1131,28 @@ internal fun isDeepSeekAuthorizationNavigation(raw: String, method: String, isMa
     isMainFrame && method == "GET" && isDeepSeekAuthorizationUrl(raw)
 
 /** JVM-only form kept separate so the allowlist can be tested without Android WebView classes. */
+/** 决定同一任务栈中的 HarnessActivity 收到 onNewIntent 时是否需要重载页面。 */
+internal object HarnessReopenPolicy {
+    fun shouldReloadOnNewIntent(
+        resetToHome: Boolean,
+        nextSessionId: String?,
+        sameAccess: Boolean,
+        ownsAccess: Boolean,
+        pageHealthy: Boolean,
+    ): Boolean = resetToHome || nextSessionId != null || !sameAccess || !ownsAccess || !pageHealthy
+}
+
+/** 仅用于已通过 Origin 校验的本机回环首帧导航请求，省去主文档首次 401 Basic Auth 挑战往返。 */
+internal object HarnessBasicAuthHeader {
+    fun encode(username: String, password: String): String {
+        val raw = "$username:$password".toByteArray(Charsets.US_ASCII)
+        return "Basic " + java.util.Base64.getEncoder().encodeToString(raw)
+    }
+
+    fun headers(username: String, password: String): Map<String, String> =
+        mapOf("Authorization" to encode(username, password))
+}
+
 internal fun isDeepSeekAuthorizationUrl(raw: String): Boolean {
     if (raw.length > 8192 || raw.any { it.isISOControl() || it == '\\' }) return false
     return try {

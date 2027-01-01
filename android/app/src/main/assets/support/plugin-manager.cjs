@@ -409,8 +409,96 @@ function gitAvailability() {
   return probe.status === 0 ? 'available' : 'unverified'
 }
 
+/**
+ * 插件实验版：按设备号和文件号分组，四个受管目录一起核对，不能按内容去重。
+ * 只在新包内部重建硬链接，旧版必须能独立回滚。此时尚未写事务日志，出错由安装事务丢弃暂存区。
+ */
+function createDataSnapshot(installed, destination) {
+  const groups = new Map()
+  const unsafe = () => fail('PLUGIN_DATA_UNSAFE')
+  const identity = stats => `${stats.dev}:${stats.ino}`
+  const stat = file => fs.lstatSync(file, { bigint: true })
+  const checkPath = (base, file) => {
+    const parent = path.dirname(file)
+    if (!within(base, parent) || fs.realpathSync(parent) !== parent) unsafe()
+  }
+  if (within(installed, destination) || within(destination, installed) || fs.realpathSync(destination) !== destination) unsafe()
+
+  function queue(from, to, stats) {
+    if (stats.nlink < 1n || stats.ino === 0n) unsafe()
+    const key = identity(stats)
+    if (!groups.has(key)) groups.set(key, { stats, entries: [] })
+    const group = groups.get(key)
+    group.entries.push({ from, to })
+  }
+
+  function verifySource(actual, expected) {
+    if (!actual.isFile() || identity(actual) !== identity(expected) || actual.nlink !== expected.nlink ||
+        actual.size !== expected.size || actual.ctimeNs !== expected.ctimeNs) unsafe()
+  }
+
+  // 从已核对的描述符有界读取，独占新建快照，不就地写入新包自带的默认文件。
+  function copyFirst(from, temporary, expected) {
+    const fd = fs.openSync(from, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0))
+    try {
+      verifySource(fs.fstatSync(fd, { bigint: true }), expected)
+      const contents = Buffer.alloc(Number(expected.size))
+      for (let offset = 0; offset < contents.length;) {
+        const count = fs.readSync(fd, contents, offset, contents.length - offset)
+        if (!count) unsafe()
+        offset += count
+      }
+      verifySource(fs.fstatSync(fd, { bigint: true }), expected)
+      fs.writeFileSync(temporary, contents, { flag: 'wx', mode: 0o600 })
+    } finally { fs.closeSync(fd) }
+  }
+
+  function commit() {
+    // 只要还有名字落在受管目录之外，就不能完整搬运整组，也不能读取该组的内容。
+    for (const { stats, entries } of groups.values()) if (BigInt(entries.length) !== stats.nlink) unsafe()
+    for (const group of groups.values()) {
+      const { stats, entries } = group
+      const first = entries[0].to
+      for (const { from, to } of entries) {
+        checkPath(installed, from)
+        checkPath(destination, to)
+        verifySource(stat(from), stats)
+        const target = fs.lstatSync(to, { throwIfNoEntry: false })
+        if (target && (!target.isFile() || target.nlink !== 1)) unsafe()
+        const temporary = path.join(path.dirname(to), '.snapshot-' + crypto.randomUUID())
+        if (to === first) {
+          copyFirst(from, temporary, stats)
+          const fresh = stat(temporary)
+          if (!fresh.isFile() || fresh.nlink !== 1n || fresh.size !== stats.size || identity(fresh) === identity(stats)) unsafe()
+          group.newKey = identity(fresh)
+        } else {
+          checkPath(destination, first)
+          if (identity(stat(first)) !== group.newKey) unsafe()
+          try { fs.linkSync(first, temporary) } catch (error) {
+            if (['EACCES', 'EPERM', 'EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EMLINK', 'ENOSYS'].includes(error.code)) {
+              fail('PLUGIN_DATA_HARDLINK_UNSUPPORTED')
+            }
+            unsafe()
+          }
+        }
+        fs.renameSync(temporary, to)
+      }
+    }
+    for (const { stats, entries, newKey } of groups.values()) {
+      for (const { from, to } of entries) {
+        checkPath(installed, from)
+        checkPath(destination, to)
+        verifySource(stat(from), stats)
+        const fresh = stat(to)
+        if (!fresh.isFile() || identity(fresh) !== newKey || fresh.nlink !== stats.nlink || fresh.size !== stats.size) unsafe()
+      }
+    }
+  }
+  return { queue, commit }
+}
+
 // 管理器只解析包清单，不导入插件，不启动 Harness；插件启动失败时仍可恢复配置。
-function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
+function createManager(rootDirectory, installPackage, parseYaml, probeGit, { preserveHardlinks = false, storeOptions } = {}) {
   const root = fs.realpathSync(rootDirectory)
   const profile = path.join(root, 'root/.dsh/profiles/web/package.json')
   const home = path.join(root, 'root/.dsh-mobile/plugin-manager')
@@ -633,7 +721,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
   // -------------------------------------------------------------------------
 
   /** 单个数据目录内部递归复制；`summary` 累计文件数与字节数。 */
-  function copyDataTree(source, target, summary, depth) {
+  function copyDataTree(source, target, summary, depth, snapshot) {
     if (depth > DATA_MAX_DEPTH) fail('PLUGIN_DATA_UNSAFE')
     let items
     try { items = fs.readdirSync(source, { withFileTypes: true }) } catch { fail('PLUGIN_DATA_UNSAFE') }
@@ -644,29 +732,39 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
       const from = path.join(source, item.name)
       const to = path.join(target, item.name)
       let stats
-      try { stats = fs.lstatSync(from) } catch { fail('PLUGIN_DATA_UNSAFE') }
-      if (stats.isSymbolicLink()) fail('PLUGIN_DATA_UNSAFE')
-      if (stats.isDirectory()) { copyDataTree(from, to, summary, depth + 1); continue }
+      try { stats = fs.lstatSync(from, { bigint: !!snapshot }) } catch { fail('PLUGIN_DATA_UNSAFE') }
+      if (stats.isSymbolicLink() || (snapshot && item.isSymbolicLink())) fail('PLUGIN_DATA_UNSAFE')
+      if (stats.isDirectory()) { copyDataTree(from, to, summary, depth + 1, snapshot); continue }
       if (!stats.isFile()) fail('PLUGIN_DATA_UNSAFE')
-      if (summary.files >= DATA_MAX_FILES || summary.bytes + stats.size > DATA_MAX_BYTES) fail('PLUGIN_DATA_TOO_LARGE')
-      if (exists(to) && fs.lstatSync(to).isSymbolicLink()) fail('PLUGIN_DATA_UNSAFE')
-      try { fs.copyFileSync(from, to) } catch { fail('PLUGIN_DATA_UNSAFE') }
+      const bytes = Number(stats.size)
+      if (summary.files >= DATA_MAX_FILES || bytes < 0 || summary.bytes + bytes > DATA_MAX_BYTES) fail('PLUGIN_DATA_TOO_LARGE')
+      if (snapshot) snapshot.queue(from, to, stats)
+      else {
+        if (exists(to) && fs.lstatSync(to).isSymbolicLink()) fail('PLUGIN_DATA_UNSAFE')
+        try { fs.copyFileSync(from, to) } catch { fail('PLUGIN_DATA_UNSAFE') }
+      }
       summary.files += 1
-      summary.bytes += stats.size
+      summary.bytes += bytes
     }
   }
   /** 把 [id] 当前安装版本的数据目录搬到 [destination]（新版本的包目录）。 */
-  function preservePluginData(id, destination) {
+  function preservePluginData(id, destination, installed = resolvePackage(id)) {
     const summary = { directories: 0, files: 0, bytes: 0 }
-    const installed = resolvePackage(id)
     if (installed === null || !within(root, installed)) return summary
-    for (const name of DATA_DIRECTORIES) {
-      const source = path.join(installed, name)
-      if (!exists(source)) continue
-      if (fs.lstatSync(source).isSymbolicLink()) fail('PLUGIN_DATA_UNSAFE')
-      if (!fs.lstatSync(source).isDirectory()) continue
-      summary.directories += 1
-      copyDataTree(source, path.join(destination, name), summary, 0)
+    try {
+      const snapshot = preserveHardlinks ? createDataSnapshot(installed, destination) : null
+      for (const name of DATA_DIRECTORIES) {
+        const source = path.join(installed, name)
+        if (!exists(source)) continue
+        if (fs.lstatSync(source).isSymbolicLink()) fail('PLUGIN_DATA_UNSAFE')
+        if (!fs.lstatSync(source).isDirectory()) continue
+        summary.directories += 1
+        copyDataTree(source, path.join(destination, name), summary, 0, snapshot)
+      }
+      snapshot?.commit()
+    } catch (error) {
+      if (!preserveHardlinks || ['PLUGIN_DATA_TOO_LARGE', 'PLUGIN_DATA_HARDLINK_UNSUPPORTED'].includes(error.message)) throw error
+      fail('PLUGIN_DATA_UNSAFE')
     }
     return summary
   }
@@ -979,12 +1077,17 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
    * 幂等、可重复调用，失败只计数（受控错误码由 CLI 层给出，这里不抛未分类异常）。
    */
   function repair() {
+    // 切换、回退和中断恢复都走同一个入口。非当前宿主的依赖不能在修复时被改接。
+    const managed = storeCopies()
+    if (managed.length) pluginStore().sync()
+    const reserved = new Set(managed.map(row => row.transaction))
     const summary = { versions: 0, scanned: 0, linked: 0, unchanged: 0, versionMismatch: 0, failed: 0, refused: 0, plugins: 0, relinked: 0, missing: 0 }
     // 版本目录可能整个不存在（从没装过插件）：那不是失败，插件接回的判定照样要走一遍。
     let items = []
     try { items = fs.readdirSync(path.join(home, 'versions'), { withFileTypes: true }) } catch { items = [] }
     for (const item of items) {
       if (summary.versions >= REPAIR_MAX_VERSIONS) break
+      if (reserved.has(item.name)) continue
       if (!TRANSACTION_ID.test(item.name)) continue
       const directory = path.join(home, 'versions', item.name)
       let stats
@@ -1003,7 +1106,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
       for (const key of ['scanned', 'linked', 'unchanged', 'versionMismatch', 'failed', 'refused']) summary[key] += result[key]
     }
     // 运行时升级会把插件自身在 profile 里的链接一起换掉：包本体在保留区，接回去即可，不必重装。
-    const relink = relinkPreservedPlugins()
+    const relink = relinkPreservedPlugins(new Set(managed.map(row => row.id)), reserved)
     summary.plugins = relink.plugins
     summary.relinked = relink.relinked
     summary.missing = relink.missing
@@ -1030,7 +1133,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
    * 或目标位被别的有效实体占着时一律不动（`refused`），保留区里找不到副本则记 `missing`
    * （这种只能重装，不在本动作能力范围内）。整体失败只计数，不抛未分类异常。
    */
-  function relinkPreservedPlugins() {
+  function relinkPreservedPlugins(managed, reserved) {
     const summary = { plugins: 0, relinked: 0, missing: 0, failed: 0, refused: 0 }
     let names
     try { names = manifest().names } catch { return summary }
@@ -1039,6 +1142,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
     try { items = fs.readdirSync(path.join(home, 'versions'), { withFileTypes: true }) } catch { return summary }
     for (const item of items) {
       if (candidates.length >= REPAIR_MAX_VERSIONS) break
+      if (reserved.has(item.name)) continue
       if (!TRANSACTION_ID.test(item.name)) continue
       const directory = path.join(home, 'versions', item.name)
       let stats
@@ -1050,7 +1154,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
     // 每次安装/更新都是新的事务目录：可用副本按时间从新到旧找，命中的第一份就是最近一次安装。
     candidates.sort((left, right) => right.modified - left.modified)
     for (const name of names) {
-      if (protectedPackage(name) || name.startsWith(RUNTIME_SCOPE)) continue
+      if (managed.has(name) || protectedPackage(name) || name.startsWith(RUNTIME_SCOPE)) continue
       summary.plugins += 1
       let installed = false
       try { installed = resolvePackage(name) !== null } catch { installed = false }
@@ -1271,7 +1375,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
     }
     if (candidates.length === 0) return { exists: false, version: null, transaction: null, isLinked: false }
     candidates.sort((a, b) => b.modified - a.modified)
-    const best = candidates[0]
+    const best = candidates.find(item => item.directory === activeDirectory) ?? candidates[0]
     let isLinked = false
     try {
       if (activeDirectory) {
@@ -1292,7 +1396,9 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
     let items
     try { items = fs.readdirSync(versionsDir, { withFileTypes: true }) } catch { return summary }
 
-    const keepTransactions = new Set()
+    // 索引异常或事务未结时拒绝回收；绝不把其他宿主、已下载历史版本当孤儿。
+    if (exists(journal)) fail('PLUGIN_RECOVERY_FAILED')
+    const keepTransactions = new Set(storeCopies().map(row => row.transaction))
     try {
       for (const name of manifest().names) {
         const resolved = resolvePackage(name)
@@ -1510,8 +1616,29 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
     }
     return { plugins: groups }
   }
+  let store
+  function pluginStore() {
+    return store ??= require('./plugin-store.cjs').createStore({ root, home, profile, journal, modules, fallbackModules,
+      atomic, read, exists, manifest, fail, validName, protectedPackage, resolvePackage, runtimeDshVersion,
+      loadPatches, bundlePatchFiles, preservePluginData, refreshState, recoverJournal, lockQuiet,
+      linkUnresolvedRuntimeDependencies, versionDirectory, recordPrevious }, storeOptions)
+  }
+  function storeCopies() {
+    return exists(path.join(home, 'store-v1.json')) ? pluginStore().index().copies : []
+  }
+  function requireUnmanaged(id) {
+    if (storeCopies().some(row => row.id === id)) fail('PLUGIN_STORE_IN_USE', id)
+  }
+  async function manageStore(op, id, version, host, expectedActive = runtimeDshVersion()) {
+    if (runtimeDshVersion() !== expectedActive) fail('PLUGIN_STORE_STALE')
+    recover()
+    await pluginStore().action(op, id, version, host)
+    return list()
+  }
   function list() {
     const result = catalog()
+    if (exists(path.join(home, 'store-v1.json')) || exists(path.join(home, 'archives'))) result.store = pluginStore().summary()
+    else result.store = { host: runtimeDshVersion(), copies: [], downloads: [] }
     if (Buffer.byteLength(JSON.stringify(result)) > 220000) fail('PLUGIN_CONFIG_INVALID')
     return result
   }
@@ -1737,6 +1864,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
         fs.unlinkSync(entry.target)
       }
     }
+    if (transaction.store) pluginStore().restore(transaction.store)
     fs.unlinkSync(journal)
     return true
   }
@@ -1888,6 +2016,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
       validName(requested)
       if (protectedPackage(requested) || ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'].includes(requested)) fail('PLUGIN_PROTECTED')
     }
+    if (requested) requireUnmanaged(requested)
     if (spec.requireListed && !manifest().names.includes(spec.name)) fail('PLUGIN_NOT_FOUND')
     recover()
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -1913,6 +2042,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
     const id = spec.kind === 'npm'
       ? (stagedNames.includes(spec.name) ? spec.name : fail('PLUGIN_UPDATE_FAILED'))
       : deriveImportedName(stageModules, stagedNames, spec.hint)
+    requireUnmanaged(id)
     function checkNativeAddons(pkgDir) {
       try {
         const pkg = read(path.join(pkgDir, 'package.json'))
@@ -2115,6 +2245,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
    */
   function rollback(id) {
     validName(id)
+    requireUnmanaged(id)
     if (protectedPackage(id) || ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'].includes(id)) fail('PLUGIN_PROTECTED')
     if (!manifest().names.includes(id)) fail('PLUGIN_NOT_FOUND')
     recover()
@@ -2146,7 +2277,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit) {
     // 账本按事实重建：回滚后解析到的版本与事务目录都变了；来源沿用上一条（回滚不改变"当初从哪来"）。
     return { ...list(), lock: lockQuiet({ id, source: null }) }
   }
-  return { list, setEnabled, disableThirdParty, setChildEnabled, update, importPackage, rollback, recover, repair, scanRuntimeGraph, pruneVersions, checkCompatibility, checkpoint }
+  return { list, manageStore, setEnabled, disableThirdParty, setChildEnabled, update, importPackage, rollback, recover, repair, scanRuntimeGraph, pruneVersions, checkCompatibility, checkpoint }
 }
 
 module.exports = {
@@ -2174,12 +2305,17 @@ module.exports = {
     entries: GRAPH_MAX_ENTRIES,
   }),
 }
-if (require.main === module) {
+async function main() {
   try {
-    const manager = createManager('/')
-    const [operation, first, second, third] = process.argv.slice(2)
+    const args = process.argv.slice(2)
+    const preserveHardlinks = args[0] === '--snapshot-links'
+    if (preserveHardlinks) args.shift()
+    const [operation, first, second, third] = args
+    if (preserveHardlinks && !['import', 'update'].includes(operation)) fail('PLUGIN_INPUT_INVALID')
+    const manager = createManager('/', undefined, undefined, undefined, { preserveHardlinks })
     let result
     if (operation === 'list') result = manager.list()
+    else if (operation === 'store' && args.length === 6) result = await manager.manageStore(first, second, third, args[4], args[5])
     else if (operation === 'verify') result = manager.checkCompatibility()
     else if (operation === 'checkpoint') result = manager.checkpoint()
     // 状态回填只发生在 recover 里（list 保持纯读）；回填结果随恢复结果一起回传。
@@ -2209,3 +2345,5 @@ if (require.main === module) {
     process.exitCode = 1
   }
 }
+
+if (require.main === module) void main()

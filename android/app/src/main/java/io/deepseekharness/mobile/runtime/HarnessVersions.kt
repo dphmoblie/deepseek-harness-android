@@ -2,7 +2,6 @@ package io.deepseekharness.mobile.runtime
 
 import android.content.Context
 import android.system.Os
-import androidx.webkit.WebViewCompat
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticEvent
 import io.deepseekharness.mobile.runtime.diagnostics.DiagnosticLevel
 import org.json.JSONArray
@@ -44,9 +43,6 @@ internal class HarnessVersions(private val context: Context, private val store: 
     private val selection get() = File(home, "selection.json")
     private val resolver = RuntimeLaunchResolver(context, store, includeCredentials = false, selectHarness = false)
 
-    fun supportsIndependentFrontend(): Boolean =
-        supportsIndependentFrontend(runCatching { WebViewCompat.getCurrentWebViewPackage(context)?.versionName }.getOrNull())
-
     /**
      * 列出本地版本。运行中的 Harness 不能同时做 environment 探测：探测会刷新访客脚本，
      * 与正在使用的 rootfs 并发写入没有价值。此时返回 environmentAvailable=false，
@@ -75,7 +71,16 @@ internal class HarnessVersions(private val context: Context, private val store: 
         return JSONObject().put("active", current).put("installed", entries)
             .put("environmentAvailable", environment != null)
             .put("bundledVersion", store.installedManifest()?.dshVersion ?: JSONObject.NULL)
+            .put("pluginBindings", pluginBindings())
     }
+
+    // 只在用户查看版本列表时读取小索引；损坏不阻断手动管理，切换仍以访客实际校验为准。
+    private fun pluginBindings(): JSONArray = runCatching {
+        val file = File(store.currentRoot, "root/.dsh-mobile/plugin-manager/store-v1.json")
+        requirePlainPath(store.currentRoot, file, allowMissing = true)
+        val index = read(file) ?: return@runCatching JSONArray()
+        PluginStoreCatalog.load(context).bindings(index)
+    }.getOrElse { JSONArray() }
 
     /**
      * 安装一个上游 npm 版本。
@@ -270,10 +275,6 @@ internal class HarnessVersions(private val context: Context, private val store: 
     }
 
     companion object {
-        /** npm 前端不经打包降级，当前官方产物里的静态初始化块要求 Chromium 94。 */
-        internal fun supportsIndependentFrontend(version: String?): Boolean =
-            version?.substringBefore('.')?.toIntOrNull()?.let { it >= 94 } == true
-
         const val BUNDLED = "bundled"
         const val GUEST_HOME = "/root/.dsh-mobile/harness-versions"
         private val ERRORS = setOf("HARNESS_ABI_MISMATCH", "HARNESS_DEPENDENCY_MISMATCH", "HARNESS_INTEGRITY_INVALID", "HARNESS_PROFILE_CONFLICT", "HARNESS_INSTALL_FAILED", "HARNESS_PACKAGE_FAILED", "HARNESS_PATH_INVALID", "HARNESS_PACKAGE_INVALID", "HARNESS_PACKAGE_TOO_LARGE", "HARNESS_VERSION_INVALID")

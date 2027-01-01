@@ -17,9 +17,12 @@ function method(name) {
   return plugin.slice(start, end)
 }
 
-test('应用更新写操作共用进程级更新锁，只读查询与纯本地读不互相阻塞且不占运行时审计锁', () => {
+test('应用更新写操作共用进程级更新锁，只读查询与纯本地读不互相阻塞且不占运行时审计锁', async () => {
   const companion = plugin.slice(plugin.indexOf('    companion object {'), plugin.indexOf('    override fun load('))
-  assert.match(companion, /private val appUpdateOperationLock = ReentrantLock\(\)/u)
+  const shared = await readFile(new URL('../android/app/src/main/java/io/deepseekharness/mobile/runtime/AppUpdateOperations.kt', import.meta.url), 'utf8')
+  assert.match(shared, /object AppUpdateOperations \{\s*val lock = ReentrantLock\(\)/u)
+  assert.match(shared, /lock\.withLock/u)
+  assert.match(companion, /private val appUpdateOperationLock = io\.deepseekharness\.mobile\.runtime\.AppUpdateOperations\.lock/u)
   for (const name of ['setAppUpdateChannel', 'downloadAppUpdate', 'installAppUpdate', 'openAppUpdateInstallSettings']) {
     assert.match(method(name), /audited\(AuditEvent\.APP_UPDATE, appUpdateOperationLock\)/u, name)
   }

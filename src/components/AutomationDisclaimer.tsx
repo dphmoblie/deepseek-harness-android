@@ -1,3 +1,4 @@
+import automationTerms from '../../android/app/src/main/assets/launcher/automation.json'
 import { useState } from 'react'
 import { ShieldCheck, X } from 'lucide-react'
 import { t } from '../i18n'
@@ -16,14 +17,7 @@ import { AUTOMATION_DISCLAIMER_VERSION } from '../accessibilityDisclaimer'
  * **改了这六条要点，就要把 `AUTOMATION_DISCLAIMER_VERSION` 加一**：确认记录带版本号，
  * 加一之后所有人会被重新问一遍，而不是拿旧确认当新条款的同意（弹窗末尾也印着版本号）。
  */
-const DISCLAIMER_POINTS = [
-  '自动化操作可能误点：界面、文案与控件标识会随应用更新而变化，规则可能在你没有预期的地方生效，也可能在你预期的地方失效。',
-  '涉及支付、验证码、密码、生物识别与权限申请的页面一律会被跳过，且这一限制没有开关；但「被跳过」不等于「界面绝对安全」，请不要依赖本功能替你判断风险。',
-  '请自行确认每条规则的作用范围与次数上限；因规则配置错误、来源不明或与界面不匹配所导致的后果，由使用者自行承担。',
-  '本功能默认关闭，需要你在应用内显式开启，并在系统设置里手动授予无障碍权限；关闭后立即停止自动操作。',
-  '本功能不收集、不上传你的界面内容、输入内容与规则内容；本机只记录「发生了一次动作、结果是成功还是失败」这类不含内容的审计条目。',
-  '请勿将本功能用于违反应用服务条款、绕过付费或验证、刷量、抢购等用途。',
-]
+const DISCLAIMER_POINTS = automationTerms.points
 
 interface AutomationDisclaimerProps {
   mode: 'confirm' | 'read'

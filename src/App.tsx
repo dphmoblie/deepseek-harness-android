@@ -152,7 +152,7 @@ interface RuntimeUpdateSuggestion {
   release: InstallableRelease
 }
 
-export function App() {
+export function App({ managed = false }: { managed?: boolean } = {}) {
   const { language, languageProbe } = useShellEnvironment()
   const [navState, setNavState] = useState<{ view: AppView; dir: NavDirection }>({ view: ROOT_VIEW, dir: 'none' })
   const activeView = navState.view
@@ -283,7 +283,7 @@ export function App() {
    * 首次启动应用级免责条款门禁：未同意当前版本条款前阻止进入主界面与任何后台预启动；
    * 用户点「不同意并退出」时直接调用原生 exitApp 退出应用。
    */
-  const [appDisclaimerOpen, setAppDisclaimerOpen] = useState(() => !isAppDisclaimerAcknowledged())
+  const [appDisclaimerOpen, setAppDisclaimerOpen] = useState(() => !managed && !isAppDisclaimerAcknowledged())
   const [disclaimerDeclined, setDisclaimerDeclined] = useState(false)
   /** 设置页「免责条款」入口触发的只读回看弹窗。 */
   const [disclaimerViewerOpen, setDisclaimerViewerOpen] = useState(false)
@@ -302,6 +302,7 @@ export function App() {
     setDisclaimerViewerOpen(true)
   }, [])
   const [onboardingOpen, setOnboardingOpen] = useState(() => {
+    if (managed) return false
     try { return window.localStorage.getItem(ONBOARDING_STORAGE_KEY) === null } catch { return true }
   })
   /**
@@ -311,7 +312,7 @@ export function App() {
    * 阻塞其它功能，之后仍可在各功能设置里单独补授权。
    */
   const [firstRunPermissionsOpen, setFirstRunPermissionsOpen] = useState(() => {
-    if (!Capacitor.isNativePlatform()) return false
+    if (managed || !Capacitor.isNativePlatform()) return false
     try { return window.localStorage.getItem(FIRST_RUN_PERMISSIONS_STORAGE_KEY) === null } catch { return true }
   })
   const [busy, setBusy] = useState<string | null>(null)
@@ -972,7 +973,8 @@ export function App() {
    * 一个进程生命周期只尝试一次：依赖变化导致的反复重试会变成后台风暴。
    */
   useEffect(() => {
-    if (booting || appDisclaimerOpen || onboardingOpen || firstRunPermissionsOpen || settings === null) return
+    // 兼容管理页复用原生宿主，不得第二次消费预启动开关。
+    if (managed || booting || appDisclaimerOpen || onboardingOpen || firstRunPermissionsOpen || settings === null) return
     /*
      * 触发口径是「这项设置由关变开」，且**必须区分相位**（AGENTS.md §5）：
      *
@@ -1037,7 +1039,7 @@ export function App() {
     void attempt.finally(() => {
       if (prewarmInFlight.current === attempt) prewarmInFlight.current = null
     })
-  }, [booting, appDisclaimerOpen, firstRunPermissionsOpen, versionOperationBusy, onboardingOpen, runtime, settings, settingsRestarting])
+  }, [managed, booting, appDisclaimerOpen, firstRunPermissionsOpen, versionOperationBusy, onboardingOpen, runtime, settings, settingsRestarting])
 
   useEffect(() => {
     let cancelled = false
