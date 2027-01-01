@@ -498,7 +498,7 @@ function createDataSnapshot(installed, destination) {
 }
 
 // 管理器只解析包清单，不导入插件，不启动 Harness；插件启动失败时仍可恢复配置。
-function createManager(rootDirectory, installPackage, parseYaml, probeGit, { preserveHardlinks = false } = {}) {
+function createManager(rootDirectory, installPackage, parseYaml, probeGit, { preserveHardlinks = false, storeOptions } = {}) {
   const root = fs.realpathSync(rootDirectory)
   const profile = path.join(root, 'root/.dsh/profiles/web/package.json')
   const home = path.join(root, 'root/.dsh-mobile/plugin-manager')
@@ -748,9 +748,8 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     }
   }
   /** 把 [id] 当前安装版本的数据目录搬到 [destination]（新版本的包目录）。 */
-  function preservePluginData(id, destination) {
+  function preservePluginData(id, destination, installed = resolvePackage(id)) {
     const summary = { directories: 0, files: 0, bytes: 0 }
-    const installed = resolvePackage(id)
     if (installed === null || !within(root, installed)) return summary
     try {
       const snapshot = preserveHardlinks ? createDataSnapshot(installed, destination) : null
@@ -1078,12 +1077,17 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
    * 幂等、可重复调用，失败只计数（受控错误码由 CLI 层给出，这里不抛未分类异常）。
    */
   function repair() {
+    // 切换、回退和中断恢复都走同一个入口。非当前宿主的依赖不能在修复时被改接。
+    const managed = storeCopies()
+    if (managed.length) pluginStore().sync()
+    const reserved = new Set(managed.map(row => row.transaction))
     const summary = { versions: 0, scanned: 0, linked: 0, unchanged: 0, versionMismatch: 0, failed: 0, refused: 0, plugins: 0, relinked: 0, missing: 0 }
     // 版本目录可能整个不存在（从没装过插件）：那不是失败，插件接回的判定照样要走一遍。
     let items = []
     try { items = fs.readdirSync(path.join(home, 'versions'), { withFileTypes: true }) } catch { items = [] }
     for (const item of items) {
       if (summary.versions >= REPAIR_MAX_VERSIONS) break
+      if (reserved.has(item.name)) continue
       if (!TRANSACTION_ID.test(item.name)) continue
       const directory = path.join(home, 'versions', item.name)
       let stats
@@ -1102,7 +1106,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
       for (const key of ['scanned', 'linked', 'unchanged', 'versionMismatch', 'failed', 'refused']) summary[key] += result[key]
     }
     // 运行时升级会把插件自身在 profile 里的链接一起换掉：包本体在保留区，接回去即可，不必重装。
-    const relink = relinkPreservedPlugins()
+    const relink = relinkPreservedPlugins(new Set(managed.map(row => row.id)), reserved)
     summary.plugins = relink.plugins
     summary.relinked = relink.relinked
     summary.missing = relink.missing
@@ -1129,7 +1133,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
    * 或目标位被别的有效实体占着时一律不动（`refused`），保留区里找不到副本则记 `missing`
    * （这种只能重装，不在本动作能力范围内）。整体失败只计数，不抛未分类异常。
    */
-  function relinkPreservedPlugins() {
+  function relinkPreservedPlugins(managed, reserved) {
     const summary = { plugins: 0, relinked: 0, missing: 0, failed: 0, refused: 0 }
     let names
     try { names = manifest().names } catch { return summary }
@@ -1138,6 +1142,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     try { items = fs.readdirSync(path.join(home, 'versions'), { withFileTypes: true }) } catch { return summary }
     for (const item of items) {
       if (candidates.length >= REPAIR_MAX_VERSIONS) break
+      if (reserved.has(item.name)) continue
       if (!TRANSACTION_ID.test(item.name)) continue
       const directory = path.join(home, 'versions', item.name)
       let stats
@@ -1149,7 +1154,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     // 每次安装/更新都是新的事务目录：可用副本按时间从新到旧找，命中的第一份就是最近一次安装。
     candidates.sort((left, right) => right.modified - left.modified)
     for (const name of names) {
-      if (protectedPackage(name) || name.startsWith(RUNTIME_SCOPE)) continue
+      if (managed.has(name) || protectedPackage(name) || name.startsWith(RUNTIME_SCOPE)) continue
       summary.plugins += 1
       let installed = false
       try { installed = resolvePackage(name) !== null } catch { installed = false }
@@ -1370,7 +1375,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     }
     if (candidates.length === 0) return { exists: false, version: null, transaction: null, isLinked: false }
     candidates.sort((a, b) => b.modified - a.modified)
-    const best = candidates[0]
+    const best = candidates.find(item => item.directory === activeDirectory) ?? candidates[0]
     let isLinked = false
     try {
       if (activeDirectory) {
@@ -1391,7 +1396,9 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     let items
     try { items = fs.readdirSync(versionsDir, { withFileTypes: true }) } catch { return summary }
 
-    const keepTransactions = new Set()
+    // 索引异常或事务未结时拒绝回收；绝不把其他宿主、已下载历史版本当孤儿。
+    if (exists(journal)) fail('PLUGIN_RECOVERY_FAILED')
+    const keepTransactions = new Set(storeCopies().map(row => row.transaction))
     try {
       for (const name of manifest().names) {
         const resolved = resolvePackage(name)
@@ -1609,8 +1616,28 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     }
     return { plugins: groups }
   }
+  let store
+  function pluginStore() {
+    return store ??= require('./plugin-store.cjs').createStore({ root, home, profile, journal, modules, fallbackModules,
+      atomic, read, exists, manifest, fail, validName, protectedPackage, resolvePackage, runtimeDshVersion,
+      loadPatches, bundlePatchFiles, preservePluginData, refreshState, recoverJournal, lockQuiet,
+      linkUnresolvedRuntimeDependencies, versionDirectory, recordPrevious }, storeOptions)
+  }
+  function storeCopies() {
+    return exists(path.join(home, 'store-v1.json')) ? pluginStore().index().copies : []
+  }
+  function requireUnmanaged(id) {
+    if (storeCopies().some(row => row.id === id)) fail('PLUGIN_STORE_IN_USE', id)
+  }
+  async function manageStore(op, id, version, host) {
+    recover()
+    await pluginStore().action(op, id, version, host)
+    return list()
+  }
   function list() {
     const result = catalog()
+    if (exists(path.join(home, 'store-v1.json')) || exists(path.join(home, 'archives'))) result.store = pluginStore().summary()
+    else result.store = { host: runtimeDshVersion(), copies: [], downloads: [] }
     if (Buffer.byteLength(JSON.stringify(result)) > 220000) fail('PLUGIN_CONFIG_INVALID')
     return result
   }
@@ -1836,6 +1863,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
         fs.unlinkSync(entry.target)
       }
     }
+    if (transaction.store) pluginStore().restore(transaction.store)
     fs.unlinkSync(journal)
     return true
   }
@@ -1987,6 +2015,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
       validName(requested)
       if (protectedPackage(requested) || ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'].includes(requested)) fail('PLUGIN_PROTECTED')
     }
+    if (requested) requireUnmanaged(requested)
     if (spec.requireListed && !manifest().names.includes(spec.name)) fail('PLUGIN_NOT_FOUND')
     recover()
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -2012,6 +2041,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     const id = spec.kind === 'npm'
       ? (stagedNames.includes(spec.name) ? spec.name : fail('PLUGIN_UPDATE_FAILED'))
       : deriveImportedName(stageModules, stagedNames, spec.hint)
+    requireUnmanaged(id)
     function checkNativeAddons(pkgDir) {
       try {
         const pkg = read(path.join(pkgDir, 'package.json'))
@@ -2214,6 +2244,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
    */
   function rollback(id) {
     validName(id)
+    requireUnmanaged(id)
     if (protectedPackage(id) || ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'].includes(id)) fail('PLUGIN_PROTECTED')
     if (!manifest().names.includes(id)) fail('PLUGIN_NOT_FOUND')
     recover()
@@ -2245,7 +2276,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     // 账本按事实重建：回滚后解析到的版本与事务目录都变了；来源沿用上一条（回滚不改变"当初从哪来"）。
     return { ...list(), lock: lockQuiet({ id, source: null }) }
   }
-  return { list, setEnabled, disableThirdParty, setChildEnabled, update, importPackage, rollback, recover, repair, scanRuntimeGraph, pruneVersions, checkCompatibility, checkpoint }
+  return { list, manageStore, setEnabled, disableThirdParty, setChildEnabled, update, importPackage, rollback, recover, repair, scanRuntimeGraph, pruneVersions, checkCompatibility, checkpoint }
 }
 
 module.exports = {
@@ -2273,7 +2304,7 @@ module.exports = {
     entries: GRAPH_MAX_ENTRIES,
   }),
 }
-if (require.main === module) {
+async function main() {
   try {
     const args = process.argv.slice(2)
     const preserveHardlinks = args[0] === '--snapshot-links'
@@ -2283,6 +2314,7 @@ if (require.main === module) {
     const manager = createManager('/', undefined, undefined, undefined, { preserveHardlinks })
     let result
     if (operation === 'list') result = manager.list()
+    else if (operation === 'store' && args.length === 5) result = await manager.manageStore(first, second, third, args[4])
     else if (operation === 'verify') result = manager.checkCompatibility()
     else if (operation === 'checkpoint') result = manager.checkpoint()
     // 状态回填只发生在 recover 里（list 保持纯读）；回填结果随恢复结果一起回传。
@@ -2312,3 +2344,5 @@ if (require.main === module) {
     process.exitCode = 1
   }
 }
+
+if (require.main === module) void main()
