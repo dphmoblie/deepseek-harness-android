@@ -201,6 +201,11 @@ class MobileRuntimeController(
                 HarnessVersions.fallBackToBundled(store)
                 harnessVersions.prepareProfile()
             }) { harnessVersions.prepareProfile() }
+            // 中断点可能在插件已接向目标版本、Harness 选择尚未提交之间。
+            if (plugins.hasStoreBindings()) {
+                plugins.recoverIfNeeded()
+                plugins.repairInstalledIfNeeded(explicit = true)
+            }
         }
         harnessVersions.commitSwitch()
     }
@@ -658,6 +663,17 @@ class MobileRuntimeController(
 
     /** 返回当前启动代次，供系统恢复入口校验控制器身份与取消竞态。 */
     fun currentStartEpoch(): Long = supervisor.currentStartEpoch()
+
+    /** 仅供原生商店使用。拿锁后重读宿主与固定目录，禁止把页面输入当作安装来源。 */
+    internal fun managePluginStore(request: PluginStoreRequest): org.json.JSONObject = withLongOperationLock {
+        ensureOpen()
+        if (supervisor.isRunning() || supervisor.isStarting() || terminals.hasRuntimeSessions()) {
+            throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness 和 Ubuntu 终端")
+        }
+        prepareIdleRuntime()
+        recoverPendingHarnessSwitch("store")
+        withRecovery(plugins.runStore(request))
+    }
 
     /** 权限：仅应用内部；生命周期锁防止插件写入与启动、安装、终端并发。 */
     fun managePlugins(operation: String, id: String?, enabled: Boolean?, childId: String?, source: String? = null): org.json.JSONObject = withLongOperationLock(operation != "list") {

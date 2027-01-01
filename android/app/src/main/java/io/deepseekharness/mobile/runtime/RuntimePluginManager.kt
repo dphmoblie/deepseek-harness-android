@@ -25,6 +25,8 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
      */
     private val home get() = File(directory, "plugin-manager")
 
+    internal fun hasStoreBindings() = File(home, "store-v1.json").exists()
+
     /** 最近一次**成功**修复所对应的运行时代次指纹；见 [repairInstalledIfNeeded]。 */
     @Volatile
     private var repairedGeneration: String? = null
@@ -271,7 +273,12 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
                 repairFailureAtMillis = now
             }
             // 用户主动点的修复必须如实回显失败：把受控错误码交给调用方（自愈路径照旧吞掉）。
-            if (explicit) throw failure
+            // 已登记分版本绑定时，不允许修复失败后继续加载上个宿主的链接或命中冷却跳过复核。
+            if (explicit || hasStoreBindings()) {
+                repairedGeneration = null
+                repairFailureGeneration = null
+                throw failure
+            }
         }
     }
 
@@ -463,8 +470,20 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
         }
     }
 
+    internal fun runStore(request: PluginStoreRequest): JSONObject {
+        val active = HarnessVersions.active(store).takeUnless { it == HarnessVersions.BUNDLED }
+            ?: store.installedManifest()?.dshVersion ?: request.expectedActive
+        val arguments = PluginStoreCatalog.load(appContext).arguments(request, active)
+        return execute("store", null, null, null, null, arguments + active)
+    }
+
     fun run(operation: String, id: String?, enabled: Boolean?, childId: String?, source: String? = null): JSONObject {
-        if (operation !in setOf("list", "enable", "child", "update", "import", "rollback", "recover", "repair", "graph", "prune", "verify", "checkpoint", "disable")) invalid()
+        if (operation == "store") invalid()
+        return execute(operation, id, enabled, childId, source, emptyList())
+    }
+
+    private fun execute(operation: String, id: String?, enabled: Boolean?, childId: String?, source: String?, storeArgs: List<String>): JSONObject {
+        if (operation !in setOf("list", "enable", "child", "update", "import", "rollback", "recover", "repair", "graph", "prune", "verify", "checkpoint", "disable", "store")) invalid()
         if (operation == "import") {
             // 来源必填，且与访客脚本 `validateImportSource`、前端 `src/platform/plugins.ts` 是
             // **同一套规则**（逐条对应见 `PluginSourcePolicy`）：三处任意一处放松，
@@ -472,7 +491,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
             if (PluginSourcePolicy.classify(source) == null) invalid()
             // 包名只是"期望的名字"，用于装完后消歧；给了就必须合法。
             if (id != null && (id.length !in 1..214 || !PACKAGE.matches(id) || ".." in id)) invalid()
-        } else if (operation !in setOf("list", "recover", "repair", "graph", "prune", "verify", "checkpoint", "disable")) {
+        } else if (operation !in setOf("list", "recover", "repair", "graph", "prune", "verify", "checkpoint", "disable", "store")) {
             if (id == null || id.length !in 1..214 || !PACKAGE.matches(id) || ".." in id) invalid()
             if (operation in setOf("enable", "child") && enabled == null) invalid()
             if (operation == "child" && (childId == null || !ENTRY.matches(childId))) invalid()
@@ -488,7 +507,9 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
             android.util.Log.i("DSHPluginLab", "data_snapshot=requested")
         }
         argv.add(operation)
-        if (operation == "import") {
+        if (operation == "store") {
+            argv.addAll(storeArgs)
+        } else if (operation == "import") {
             // 约定：`import <来源> [<包名>]`——来源在前，包名只在需要消歧时给。
             argv.add(source.orEmpty())
             if (id != null) argv.add(id)
@@ -498,7 +519,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
             if (childId != null) argv.add(childId)
         }
         val timeoutSeconds = when (operation) {
-            "update" -> 250L
+            "update", "store" -> 250L
             // 导入要跑一次 npm 安装（可能下载 tarball 或 clone 仓库），与更新同一量级。
             "import" -> 250L
             // 修复要遍历已安装的插件目录，给足时间但仍是有限等待。
@@ -537,7 +558,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
             } ?: detail ?: "插件操作失败，请检查运行时状态后重试"
             throw RuntimeFailure(code, message)
         }
-        if (operation in setOf("list", "enable", "child", "update", "import", "rollback", "disable") && payload.optJSONArray("plugins") == null) {
+        if (operation in setOf("list", "enable", "child", "update", "import", "rollback", "disable", "store") && payload.optJSONArray("plugins") == null) {
             throw RuntimeFailure("PLUGIN_OPERATION_FAILED", "插件返回数据无效")
         }
         // 修复与孤立版本清理只回传计数，没有插件清单。
@@ -565,26 +586,31 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
                 if (!Files.isDirectory(folder.toPath(), LinkOption.NOFOLLOW_LINKS)) invalid()
             }
             Os.chmod(directory.absolutePath, 0x1c0)
-            val target = File(directory, "plugin-manager.cjs")
-            if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS) && !Files.isRegularFile(target.toPath(), LinkOption.NOFOLLOW_LINKS)) invalid()
-            val content = appContext.assets.open("support/plugin-manager.cjs").use { it.readBytes() }
-            if (Files.isRegularFile(target.toPath(), LinkOption.NOFOLLOW_LINKS) &&
-                runCatching {
-                    Files.size(target.toPath()) == content.size.toLong() &&
-                        Files.readAllBytes(target.toPath()).contentEquals(content)
-                }.getOrDefault(false)
-            ) {
-                Os.chmod(target.absolutePath, 0x180)
-                return
-            }
-            val pending = Files.createTempFile(directory.toPath(), ".plugin-manager-", ".tmp")
-            try {
-                Os.chmod(pending.toString(), 0x180)
-                Files.newOutputStream(pending, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { output -> output.write(content) }
-                Os.rename(pending.toString(), target.absolutePath)
-            } finally { Files.deleteIfExists(pending) }
+            // 主脚本最后发布；所有文件均由本次 APK 覆盖核对，不能复用旧版商店目录。
+            for (name in listOf("plugin-store.json", "plugin-store.cjs", "plugin-manager.cjs")) prepareAsset(name)
         } catch (failure: RuntimeFailure) { throw failure }
         catch (error: Exception) { throw RuntimeFailure("PLUGIN_OPERATION_FAILED", "无法准备插件管理器", error) }
+    }
+
+    private fun prepareAsset(name: String) {
+        val target = File(directory, name)
+        if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS) && !Files.isRegularFile(target.toPath(), LinkOption.NOFOLLOW_LINKS)) invalid()
+        val content = appContext.assets.open("support/$name").use { it.readBytes() }
+        if (Files.isRegularFile(target.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            runCatching {
+                Files.size(target.toPath()) == content.size.toLong() &&
+                    Files.readAllBytes(target.toPath()).contentEquals(content)
+            }.getOrDefault(false)
+        ) {
+            Os.chmod(target.absolutePath, 0x180)
+            return
+        }
+        val pending = Files.createTempFile(directory.toPath(), ".plugin-manager-", ".tmp")
+        try {
+            Os.chmod(pending.toString(), 0x180)
+            Files.newOutputStream(pending, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { output -> output.write(content) }
+            Os.rename(pending.toString(), target.absolutePath)
+        } finally { Files.deleteIfExists(pending) }
     }
 
     private fun invalid(): Nothing = throw RuntimeFailure("PLUGIN_INPUT_INVALID", "插件参数或路径无效")
@@ -596,7 +622,8 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
         val ENTRY = Regex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
         /** 受控详情：包名、版本号与 semver 范围字符集；拒绝引号、反斜杠、冒号与控制字符。 */
         val DETAIL = Regex("^[A-Za-z0-9@/._+, =!<>~^|()\\-]{1,300}$")
-        val ERROR_CODES = setOf("PLUGIN_INPUT_INVALID", "PLUGIN_PATH_INVALID", "PLUGIN_CONFIG_INVALID", "PLUGIN_NOT_FOUND", "PLUGIN_PROTECTED", "PLUGIN_RECOVERY_FAILED", "PLUGIN_UPDATER_MISSING", "PLUGIN_UPDATE_FAILED", "PLUGIN_LINK_UNSUPPORTED", "PLUGIN_DEPENDENCY_UNSUPPORTED", "PLUGIN_ENGINE_UNSUPPORTED", "PLUGIN_NATIVE_UNSUPPORTED", "PLUGIN_GROUP_DISABLED", "PLUGIN_OPERATION_FAILED", "PLUGIN_SOURCE_INVALID", "PLUGIN_IMPORT_UNRESOLVED", "PLUGIN_GIT_MISSING", "PLUGIN_GIT_UNVERIFIED", "PLUGIN_DATA_TOO_LARGE", "PLUGIN_DATA_UNSAFE", "PLUGIN_DATA_HARDLINK_UNSUPPORTED", "PLUGIN_ROLLBACK_UNAVAILABLE", "PLUGIN_ROLLBACK_FAILED")
+        val ERROR_CODES = setOf("PLUGIN_INPUT_INVALID", "PLUGIN_PATH_INVALID", "PLUGIN_CONFIG_INVALID", "PLUGIN_NOT_FOUND", "PLUGIN_PROTECTED", "PLUGIN_RECOVERY_FAILED", "PLUGIN_UPDATER_MISSING", "PLUGIN_UPDATE_FAILED", "PLUGIN_LINK_UNSUPPORTED", "PLUGIN_DEPENDENCY_UNSUPPORTED", "PLUGIN_ENGINE_UNSUPPORTED", "PLUGIN_NATIVE_UNSUPPORTED", "PLUGIN_GROUP_DISABLED", "PLUGIN_OPERATION_FAILED", "PLUGIN_SOURCE_INVALID", "PLUGIN_IMPORT_UNRESOLVED", "PLUGIN_GIT_MISSING", "PLUGIN_GIT_UNVERIFIED", "PLUGIN_DATA_TOO_LARGE", "PLUGIN_DATA_UNSAFE", "PLUGIN_DATA_HARDLINK_UNSUPPORTED", "PLUGIN_ROLLBACK_UNAVAILABLE", "PLUGIN_ROLLBACK_FAILED",
+            "PLUGIN_STORE_INTEGRITY", "PLUGIN_STORE_IN_USE", "PLUGIN_STORE_STALE")
 
         /** 迁移在 recover 这一步就失败：异常已向上抛出，启动照旧中断。 */
         const val PLUGIN_MIGRATION_RECOVER_FAILED = "PLUGIN_MIGRATION_RECOVER_FAILED"

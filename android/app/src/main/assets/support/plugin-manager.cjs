@@ -1629,7 +1629,8 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
   function requireUnmanaged(id) {
     if (storeCopies().some(row => row.id === id)) fail('PLUGIN_STORE_IN_USE', id)
   }
-  async function manageStore(op, id, version, host) {
+  async function manageStore(op, id, version, host, expectedActive = runtimeDshVersion()) {
+    if (runtimeDshVersion() !== expectedActive) fail('PLUGIN_STORE_STALE')
     recover()
     await pluginStore().action(op, id, version, host)
     return list()
@@ -2314,7 +2315,7 @@ async function main() {
     const manager = createManager('/', undefined, undefined, undefined, { preserveHardlinks })
     let result
     if (operation === 'list') result = manager.list()
-    else if (operation === 'store' && args.length === 5) result = await manager.manageStore(first, second, third, args[4])
+    else if (operation === 'store' && args.length === 6) result = await manager.manageStore(first, second, third, args[4], args[5])
     else if (operation === 'verify') result = manager.checkCompatibility()
     else if (operation === 'checkpoint') result = manager.checkpoint()
     // 状态回填只发生在 recover 里（list 保持纯读）；回填结果随恢复结果一起回传。
