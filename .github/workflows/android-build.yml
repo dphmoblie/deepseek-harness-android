@@ -508,7 +508,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/rootfs-inputs
-          key: rootfs-inputs-${{ runner.os }}-${{ runner.arch }}-04207713-2887a787-d3b6805d
+          key: rootfs-inputs-${{ runner.os }}-${{ runner.arch }}-04207713-2887a787-82d8a025
 
       - name: Download pinned rootfs inputs
         run: |
@@ -548,14 +548,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/toolchain/bin /tmp/toolchain/python /tmp/rootfs-inputs
-          # python-build-standalone（aarch64，自包含；版本号以 20250712 release 实资产为准）
-          PY_SHA="d3b6805d8a12610d45917aa5cac69f53f8dd1ee3faef86fc8d2d1488825edd9a"
+          # 使用同版 ARM64 官方去调试信息包；缓存命中和重新下载后均须校验摘要。
+          PY_SHA="82d8a025b43c9127d47490a7070aa5d8bfede2d1deb5161c0f4c2355396f9e5d"
           if ! echo "${PY_SHA}  /tmp/rootfs-inputs/py.tgz" | sha256sum -c - >/dev/null 2>&1; then
-            curl -fL --retry 3 -o /tmp/rootfs-inputs/py.tgz https://github.com/astral-sh/python-build-standalone/releases/download/20250712/cpython-3.13.5%2B20250712-aarch64-unknown-linux-gnu-install_only.tar.gz
+            curl -fL --retry 3 -o /tmp/rootfs-inputs/py.tgz https://github.com/astral-sh/python-build-standalone/releases/download/20250712/cpython-3.13.5%2B20250712-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz
           fi
           echo "${PY_SHA}  /tmp/rootfs-inputs/py.tgz" | sha256sum -c -
           cp /tmp/rootfs-inputs/py.tgz /tmp/py.tgz
           tar -xzf /tmp/py.tgz -C /tmp/toolchain/python --strip-components=1
+          # 用将要打包的解释器验证会话、附件和新文件落盘，不向运行盘写入字节码缓存。
+          /tmp/toolchain/python/bin/python3 -I -B scripts/mobile-file-publication.selfcheck.py
           # 从 runner（ubuntu-24.04-arm，与 rootfs 同发行版）取工具：
           # busybox-static 为静态链接；jq/unzip 动态依赖（glibc/libm 等）rootfs 已含
           sudo apt-get update -qq
