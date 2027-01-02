@@ -1,6 +1,7 @@
 package io.deepseekharness.mobile.launcher
 
 import io.deepseekharness.mobile.runtime.PluginStoreCatalog
+import io.deepseekharness.mobile.runtime.PluginStoreRequest
 import io.deepseekharness.mobile.runtime.StoreAction
 import org.json.JSONArray
 import org.json.JSONObject
@@ -90,8 +91,66 @@ class NativePluginStoreTest {
         assertEquals(0, StoreBatchProgress(0, 3).percent)
         assertEquals(66, StoreBatchProgress(2, 3).percent)
         assertEquals(100, StoreBatchProgress(3, 3).percent)
+        assertEquals(0, StoreBatchProgress(0, 1, "上下文洞察", "0.103.0").percent)
         assertThrows(IllegalArgumentException::class.java) { StoreBatchProgress(1, 0) }
         assertThrows(IllegalArgumentException::class.java) { StoreBatchProgress(4, 3) }
+    }
+
+    @Test fun `宿主列表当前优先且离线默认展示最新收录版本`() {
+        assertEquals("0.4.0-rc.2", StoreInventory(null, catalog).hosts.first())
+        val state = JSONObject().put("store", JSONObject().put("host", a))
+        assertEquals(listOf(a, "0.4.0-rc.2", b), StoreInventory(state, catalog).hosts)
+    }
+
+    @Test fun `多版本预下载默认仅勾选当前宿主推荐兼容版本`() {
+        val board = "@linxin666/dsh-client-ui-task-board"
+        val state = JSONObject().put("store", JSONObject().put("host", b).put("react", "18.3.1"))
+        val inventory = StoreInventory(state, catalog)
+        val plans = inventory.pendingDownloads(board, b)
+        assertEquals(setOf("0.4.21"), inventory.defaultDownloadSelection(plans, b))
+        // 已缓存当前推荐版本时，默认不替用户全选其他旧版或跨宿主版本
+        val cachedState = JSONObject().put("store", JSONObject().put("host", b).put("react", "18.3.1")
+            .put("downloads", JSONArray().put(JSONObject().put("id", board).put("version", "0.4.21"))))
+        val cachedInventory = StoreInventory(cachedState, catalog)
+        assertTrue(cachedInventory.defaultDownloadSelection(cachedInventory.pendingDownloads(board, b), b).isEmpty())
+    }
+
+    @Test fun `宿主切换对比只反映真实绑定而不混入未安装推荐项`() {
+        val emptyInventory = StoreInventory(JSONObject().put("store", JSONObject().put("host", a)), catalog)
+        assertTrue(emptyInventory.bindingDiffs(b).isEmpty())
+        val copy = JSONObject().put("id", "dsh-context").put("version", "0.102.0").put("host", a)
+            .put("selected", true).put("locked", false).put("enabled", false)
+        val boundInventory = StoreInventory(JSONObject().put("store", JSONObject().put("host", a)
+            .put("copies", JSONArray().put(copy))), catalog)
+        val diffs = boundInventory.bindingDiffs(b)
+        assertEquals(1, diffs.size)
+        assertEquals(HostBindingDiff("dsh-context", "0.102.0", true, null, false), diffs.single())
+    }
+
+    @Test fun `已下载视图可发现仅适配其他宿主的缓存以便清理`() {
+        val sideChat = "@eduwork/dsh-side-chat"
+        val download = JSONObject().put("id", sideChat).put("version", "0.1.5")
+        val state = JSONObject().put("store", JSONObject().put("host", "0.4.0-rc.2").put("downloads", JSONArray().put(download)))
+        val inventory = StoreInventory(state, catalog)
+        val outside = inventory.cachedOutsideHost("0.4.0-rc.2")
+        assertEquals(setOf(sideChat), outside.keys)
+        assertEquals(listOf("0.1.5"), outside.getValue(sideChat).map { it.version })
+    }
+
+    @Test fun `商店提示按操作类型与禁用状态给出明确反馈`() {
+        val row = catalog.forHost(a).getValue("dsh-context").first()
+        val installActive = listOf(PluginStoreRequest(StoreAction.INSTALL, row, a, a))
+        val installPreview = listOf(PluginStoreRequest(StoreAction.INSTALL, row, b, a))
+        val download = listOf(PluginStoreRequest(StoreAction.DOWNLOAD, row, a, a))
+        assertEquals("插件安装包已下载并校验", storeActionNotice(download, JSONObject()))
+        assertEquals("已安装并绑定，下次启动生效", storeActionNotice(installActive, JSONObject()))
+        assertEquals("已为所选版本预先绑定", storeActionNotice(installPreview, JSONObject()))
+        val disabledCopy = JSONObject().put("id", row.id).put("version", row.version).put("host", a)
+            .put("selected", true).put("enabled", false)
+        val disabledResult = JSONObject().put("store", JSONObject().put("copies", JSONArray().put(disabledCopy)))
+        assertEquals("已绑定，当前处于禁用状态，请前往插件管理启用", storeActionNotice(installActive, disabledResult))
+        assertEquals("27 KiB", formatStoreSize(27118))
+        assertEquals("3.7 MiB", formatStoreSize(3881000))
     }
 
     @Test fun `版本切换只显示已绑定的可信版本不输出事务路径`() {

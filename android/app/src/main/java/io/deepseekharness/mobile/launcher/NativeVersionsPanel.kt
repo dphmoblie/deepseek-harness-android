@@ -64,6 +64,7 @@ internal fun NativeVersionsPanel(
     tr: (String) -> String,
     onHarness: (operation: String, version: String?) -> Unit,
     onUbuntu: (version: String?) -> Unit,
+    harnessFirst: Boolean = false,
 ) {
     val palette = LocalDshPalette.current
     var pending by remember { mutableStateOf<Pending?>(null) }
@@ -75,7 +76,8 @@ internal fun NativeVersionsPanel(
     val envReady = harness?.optBoolean("environmentAvailable", true) ?: true
     val versions = remember(harness) { harnessVersions(harness) }
 
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    @Composable
+    fun ColumnScope.UbuntuSection() {
         DshSectionHeader(
             icon = DshIcons.HardDrive,
             title = tr("Ubuntu 运行时"),
@@ -95,75 +97,89 @@ internal fun NativeVersionsPanel(
                 DshSecondaryButton(tr("安装"), enabled = !busy && !running, compact = true, onClick = { pending = Pending(null, version) })
             }
         }
+    }
 
-        if (installed) {
-            HorizontalDivider(color = palette.line)
-            DshSectionHeader(
-                icon = DshIcons.Blocks,
-                title = tr("Harness 独立版本"),
-                subtitle = tr("切换会启动目标版本，失败时自动恢复；运行中切换会重启，且需二次确认。"),
-            )
-            DshSecondaryButton(tr("查询本地版本"), icon = DshIcons.Refresh, enabled = !busy, fullWidth = true, onClick = { onHarness("list", null) })
-            if (harness == null) {
-                Text(tr("尚未获取本地版本信息。"), color = palette.cardMuted, fontSize = 12.sp)
-            } else {
-                val current = if (active == "bundled") "${tr("当前版本：内置")}${bundledVersion?.let { " $it" }.orEmpty()}" else "${tr("当前版本：")}$active"
-                Text(current, color = palette.cardInk, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                if (!envReady && !running) {
-                    Text(tr("运行环境不可用，暂时无法安装新版本。"), color = palette.red, fontSize = 12.sp)
-                }
-                VersionRow(tr("内置版本"), bundledVersion?.let { "${tr("版本：")}$it" }) {
-                    if (active == "bundled") DshStatusChip(tr("当前使用"), DshChipTone.SUCCESS)
-                    else DshSecondaryButton(tr("切回内置"), enabled = !busy, compact = true, onClick = { pending = Pending("select", "bundled") })
-                }
-                if (versions.isEmpty()) Text(tr("暂无已安装的独立版本。"), color = palette.cardMuted, fontSize = 12.sp)
-                versions.forEach { item ->
-                    val isCurrent = item.active || item.version == active
-                    val tags = listOfNotNull(
-                        tr("当前使用").takeIf { isCurrent },
-                        tr("已损坏").takeIf { item.invalid },
-                        tr("不兼容").takeIf { envReady && !item.compatible },
-                    )
-                    VersionRow(item.version, tags.takeIf { it.isNotEmpty() }?.joinToString(" · "), item.invalid || (envReady && !item.compatible)) {
-                        DshSecondaryButton(tr("切换"), enabled = !busy && !isCurrent && !item.invalid && (item.compatible || !envReady), compact = true, onClick = { pending = Pending("select", item.version) })
-                        DshDangerQuietButton(tr("删除"), enabled = !busy && !running && !isCurrent, compact = true, onClick = { pending = Pending("delete", item.version) })
-                    }
+    @Composable
+    fun ColumnScope.HarnessSection() {
+        DshSectionHeader(
+            icon = DshIcons.Blocks,
+            title = tr("Harness 独立版本"),
+            subtitle = tr("切换会启动目标版本，失败时自动恢复；运行中切换会重启，且需二次确认。"),
+        )
+        DshSecondaryButton(tr("查询本地版本"), icon = DshIcons.Refresh, enabled = !busy, fullWidth = true, onClick = { onHarness("list", null) })
+        if (harness == null) {
+            Text(tr("尚未获取本地版本信息。"), color = palette.cardMuted, fontSize = 12.sp)
+        } else {
+            val current = if (active == "bundled") "${tr("当前版本：内置")}${bundledVersion?.let { " $it" }.orEmpty()}" else "${tr("当前版本：")}$active"
+            Text(current, color = palette.cardInk, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            if (!envReady && !running) {
+                Text(tr("运行环境不可用，暂时无法安装新版本。"), color = palette.red, fontSize = 12.sp)
+            }
+            VersionRow(tr("内置版本"), bundledVersion?.let { "${tr("版本：")}$it" }) {
+                if (active == "bundled") DshStatusChip(tr("当前使用"), DshChipTone.SUCCESS)
+                else DshSecondaryButton(tr("切回内置"), enabled = !busy, compact = true, onClick = { pending = Pending("select", "bundled") })
+            }
+            if (versions.isEmpty()) Text(tr("暂无已安装的独立版本。"), color = palette.cardMuted, fontSize = 12.sp)
+            versions.forEach { item ->
+                val isCurrent = item.active || item.version == active
+                val tags = listOfNotNull(
+                    tr("当前使用").takeIf { isCurrent },
+                    tr("已损坏").takeIf { item.invalid },
+                    tr("不兼容").takeIf { envReady && !item.compatible },
+                )
+                VersionRow(item.version, tags.takeIf { it.isNotEmpty() }?.joinToString(" · "), item.invalid || (envReady && !item.compatible)) {
+                    DshSecondaryButton(tr("切换"), enabled = !busy && !isCurrent && !item.invalid && (item.compatible || !envReady), compact = true, onClick = { pending = Pending("select", item.version) })
+                    DshDangerQuietButton(tr("删除"), enabled = !busy && !running && !isCurrent, compact = true, onClick = { pending = Pending("delete", item.version) })
                 }
             }
-            Text(tr("在线安装"), color = palette.cardInk, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-            DshSecondaryButton(
-                text = tr(if (available == null) "获取可安装版本" else "刷新可安装版本"),
-                icon = DshIcons.Refresh,
-                enabled = !busy && envReady,
-                fullWidth = true,
-                onClick = { onHarness("online", null) },
+        }
+        Text(tr("在线安装"), color = palette.cardInk, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+        DshSecondaryButton(
+            text = tr(if (available == null) "获取可安装版本" else "刷新可安装版本"),
+            icon = DshIcons.Refresh,
+            enabled = !busy && envReady,
+            fullWidth = true,
+            onClick = { onHarness("online", null) },
+        )
+        if (available == null) Text(tr("点击上方按钮手动获取可安装版本，不会自动联网。"), color = palette.cardMuted, fontSize = 12.sp)
+        else if (available.isEmpty()) Text(tr("暂无可安装的版本。"), color = palette.cardMuted, fontSize = 12.sp)
+        else {
+            DshTextField(
+                value = query,
+                onValueChange = { query = it; page = 0 },
+                enabled = !busy,
+                label = tr("筛选版本"),
+                placeholder = "0.x.x",
             )
-            if (available == null) Text(tr("点击上方按钮手动获取可安装版本，不会自动联网。"), color = palette.cardMuted, fontSize = 12.sp)
-            else if (available.isEmpty()) Text(tr("暂无可安装的版本。"), color = palette.cardMuted, fontSize = 12.sp)
+            val filtered = remember(available, query) { available.filter { it.contains(query.trim(), ignoreCase = true) } }
+            if (filtered.isEmpty()) Text(tr("没有匹配的版本。"), color = palette.cardMuted, fontSize = 12.sp)
             else {
-                DshTextField(
-                    value = query,
-                    onValueChange = { query = it; page = 0 },
-                    enabled = !busy,
-                    label = tr("筛选版本"),
-                    placeholder = "0.x.x",
-                )
-                val filtered = remember(available, query) { available.filter { it.contains(query.trim(), ignoreCase = true) } }
-                if (filtered.isEmpty()) Text(tr("没有匹配的版本。"), color = palette.cardMuted, fontSize = 12.sp)
-                else {
-                    val pageCount = maxOf(1, (filtered.size + 9) / 10)
-                    val safePage = page.coerceIn(0, pageCount - 1)
-                    filtered.drop(safePage * 10).take(10).forEach { version ->
-                        VersionRow(version) {
-                            DshSecondaryButton(tr("安装"), enabled = !busy && !running && envReady, compact = true, onClick = { pending = Pending("install", version) })
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        DshSecondaryButton(tr("上一页"), enabled = !busy && safePage > 0, compact = true, onClick = { page = safePage - 1 })
-                        Text("${tr("页码")} ${safePage + 1} / $pageCount", color = palette.cardMuted, fontSize = 12.sp)
-                        DshSecondaryButton(tr("下一页"), enabled = !busy && safePage < pageCount - 1, compact = true, onClick = { page = safePage + 1 })
+                val pageCount = maxOf(1, (filtered.size + 9) / 10)
+                val safePage = page.coerceIn(0, pageCount - 1)
+                filtered.drop(safePage * 10).take(10).forEach { version ->
+                    VersionRow(version) {
+                        DshSecondaryButton(tr("安装"), enabled = !busy && !running && envReady, compact = true, onClick = { pending = Pending("install", version) })
                     }
                 }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    DshSecondaryButton(tr("上一页"), enabled = !busy && safePage > 0, compact = true, onClick = { page = safePage - 1 })
+                    Text("${tr("页码")} ${safePage + 1} / $pageCount", color = palette.cardMuted, fontSize = 12.sp)
+                    DshSecondaryButton(tr("下一页"), enabled = !busy && safePage < pageCount - 1, compact = true, onClick = { page = safePage + 1 })
+                }
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (harnessFirst && installed) {
+            HarnessSection()
+            HorizontalDivider(color = palette.line)
+            UbuntuSection()
+        } else {
+            UbuntuSection()
+            if (installed) {
+                HorizontalDivider(color = palette.line)
+                HarnessSection()
             }
         }
     }

@@ -551,9 +551,19 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
             return@submit
         }
         catalog.checkBatch(requests)
-        if (requests.size > 1) data.update { it.copy(storeProgress = StoreBatchProgress(0, requests.size)) }
+        var latestResult: JSONObject? = null
         requests.forEachIndexed { index, request ->
             currentCoroutineContext().ensureActive()
+            data.update {
+                it.copy(
+                    storeProgress = StoreBatchProgress(
+                        completed = index,
+                        total = requests.size,
+                        nameKey = storePluginNameKey(request.release.id),
+                        version = request.release.version,
+                    ),
+                )
+            }
             val event = when (request.action) {
                 StoreAction.DOWNLOAD -> AuditEvent.PLUGIN_IMPORT
                 StoreAction.INSTALL -> AuditEvent.PLUGIN_UPDATE
@@ -561,10 +571,21 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
                 else -> AuditEvent.PLUGIN_ENABLE
             }
             val result = audited(event) { controller.managePluginStore(request) }
+            latestResult = result
             // 每个版本校验完成就刷新库存。后续失败可重新选择未完成项，不回滚已验证的缓存。
-            data.update { it.copy(plugins = result, storeProgress = it.storeProgress?.copy(completed = index + 1)) }
+            data.update {
+                it.copy(
+                    plugins = result,
+                    storeProgress = StoreBatchProgress(
+                        completed = index + 1,
+                        total = requests.size,
+                        nameKey = storePluginNameKey(request.release.id),
+                        version = request.release.version,
+                    ),
+                )
+            }
         }
-        data.update { it.copy(notice = "插件商店已更新") }
+        data.update { it.copy(notice = latestResult?.let { res -> storeActionNotice(requests, res) } ?: "插件商店已更新") }
     }
 
     fun plugins(op: String, id: String?, enabled: Boolean?, child: String?, source: String?) = submit("插件管理") {

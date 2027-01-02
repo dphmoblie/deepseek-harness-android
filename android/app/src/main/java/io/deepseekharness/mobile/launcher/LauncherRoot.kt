@@ -727,11 +727,28 @@ private fun NativeShell(
                                 navigate = ::navigate,
                                 progressBanner = { ActiveTaskProgressCard(state, page, activity, download, telemetry, tr) },
                             )
-                            Page.PLUGIN_STORE -> NativePluginStorePanel(
-                                catalog = state.pluginStore, plugins = state.plugins, installed = state.installed,
-                                running = state.running, busy = state.busy, initialQuery = storeQuery, tr = tr,
-                                onAction = vm::pluginStore, onVersions = { navigate(Page.VERSIONS_HARNESS) },
-                            )
+                            Page.PLUGIN_STORE -> {
+                                val installedHosts = remember(state.harness) {
+                                    buildSet {
+                                        state.harness?.optString("bundledVersion")?.takeIf { it.isNotBlank() && it != "null" }?.let(::add)
+                                        val arr = state.harness?.optJSONArray("installed")
+                                        if (arr != null) for (i in 0 until arr.length()) {
+                                            val item = arr.optJSONObject(i) ?: continue
+                                            if (!item.optBoolean("invalid")) {
+                                                item.optString("version").takeIf { it.isNotBlank() && it != "null" }?.let(::add)
+                                            }
+                                        }
+                                    }
+                                }
+                                NativePluginStorePanel(
+                                    catalog = state.pluginStore, plugins = state.plugins, installed = state.installed,
+                                    running = state.running, busy = state.busy, initialQuery = storeQuery,
+                                    installedHosts = installedHosts, tr = tr,
+                                    onAction = vm::pluginStore, onVersions = { navigate(Page.VERSIONS_HARNESS) },
+                                    onGoHome = { navigate(Page.HOME) }, onPlugins = { navigate(Page.PLUGINS) },
+                                    onConsumeInitialQuery = { storeQuery = "" },
+                                )
+                            }
                             Page.PLUGINS -> pluginPageState.SaveableStateProvider("plugins") {
                                 NativePluginsPanel(
                                     catalog = state.plugins,
@@ -1077,7 +1094,7 @@ private fun NativeShell(
                                 NativeLocalVersionsPanel(state.localVersions, state.pinned, state.ubuntu, state.busy, state.running, tr, vm::library)
                             }
                             Page.VERSIONS_HARNESS -> DshCard {
-                                NativeVersionsPanel(state.harness, state.online, state.ubuntu, state.busy, state.running, state.installed, tr, vm::harness, vm::ubuntu)
+                                NativeVersionsPanel(state.harness, state.online, state.ubuntu, state.busy, state.running, state.installed, tr, vm::harness, vm::ubuntu, harnessFirst = true)
                             }
                             Page.BACKUPS -> DshCard {
                                 state.restoreCounts?.let { (restored, skipped) -> Text("${tr("已恢复")} $restored · ${tr("已跳过")} $skipped", color = palette.green) }
@@ -1732,7 +1749,8 @@ internal fun launcherErrorMessage(code: String): String = when (code) {
     "PLUGIN_STORE_IN_USE" -> "请先解除版本锁定或绑定，已接管的插件请在商店管理。"
     "PLUGIN_STORE_STALE" -> "Harness 已切换，请刷新商店后重新确认。"
     "PLUGIN_STORE_INTEGRITY" -> "安装包校验失败，请重新下载。"
-    "PLUGIN_DEPENDENCY_UNSUPPORTED", "PLUGIN_ENGINE_UNSUPPORTED" -> "插件或依赖不适配此 Harness，请选择其他版本。"
+    "PLUGIN_DEPENDENCY_UNSUPPORTED" -> "插件依赖不适配此 Harness，请选择其他版本。"
+    "PLUGIN_ENGINE_UNSUPPORTED" -> "插件不适配当前 Harness 或 Node.js 版本，请切换版本或升级运行时。"
     "PLUGIN_UPDATE_FAILED" -> "插件下载或安装失败，请检查网络和存储空间。"
     "SOURCE_INCOMPLETE" -> "版本信息已过期，请刷新版本列表后重试。"
     else -> "操作未能完成，请刷新页面或检查相关设置后重试。"
@@ -1751,7 +1769,7 @@ private fun ActiveTaskProgressCard(
     val task = state.task?.takeIf { shouldShowTaskProgress(it, page) } ?: return
     val palette = LocalDshPalette.current
     val batch = state.storeProgress?.takeIf { task == "插件商店" }
-    val progress = batch?.percent ?: state.progress ?: state.status?.let { s ->
+    val progress = batch?.takeIf { it.total > 1 }?.percent ?: state.progress ?: state.status?.let { s ->
         when {
             s.phase == RuntimePhase.DOWNLOADING && s.totalBytes > 0 ->
                 (s.downloadedBytes * 100L / s.totalBytes).toInt().coerceIn(0, 100)
@@ -1769,11 +1787,15 @@ private fun ActiveTaskProgressCard(
         ) {
             Text(tr(task), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = palette.cardInk)
             Text(
-                batch?.let { tr("已下载") + " ${it.completed} / ${it.total}" } ?: progress?.let { "$it%" } ?: tr("处理中"),
+                batch?.takeIf { it.total > 1 }?.let { tr("已下载") + " ${it.completed} / ${it.total}" } ?: progress?.let { "$it%" } ?: tr("处理中"),
                 color = palette.accent,
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp,
             )
+        }
+        batch?.nameKey?.let { key ->
+            val version = batch.version?.let { " v$it" }.orEmpty()
+            Text("${tr(key)}$version", fontSize = 12.sp, color = palette.cardMuted)
         }
         WhaleProgressTrack(progress = progress?.let { it / 100f })
         if (download != null) telemetry?.let { sample ->
