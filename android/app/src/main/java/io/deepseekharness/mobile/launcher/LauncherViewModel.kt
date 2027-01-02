@@ -65,6 +65,7 @@ internal data class LauncherState(
     val browsers: List<ExternalBrowsers.Browser> = emptyList(),
     val plugins: JSONObject? = null,
     val pluginStore: PluginStoreCatalog? = null,
+    val storeProgress: StoreBatchProgress? = null,
     val harness: JSONObject? = null,
     val online: List<String>? = null,
     val ubuntu: List<String>? = null,
@@ -331,7 +332,7 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
                     stopPending = false
                     submit("正在停止运行环境", replacingStart = true) { stop() }
                 } else {
-                    data.update { it.copy(task = null, progress = null) }
+                    data.update { it.copy(task = null, progress = null, storeProgress = null) }
                     if (!closed && foreground && data.value.error == null) {
                         if (pending != null && data.value.running) this@LauncherViewModel.launch(pending)
                         else if (data.value.browserPrompt == null && warm.shouldStart(data.value)) begin(null, true)
@@ -549,9 +550,10 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
             }
             return@submit
         }
-        require(requests.size <= catalog.releases.size && requests.distinct().size == requests.size)
-        require(requests.size == 1 || requests.all { it.action == StoreAction.DOWNLOAD })
-        requests.forEach { request ->
+        catalog.checkBatch(requests)
+        if (requests.size > 1) data.update { it.copy(storeProgress = StoreBatchProgress(0, requests.size)) }
+        requests.forEachIndexed { index, request ->
+            currentCoroutineContext().ensureActive()
             val event = when (request.action) {
                 StoreAction.DOWNLOAD -> AuditEvent.PLUGIN_IMPORT
                 StoreAction.INSTALL -> AuditEvent.PLUGIN_UPDATE
@@ -559,7 +561,8 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
                 else -> AuditEvent.PLUGIN_ENABLE
             }
             val result = audited(event) { controller.managePluginStore(request) }
-            data.update { it.copy(plugins = result) }
+            // 每个版本校验完成就刷新库存。后续失败可重新选择未完成项，不回滚已验证的缓存。
+            data.update { it.copy(plugins = result, storeProgress = it.storeProgress?.copy(completed = index + 1)) }
         }
         data.update { it.copy(notice = "插件商店已更新") }
     }

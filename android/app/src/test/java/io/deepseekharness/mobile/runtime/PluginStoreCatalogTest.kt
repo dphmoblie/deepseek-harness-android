@@ -40,4 +40,32 @@ class PluginStoreCatalogTest {
         assertThrows(RuntimeFailure::class.java) { PluginStoreCatalog.parse(text.replace("^19.3.1", "latest")) }
         assertThrows(RuntimeFailure::class.java) { PluginStoreCatalog.parse(text.replace("ECNU/EduWork", "ECNU/../other")) }
     }
+
+    @Test fun `跨版本下载按唯一依赖估算流量且拒绝目录中缺失或重复的依赖`() {
+        val rows = catalog.releases.filter { it.id == "dsh-context" }.take(2)
+        val data = JSONObject(text)
+        val dependencies = data.getJSONArray("dependencies")
+        val zod = (0 until dependencies.length()).map { dependencies.getJSONObject(it) }.single { it.getString("id") == "zod" }
+        assertEquals(rows.sumOf { it.bytes } + zod.getLong("bytes"), catalog.downloadUpperBound(rows))
+        assertEquals(0L, catalog.downloadUpperBound(emptyList()))
+        dependencies.put(zod)
+        assertThrows(RuntimeFailure::class.java) { PluginStoreCatalog.parse(data.toString()) }
+        assertThrows(RuntimeFailure::class.java) { PluginStoreCatalog.parse(text.replace("\"id\": \"zod\"", "\"id\": \"other\"")) }
+        assertThrows(RuntimeFailure::class.java) { PluginStoreCatalog.parse(text.replace("\"zod\"", "\"@deepseek-ai/dsh\"")) }
+    }
+
+    @Test fun `首个下载前拒绝混入安装命令及重复版本或过期条目`() {
+        val host = "0.2.2-rc.5"
+        val group = catalog.forHost(host).getValue("dsh-context")
+        val first = PluginStoreRequest(StoreAction.DOWNLOAD, group.first(), host, host)
+        val second = first.copy(release = group.last())
+        catalog.checkBatch(listOf(first, second))
+        catalog.checkBatch(listOf(first.copy(action = StoreAction.INSTALL)))
+        for (bad in listOf(first.copy(host = "0.3.0-rc.4"), second.copy(action = StoreAction.INSTALL),
+            second.copy(expectedActive = "0.3.0-rc.4"), second.copy(release = group.last().copy(bytes = 1)),
+            second.copy(release = catalog.forHost(host).getValue("@eduwork/dsh-side-chat").first()))) {
+            assertThrows(RuntimeFailure::class.java) { catalog.checkBatch(listOf(first, bad)) }
+        }
+        assertThrows(RuntimeFailure::class.java) { catalog.checkBatch(emptyList()) }
+    }
 }

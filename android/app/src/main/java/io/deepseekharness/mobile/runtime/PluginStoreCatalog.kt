@@ -14,7 +14,7 @@ internal enum class StoreAction(val wire: String) {
 internal data class StoreRelease(
     val id: String, val version: String, val hosts: Set<String>, val author: String,
     val license: String, val bytes: Long, val integrity: String,
-    val repository: String, val react: String?,
+    val repository: String, val react: String?, val dependencies: Set<String>,
 )
 
 internal data class PluginStoreRequest(
@@ -22,9 +22,25 @@ internal data class PluginStoreRequest(
 )
 
 /** 目录随 APK 签名。界面不能指定下载地址、路径、命令、摘要或未收录的版本。 */
-internal class PluginStoreCatalog private constructor(val releases: List<StoreRelease>) {
+internal class PluginStoreCatalog private constructor(
+    val releases: List<StoreRelease>, private val dependencyBytes: Map<String, Long>,
+) {
     val hosts = releases.flatMap { it.hosts }.distinct().sortedWith(HarnessPackageCatalog::compareVersions)
     fun forHost(host: String) = releases.filter { host in it.hosts }.groupBy { it.id }
+
+    /** 估算压缩包流量上限。同一依赖在一个批次中只下载一次，已有缓存还能进一步减少流量。 */
+    fun downloadUpperBound(rows: List<StoreRelease>): Long = rows.sumOf { it.bytes } +
+        rows.flatMap { it.dependencies }.toSet().sumOf { dependencyBytes.getValue(it) }
+
+    /** 先校验整批，再执行首个请求。只有同一插件的不同版本可以合并预下载。 */
+    fun checkBatch(requests: List<PluginStoreRequest>) {
+        if (requests.size !in 1..releases.size || requests.distinctBy { it.release.version }.size != requests.size ||
+            requests.size > 1 && requests.any { it.action != StoreAction.DOWNLOAD || it.release.id != requests.first().release.id }) {
+            throw RuntimeFailure("PLUGIN_INPUT_INVALID", "插件下载列表无效")
+        }
+        // 此处只检查页面快照一致性。每次真正执行前仍需在生命周期锁内核对当前宿主。
+        requests.forEach { arguments(it, requests.first().expectedActive) }
+    }
 
     /** 版本页仅需绑定关系，不向界面传递保留区路径、事务号和依赖清单。 */
     fun bindings(index: JSONObject): JSONArray {
@@ -58,6 +74,15 @@ internal class PluginStoreCatalog private constructor(val releases: List<StoreRe
         private val repository = Regex("[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
         private val digest = Regex("sha512-[A-Za-z0-9+/]{86}==")
 
+        private fun checkedPackage(item: JSONObject): String {
+            val id = item.getString("id")
+            require(id.length in 1..214 && RuntimePluginManager.PACKAGE.matches(id) && ".." !in id)
+            require(!id.startsWith("@deepseek-ai/") && !id.startsWith("@deepseek-harness/") && id !in setOf("react", "react-dom", "cordis", "dshmarket"))
+            require(validVersion(item.getString("version")) && digest.matches(item.getString("integrity")))
+            require(item.getLong("bytes") in 1..8388608L)
+            return id
+        }
+
         fun load(context: Context) = context.assets.open("support/plugin-store.json").bufferedReader().use { parse(it.readText()) }
 
         fun parse(text: String): PluginStoreCatalog {
@@ -66,6 +91,15 @@ internal class PluginStoreCatalog private constructor(val releases: List<StoreRe
                 val data = JSONObject(text)
                 require(data.getInt("format") == 1)
                 val sources = data.getJSONObject("plugins")
+                val dependencies = data.getJSONArray("dependencies")
+                require(dependencies.length() <= 128)
+                val sizes = mutableMapOf<String, Long>()
+                for (i in 0 until dependencies.length()) {
+                    val dep = dependencies.getJSONObject(i)
+                    val id = checkedPackage(dep)
+                    require(!sources.has(id) && !sizes.containsKey(id))
+                    sizes[id] = dep.getLong("bytes")
+                }
                 val items = data.getJSONArray("releases")
                 require(items.length() in 1..128)
                 val rows = List(items.length()) { i ->
@@ -74,9 +108,11 @@ internal class PluginStoreCatalog private constructor(val releases: List<StoreRe
                     require(targets.length() in 1..32)
                     val hosts = List(targets.length()) { targets.getString(it) }.toSet()
                     require(hosts.size == targets.length() && hosts.all(::validVersion))
-                    val id = item.getString("id")
-                    require(id.length in 1..214 && RuntimePluginManager.PACKAGE.matches(id) && ".." !in id)
-                    require(!id.startsWith("@deepseek-ai/") && !id.startsWith("@deepseek-harness/") && id !in setOf("react", "react-dom", "cordis", "dshmarket"))
+                    val id = checkedPackage(item)
+                    val required = item.getJSONArray("dependencies")
+                    require(required.length() <= sizes.size)
+                    val deps = List(required.length()) { required.getString(it) }.toSet()
+                    require(deps.size == required.length() && sizes.keys.containsAll(deps))
                     val repo = sources.getJSONObject(id).getString("repository")
                     require(repository.matches(repo) && ".." !in repo)
                     // 界面仅预筛目录中明确的 React 主版本范围；真正生效前访客会逐项核对包声明。
@@ -84,13 +120,12 @@ internal class PluginStoreCatalog private constructor(val releases: List<StoreRe
                     require(react == null || (react.startsWith("^") && validVersion(react.drop(1)) &&
                         '-' !in react && !react.startsWith("^0.")))
                     StoreRelease(id, item.getString("version"), hosts, item.getString("author"), item.getString("license"),
-                        item.getLong("bytes"), item.getString("integrity"), repo, react).also {
-                        require(validVersion(it.version) && digest.matches(it.integrity) && it.bytes in 1..8388608L)
+                        item.getLong("bytes"), item.getString("integrity"), repo, react, deps).also {
                         require(listOf(it.author, it.license).all { s -> s.length in 1..96 && s.none(Char::isISOControl) })
                     }
                 }
                 require(rows.distinctBy { it.id to it.version }.size == rows.size)
-                return PluginStoreCatalog(rows.sortedWith { a, b -> HarnessPackageCatalog.compareVersions(b.version, a.version) })
+                return PluginStoreCatalog(rows.sortedWith { a, b -> HarnessPackageCatalog.compareVersions(b.version, a.version) }, sizes)
             } catch (failure: Exception) {
                 throw RuntimeFailure("PLUGIN_CONFIG_INVALID", "插件商店目录无效", failure)
             }

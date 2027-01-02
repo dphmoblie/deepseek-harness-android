@@ -1750,7 +1750,8 @@ private fun ActiveTaskProgressCard(
 ) {
     val task = state.task?.takeIf { shouldShowTaskProgress(it, page) } ?: return
     val palette = LocalDshPalette.current
-    val progress = state.progress ?: state.status?.let { s ->
+    val batch = state.storeProgress?.takeIf { task == "插件商店" }
+    val progress = batch?.percent ?: state.progress ?: state.status?.let { s ->
         when {
             s.phase == RuntimePhase.DOWNLOADING && s.totalBytes > 0 ->
                 (s.downloadedBytes * 100L / s.totalBytes).toInt().coerceIn(0, 100)
@@ -1768,7 +1769,7 @@ private fun ActiveTaskProgressCard(
         ) {
             Text(tr(task), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = palette.cardInk)
             Text(
-                progress?.let { "$it%" } ?: tr("处理中"),
+                batch?.let { tr("已下载") + " ${it.completed} / ${it.total}" } ?: progress?.let { "$it%" } ?: tr("处理中"),
                 color = palette.accent,
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp,

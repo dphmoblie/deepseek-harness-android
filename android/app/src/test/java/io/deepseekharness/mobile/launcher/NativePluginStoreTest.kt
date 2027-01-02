@@ -1,6 +1,7 @@
 package io.deepseekharness.mobile.launcher
 
 import io.deepseekharness.mobile.runtime.PluginStoreCatalog
+import io.deepseekharness.mobile.runtime.StoreAction
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -51,6 +52,31 @@ class NativePluginStoreTest {
         assertNull(inventory("未知").recommended(group, b))
         val target = "0.4.0-rc.2"
         assertEquals("0.4.46", old.recommended(catalog.forHost(target).getValue(board), target)?.version)
+    }
+
+    @Test fun `跨宿主勾选预下载时跳过已校验缓存且不改变绑定`() {
+        val id = "@linxin666/dsh-client-ui-task-board"
+        val state = JSONObject().put("host", a).put("react", "18.3.1")
+        val cached = JSONObject().put("id", id).put("version", "0.4.21")
+        state.put("downloads", JSONArray().put(cached))
+        val inventory = StoreInventory(JSONObject().put("store", state), catalog)
+        val plans = inventory.pendingDownloads(id, a)
+        assertEquals(listOf("0.4.46", "0.4.37", "0.4.20"), plans.map { it.release.version })
+        assertTrue(plans.all { it.action == StoreAction.DOWNLOAD && it.host in it.release.hosts && it.expectedActive == a })
+        val selected = plans.filterNot { it.release.version == "0.4.37" }
+        catalog.checkBatch(selected)
+        assertEquals(2, selected.size)
+        assertNull(inventory.selected(id, a))
+        assertTrue(StoreInventory(null, catalog).pendingDownloads(id, a).isEmpty())
+        assertTrue(inventory.pendingDownloads("unknown", a).isEmpty())
+    }
+
+    @Test fun `批量进度按已校验版本计数且不接受越界值`() {
+        assertEquals(0, StoreBatchProgress(0, 3).percent)
+        assertEquals(66, StoreBatchProgress(2, 3).percent)
+        assertEquals(100, StoreBatchProgress(3, 3).percent)
+        assertThrows(IllegalArgumentException::class.java) { StoreBatchProgress(1, 0) }
+        assertThrows(IllegalArgumentException::class.java) { StoreBatchProgress(4, 3) }
     }
 
     @Test fun `版本切换只显示已绑定的可信版本不输出事务路径`() {

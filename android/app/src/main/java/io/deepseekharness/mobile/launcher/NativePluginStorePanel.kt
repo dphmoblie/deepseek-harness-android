@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -16,6 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,6 +43,13 @@ private val StoreAction.label get() = when (this) {
 }
 
 private data class StoreIntro(val name: String, val description: String, val impact: String)
+
+/** 按已校验版本计数，不把版本进度当作网络字节进度。 */
+internal data class StoreBatchProgress(val completed: Int, val total: Int) {
+    init { require(total in 2..128 && completed in 0..total) }
+    val percent get() = completed * 100 / total
+}
+
 private val intros = mapOf(
     "dsh-context" to StoreIntro("上下文洞察", "查看上下文用量与缓存命中率", "可读取会话用量与工具活动。"),
     "@eduwork/dsh-side-chat" to StoreIntro("会话侧聊", "从任意消息开启临时分支", "可读取会话消息并创建分支。"),
@@ -53,7 +62,7 @@ private fun JSONObject?.rows(key: String, limit: Int): List<JSONObject> {
 }
 
 /** 显示名、来源、版本只来自 APK；访客只提供与可信条目对应的状态，不接收远程图标或富文本。 */
-internal class StoreInventory(payload: JSONObject?, catalog: PluginStoreCatalog) {
+internal class StoreInventory(payload: JSONObject?, private val catalog: PluginStoreCatalog) {
     private val info = payload?.optJSONObject("store")
     val active = info?.optString("host")?.takeIf { it.length <= 64 && HarnessPackageCatalog.VERSION.matches(it) }
     val react = info?.optString("react")?.takeIf { it.length <= 64 && HarnessPackageCatalog.VERSION.matches(it) }
@@ -80,8 +89,33 @@ internal class StoreInventory(payload: JSONObject?, catalog: PluginStoreCatalog)
         HarnessPackageCatalog.compareVersions(row.version, it) > 0
     } == true
     fun cached(row: StoreRelease) = downloads.any { it.optString("id") == row.id && it.optString("version") == row.version }
+    /** 下载缓存跨宿主共享。目标版本只用于校验收录关系，不会写入绑定。 */
+    fun pendingDownloads(id: String, host: String): List<PluginStoreRequest> {
+        val current = active ?: return emptyList()
+        return catalog.releases.filter { it.id == id && !cached(it) }.map { row ->
+            PluginStoreRequest(StoreAction.DOWNLOAD, row, if (host in row.hosts) host else row.hosts.first(), current)
+        }
+    }
     fun prepared(row: StoreRelease, host: String) = copies.any { it.optString("id") == row.id && it.optString("version") == row.version && it.optString("host") == host }
     fun referenced(row: StoreRelease) = copies.any { it.optString("id") == row.id && it.optString("version") == row.version && it.optBoolean("selected") }
+}
+
+@Composable
+private fun DownloadChoice(row: StoreRelease, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val palette = LocalDshPalette.current
+    // 整行共用一个勾选节点，窄屏上版本号和支持的宿主可以分别换行。
+    Row(
+        Modifier.fillMaxWidth().background(if (checked) palette.accentSoft else palette.surfaceMuted, RoundedCornerShape(12.dp))
+            .toggleable(checked, role = Role.Checkbox, onValueChange = onChange).heightIn(min = 48.dp).padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked, onCheckedChange = null, colors = CheckboxDefaults.colors(checkedColor = palette.accent))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("v${row.version} · ${(row.bytes + 1023) / 1024} KiB", color = palette.ink, fontWeight = FontWeight.SemiBold)
+            Text("DSH ${row.hosts.joinToString(" · ")}", color = palette.muted, fontSize = 12.sp)
+            row.react?.let { Text("React $it", color = palette.muted, fontSize = 12.sp) }
+        }
+    }
 }
 
 @Composable
@@ -253,13 +287,29 @@ internal fun NativePluginStorePanel(
     if (pending.isNotEmpty()) {
         val first = pending.first()
         val row = first.release
-        StoreSheet(tr(first.action.label), { pending = emptyList() }) {
+        val batch = pending.size > 1
+        var excluded by remember(pending) { mutableStateOf(emptySet<String>()) }
+        val plans = pending.filterNot { it.release.version in excluded }
+        StoreSheet(tr(if (batch) "选择下载版本" else first.action.label), { pending = emptyList() }) {
             Text(tr(intros.getValue(row.id).name), fontSize = 18.sp, fontWeight = FontWeight.Bold)
             Text("${row.id} · npm\nGitHub · ${row.repository}\n${row.license}", color = palette.muted, fontSize = 13.sp)
-            pending.forEach { plan ->
-                val old = inventory.version(plan.release.id, plan.host)
+            if (batch) {
+                pending.forEach { plan ->
+                    val version = plan.release.version
+                    DownloadChoice(plan.release, version !in excluded) { checked ->
+                        excluded = if (checked) excluded - version else excluded + version
+                    }
+                }
+                Text(tr("已选") + " ${plans.size} / ${pending.size}", fontWeight = FontWeight.SemiBold)
+            } else {
+                val old = inventory.version(row.id, first.host)
                 val change = if (old != null && first.action == StoreAction.INSTALL) "$old → " else ""
-                Text("DSH ${plan.host} · $change${plan.release.version} · ${(plan.release.bytes + 1023) / 1024} KiB")
+                Text("DSH ${first.host} · $change${row.version}")
+            }
+            if (first.action == StoreAction.DOWNLOAD || first.action == StoreAction.INSTALL &&
+                !inventory.cached(row) && !inventory.prepared(row, first.host)) {
+                val bytes = catalog.downloadUpperBound(plans.map { it.release })
+                Text(tr("最多下载（含依赖）") + " ${(bytes + 1023) / 1024} KiB", color = palette.muted, fontSize = 13.sp)
             }
             Text(tr(when (first.action) {
                 StoreAction.INSTALL -> "仅在绑定的 Harness 版本加载。安装不执行脚本，启用后插件可运行代码。"
@@ -269,8 +319,7 @@ internal fun NativePluginStorePanel(
                 else -> "锁定后需先解锁才能更换插件版本。"
             }), color = palette.muted)
             if (first.action == StoreAction.INSTALL) Text(tr(intros.getValue(row.id).impact), color = palette.muted)
-            DshPrimaryButton(tr("确认"), !blocked && active == first.expectedActive, {
-                val plans = pending
+            DshPrimaryButton(tr("确认"), plans.isNotEmpty() && !blocked && active == first.expectedActive, {
                 pending = emptyList()
                 details = null
                 onAction(plans)
@@ -317,10 +366,11 @@ internal fun NativePluginStorePanel(
                 else if (!inventory.referenced(row)) DshSecondaryButton(tr("清理下载缓存"), !blocked, { ask(StoreAction.REMOVE, row) }, compact = true)
             }
         }
-        val missing = catalog.releases.filter { it.id == chosen && !inventory.cached(it) }
-        if (missing.size > 1 && active != null) DshSecondaryButton(tr("下载全部版本"), !blocked, {
-            pending = missing.map { row -> PluginStoreRequest(StoreAction.DOWNLOAD, row, if (host in row.hosts) host else row.hosts.first(), active) }
-        }, icon = DshIcons.Download, fullWidth = true)
+        val missing = inventory.pendingDownloads(chosen, host)
+        if (missing.size > 1 || missing.any { it.host != host }) {
+            DshSecondaryButton(tr(if (missing.size > 1) "选择下载版本" else "下载其他版本"), !blocked,
+                { pending = missing }, icon = DshIcons.Download, fullWidth = true)
+        }
         DshSecondaryButton(tr("关闭"), onClick = { details = null }, fullWidth = true)
     }
 }
