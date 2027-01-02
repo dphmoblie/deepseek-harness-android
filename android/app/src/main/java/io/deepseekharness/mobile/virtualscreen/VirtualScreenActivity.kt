@@ -70,9 +70,11 @@ class VirtualScreenActivity : Activity() {
     private lateinit var record: Button
     private lateinit var modes: HorizontalScrollView
     private lateinit var palette: DshPalette
+    private var wallpaperView: ImageView? = null
     private var wallpaperBitmap: Bitmap? = null
+    private var cachedLauncherText: LauncherText? = null
     private val appIcons = mutableMapOf<String, Drawable?>()
-    private var inPipMode = false
+    @Volatile private var inPipMode = false
     private var pendingEnterPip = false
     private val modeButtons = mutableMapOf<String, Button>()
     /**
@@ -95,7 +97,7 @@ class VirtualScreenActivity : Activity() {
      */
     private var preview: VirtualScreenFrame? = null
     private var selecting = true
-    private var resumed = false
+    @Volatile private var resumed = false
     private var actionPending = false
     private var stopPending = false
     private var launchPendingUntil = 0L
@@ -215,19 +217,26 @@ class VirtualScreenActivity : Activity() {
 
     private fun localizedVirtualScreenError(): String {
         val code = VirtualScreenService.lastErrorCode
+        val raw = VirtualScreenService.lastError
         if (code.isNotBlank()) {
-            val tr = LauncherText(this, AppLanguage.current(this))::tr
-            val mapped = tr(launcherErrorMessage(code))
-            if (mapped.isNotBlank()) return mapped
+            val generic = launcherErrorMessage("NATIVE_OPERATION_FAILED")
+            val message = launcherErrorMessage(code)
+            if (message != generic || raw.isBlank()) {
+                val tr = (cachedLauncherText ?: LauncherText(this, AppLanguage.current(this)).also { cachedLauncherText = it })::tr
+                val mapped = tr(message)
+                if (mapped.isNotBlank()) return mapped
+            }
         }
-        return VirtualScreenService.lastError
+        return raw
     }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         AppOrientationPreference.apply(this)
         createdLanguage = AppLanguage.current(this)
+        cachedLauncherText = LauncherText(this, createdLanguage)
         createdTheme = AppThemePreference.current(this)
+        inPipMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         val appearance = LauncherAppearanceStore.read(this)
         createdAppearance = appearance
         val systemDark = (applicationContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -257,15 +266,16 @@ class VirtualScreenActivity : Activity() {
             )
         }
         windowRoot.addView(ambientBackdrop, FrameLayout.LayoutParams(-1, -1))
-        val wallpaperView = ImageView(this).apply {
+        val wallpaper = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE
         }
+        wallpaperView = wallpaper
         val scrimView = View(this).apply {
             setBackgroundColor(palette.bgScrim.toArgb())
             visibility = View.GONE
         }
-        windowRoot.addView(wallpaperView, FrameLayout.LayoutParams(-1, -1))
+        windowRoot.addView(wallpaper, FrameLayout.LayoutParams(-1, -1))
         windowRoot.addView(scrimView, FrameLayout.LayoutParams(-1, -1))
         appearance.backgroundUri?.let { uriString ->
             worker.execute {
@@ -276,11 +286,12 @@ class VirtualScreenActivity : Activity() {
                         return@post
                     }
                     if (bmp != null && !bmp.isRecycled) {
-                        wallpaperBitmap?.recycle()
+                        val previous = wallpaperBitmap
                         wallpaperBitmap = bmp
-                        wallpaperView.setImageBitmap(bmp)
-                        wallpaperView.visibility = View.VISIBLE
+                        wallpaper.setImageBitmap(bmp)
+                        wallpaper.visibility = View.VISIBLE
                         scrimView.visibility = View.VISIBLE
+                        previous?.recycle()
                     }
                 }
             }
@@ -645,6 +656,13 @@ class VirtualScreenActivity : Activity() {
         styleModeChips(running = false, activeMode = "")
         styleControlButtons(running = false, recording = false, hasSession = false)
         setContentView(windowRoot)
+        if (inPipMode) {
+            headerRow.visibility = View.GONE
+            statusCard.visibility = View.GONE
+            controlsDock.visibility = View.GONE
+            modes.visibility = View.GONE
+            rootLayout.setPadding(0, 0, 0, 0)
+        }
         // 传入与页面同一枚令牌：状态栏/导航栏与页面底色同源，不会在安全区露出一条色带。
         AppThemePreference.applySafely(this, surface)
         fun loadEntries() {
@@ -897,6 +915,14 @@ class VirtualScreenActivity : Activity() {
     }
 
     override fun onStop() {
+        // 关闭画中画或退至后台时 Android 可能不立即 finish，必须在此卸载预览停止后台 60~185 FPS 拉帧。
+        preview?.let { content.removeView(it) }
+        preview = null
+        if (io.deepseekharness.mobile.overlay.OverlayCoordinator.activeHost != io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.OVERLAY) {
+            io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(
+                io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.INLINE,
+            )
+        }
         AppForeground.onActivityStopped()
         TaskNotification.refreshTaskStatus(this)
         super.onStop()
@@ -928,11 +954,14 @@ class VirtualScreenActivity : Activity() {
         val service = VirtualScreenService.current ?: return
         if (!selecting) {
             val spec = pageSpec()
-            service.hideOverlay(io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP)
-            io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(
-                io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP,
-            )
-            VirtualScreenPipController.enterOnUserLeaveHint(this, shouldEnter = true, width = spec.widthPx, height = spec.heightPx)
+            // API 31+ 由 setAutoEnterEnabled 自动进画中画并回调 onPictureInPictureModeChanged(true)；
+            // API 26-30 仅在 enterOnUserLeaveHint 返回 true 时切到 PIP，失败时绝不把 activeHost 卡死在 PIP。
+            if (VirtualScreenPipController.enterOnUserLeaveHint(this, shouldEnter = true, width = spec.widthPx, height = spec.heightPx)) {
+                service.hideOverlay(io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP)
+                io.deepseekharness.mobile.overlay.OverlayCoordinator.transitionTo(
+                    io.deepseekharness.mobile.overlay.VirtualScreenSurfaceHost.PIP,
+                )
+            }
         }
     }
 
@@ -1010,6 +1039,8 @@ class VirtualScreenActivity : Activity() {
         if (activeInstance === this) activeInstance = null
         main.removeCallbacksAndMessages(null)
         worker.shutdown()
+        wallpaperView?.setImageDrawable(null)
+        wallpaperView = null
         wallpaperBitmap?.recycle()
         wallpaperBitmap = null
         appIcons.clear()
@@ -1087,14 +1118,13 @@ class VirtualScreenActivity : Activity() {
         internal fun isActiveInPip(): Boolean {
             val activity = activeInstance ?: return false
             if (activity.isFinishing || activity.isDestroyed) return false
-            return activity.inPipMode || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode)
+            return activity.inPipMode
         }
 
         internal fun isActiveFullscreen(): Boolean {
             val activity = activeInstance ?: return false
             if (activity.isFinishing || activity.isDestroyed) return false
-            return activity.resumed && !activity.inPipMode &&
-                !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInPictureInPictureMode)
+            return activity.resumed && !activity.inPipMode
         }
 
         internal fun dismissIfActive() {

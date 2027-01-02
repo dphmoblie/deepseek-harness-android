@@ -227,12 +227,34 @@ class NativeManagementTest {
                     .put("action", "wait")
                     .put("locateMode", "coordinate"))))
             .toString()
-        val created = WorkflowBundleImporter.importJson(store, bundle)
+        val created = WorkflowBundleImporter.importJson(store, bundle, disallowPackage = "io.deepseekharness.mobile")
         assertEquals("sample.import.1", created.id)
         assertEquals("r1", created.revision)
-        val updated = WorkflowBundleImporter.importJson(store, bundle.replace("测试导入流", "测试导入流二"))
+        // 外部导入不得保留未受信任的自动启用或 AI 调用标志。
+        assertFalse(created.enabled || created.harnessCallable || created.autoLoadOnStart)
+        val updated = WorkflowBundleImporter.importJson(store, bundle.replace("测试导入流", "测试导入流二"), disallowPackage = "io.deepseekharness.mobile")
         assertEquals("测试导入流二", updated.name)
         assertEquals("r2", updated.revision)
+        assertThrows(AutomationWorkflowException::class.java) {
+            WorkflowBundleImporter.importJson(
+                store,
+                bundle.replace("org.example.app", "io.deepseekharness.mobile"),
+                disallowPackage = "io.deepseekharness.mobile",
+            )
+        }
+    }
+
+    @Test fun `解析监听端口套接字 inode 支持零填充十六进制端口并取第十列`() {
+        val sample = sequenceOf(
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
+            "   0: 0100007F:0C08 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10234        0 987654 1 0000000000000000 100 0 0 10 0",
+            "   1: 0100007F:0C08 0100007F:D431 01 00000000:00000000 00:00000000 00000000 10234        0 111222 1 0000000000000000 20 4 0 10 -1",
+            "   2: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000 10234        0 333444 1 0000000000000000 100 0 0 10 0",
+        )
+        assertEquals(
+            setOf("987654"),
+            io.deepseekharness.mobile.runtime.RuntimeSupervisor.parseListeningSocketInodes(sample, 3080),
+        )
     }
 
     @Test fun `原生启动器仅接收已知 Harness 安装阶段与联网阶段有界计数`() {

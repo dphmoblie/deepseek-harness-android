@@ -69,6 +69,7 @@ internal fun NativeAutomationHubPanel(
     onResume: () -> Unit,
     onEmergencyStop: () -> Unit,
     onControlMaa: (String) -> Unit,
+    onControlWorkflow: (String, String?) -> Unit,
     onOpenCreate: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenLogs: () -> Unit,
@@ -146,7 +147,8 @@ internal fun NativeAutomationHubPanel(
                     DshSecondaryButton(
                         text = tr("暂停"),
                         icon = DshIcons.Square,
-                        enabled = !busy && running,
+                        // 暂停与紧急停止不受长操作 busy 锁阻塞（与 LauncherViewModel.automationControl 保持一致）。
+                        enabled = running,
                         compact = true,
                         modifier = Modifier.weight(1f),
                         onClick = onPause,
@@ -163,7 +165,7 @@ internal fun NativeAutomationHubPanel(
                 DshDangerQuietButton(
                     text = tr("紧急停止"),
                     icon = DshIcons.AlertTriangle,
-                    enabled = !busy && (!off || workflowRun?.optBoolean("active") == true || maaProgress?.active == true),
+                    enabled = !off || workflowRun?.optBoolean("active") == true || maaProgress?.active == true,
                     compact = true,
                     fullWidth = true,
                     onClick = onEmergencyStop,
@@ -204,15 +206,18 @@ internal fun NativeAutomationHubPanel(
             }
         }
 
-        // 状态条 2：副屏自动化状态条
+        // 状态条 2：副屏自动化状态条（按当前实际运行的引擎分派控制指令）
+        val maaActive = maaProgress?.active == true
+        val wfActive = !maaActive && workflowRun?.optBoolean("active") == true
+        val activeWorkflowId = workflowRun?.optString("workflowId")?.takeIf { it.isNotBlank() }
         AutomationHubBarCard(
             progress = maaProgress,
             workflowRun = workflowRun,
             tr = tr,
             onOpenLibrary = onOpenLibrary,
-            onPause = { onControlMaa("pause") },
-            onResume = { onControlMaa("resume") },
-            onStop = { onControlMaa("stop") },
+            onPause = { if (wfActive) onControlWorkflow("pause", activeWorkflowId) else onControlMaa("pause") },
+            onResume = { if (wfActive) onControlWorkflow("resume", activeWorkflowId) else onControlMaa("resume") },
+            onStop = { if (wfActive) onControlWorkflow("stop", activeWorkflowId) else onControlMaa("stop") },
         )
 
         // 若正在录制，展示醒目提示条
@@ -654,6 +659,7 @@ internal fun NativeAutomationAppDetailPanel(
     onSaveAppQueue: (AutomationAppQueueConfig, Boolean) -> Unit,
     onRecomputeMaaDetail: (String, String?, JSONObject?) -> Unit,
     onSaveMaaState: (String, JSONObject?, String?) -> Unit,
+    onSaveAndRunMaa: (String, JSONObject?, String?, String, String?, Boolean) -> Unit,
     onDeleteMaaPackage: (String) -> Unit,
     onRunMaa: (String, String, String?, Boolean) -> Unit,
     onDismissMaaConflict: () -> Unit,
@@ -715,6 +721,7 @@ internal fun NativeAutomationAppDetailPanel(
                 tr = tr,
                 onRecomputeDetail = onRecomputeMaaDetail,
                 onSaveState = onSaveMaaState,
+                onSaveAndRun = onSaveAndRunMaa,
                 onDeletePackage = onDeleteMaaPackage,
                 onRun = onRunMaa,
                 onDismissConflict = onDismissMaaConflict,

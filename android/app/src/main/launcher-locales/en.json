@@ -612,6 +612,7 @@
   "正在启动本机服务": "Starting the on-device service",
   "正在处理，请稍候…": "Processing, please wait…",
   "正在截取屏幕画面分析界面": "Capturing screenshot to analyze UI",
+  "已采集现场结果，正在推理下一步操作…": "Captured screen context, reasoning next step…",
   "正在打开目标应用": "Launching target app",
   "正在按工作流节点自动执行": "Running workflow nodes automatically",
   "正在确认当前前台应用": "Checking foreground app",

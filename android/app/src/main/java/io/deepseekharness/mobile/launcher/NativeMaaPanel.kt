@@ -55,6 +55,7 @@ internal fun NativeMaaPanel(
     tr: (String) -> String,
     onRecomputeDetail: (String, String?, JSONObject?) -> Unit,
     onSaveState: (String, JSONObject?, String?) -> Unit,
+    onSaveAndRun: (String, JSONObject?, String?, String, String?, Boolean) -> Unit,
     onDeletePackage: (String) -> Unit,
     onRun: (String, String, String?, Boolean) -> Unit,
     onDismissConflict: () -> Unit,
@@ -73,7 +74,8 @@ internal fun NativeMaaPanel(
 
     var activeTab by remember(detail.id) { mutableStateOf("tasks") }
     var draftState by remember(detail.id, detail.state.toString()) { mutableStateOf(detail.stateCopy()) }
-    var dirty by remember(detail.id, detail.state.toString()) { mutableStateOf(false) }
+    // dirty 只在切换包或显式保存/重置后清零，避免选项重算回传草稿状态时误清除「未保存」标记。
+    var dirty by remember(detail.id) { mutableStateOf(false) }
     var inspectedTask by remember(detail.id) { mutableStateOf(detail.task) }
     var selectedGroup by remember(detail.id) { mutableStateOf(detail.state.optString("group")) }
     var nodeQuery by remember(detail.id) { mutableStateOf("") }
@@ -144,7 +146,7 @@ internal fun NativeMaaPanel(
                         compact = true,
                         fullWidth = false,
                         glow = false,
-                        onClick = { onSaveState(detail.id, draftState.deepCopy(), inspectedTask.ifBlank { detail.task }) },
+                        onClick = { dirty = false; onSaveState(detail.id, draftState.deepCopy(), inspectedTask.ifBlank { detail.task }) },
                     )
                 } else {
                     DshSecondaryButton(
@@ -152,7 +154,7 @@ internal fun NativeMaaPanel(
                         icon = DshIcons.Save,
                         enabled = !busy && !isRunActive,
                         compact = true,
-                        onClick = { onSaveState(detail.id, draftState.deepCopy(), inspectedTask.ifBlank { detail.task }) },
+                        onClick = { dirty = false; onSaveState(detail.id, draftState.deepCopy(), inspectedTask.ifBlank { detail.task }) },
                     )
                 }
                 DshSecondaryButton(
@@ -206,8 +208,9 @@ internal fun NativeMaaPanel(
                 enabled = canExecute && inspectedTask.isNotBlank(),
                 compact = true,
                 onClick = {
-                    if (dirty) onSaveState(detail.id, draftState.deepCopy(), inspectedTask)
-                    onRun(detail.id, "single_task", inspectedTask, false)
+                    val pending = if (dirty) draftState.deepCopy() else null
+                    dirty = false
+                    onSaveAndRun(detail.id, pending, inspectedTask, "single_task", inspectedTask, false)
                 },
             )
             DshPrimaryButton(
@@ -218,8 +221,9 @@ internal fun NativeMaaPanel(
                 fullWidth = false,
                 glow = false,
                 onClick = {
-                    if (dirty) onSaveState(detail.id, draftState.deepCopy(), inspectedTask)
-                    onRun(detail.id, "single_app", null, false)
+                    val pending = if (dirty) draftState.deepCopy() else null
+                    dirty = false
+                    onSaveAndRun(detail.id, pending, inspectedTask, "single_app", null, false)
                 },
             )
         }
@@ -630,7 +634,7 @@ internal fun NativeMaaPanel(
             title = { Text(tr("恢复默认配置"), fontWeight = FontWeight.Bold) },
             text = { Text(tr("将重置此配置包的任务勾选、选项参数与兜底设置，是否继续？")) },
             confirmButton = {
-                DshDangerQuietButton(tr("确认重置"), enabled = !busy, compact = true, onClick = { confirmReset = false; onSaveState(detail.id, null, detail.task) })
+                DshDangerQuietButton(tr("确认重置"), enabled = !busy, compact = true, onClick = { confirmReset = false; dirty = false; onSaveState(detail.id, null, detail.task) })
             },
             dismissButton = { DshSecondaryButton(tr("取消"), compact = true, onClick = { confirmReset = false }) },
         )

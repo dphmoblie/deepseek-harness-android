@@ -155,23 +155,27 @@ internal class OnlineRuntimeUpdateTracker(private val recheckIntervalMs: Long = 
     private var checkedVersion: String? = null
     private var nextCheckAtMs: Long = 0L
 
+    @Synchronized
     fun shouldCheck(installedVersion: String?, runnerAvailable: Boolean, bundledUpdateAvailable: Boolean, nowMs: Long): Boolean {
         if (installedVersion.isNullOrBlank() || !runnerAvailable || bundledUpdateAvailable) return false
         return checkedVersion != installedVersion || nowMs >= nextCheckAtMs
     }
 
+    @Synchronized
     fun recordChecked(installedVersion: String, nowMs: Long, candidateVersion: String?): String? {
         checkedVersion = installedVersion
         nextCheckAtMs = nowMs + recheckIntervalMs
         return candidateVersion?.takeIf { it.isNotBlank() && it != installedVersion }
     }
 
+    @Synchronized
     fun reconcile(installedVersion: String?, bundledUpdateAvailable: Boolean, current: String?): String? {
         if (installedVersion.isNullOrBlank() || bundledUpdateAvailable) return null
         if (checkedVersion != null && checkedVersion != installedVersion) return null
         return current?.takeIf { it != installedVersion }
     }
 
+    @Synchronized
     fun reset() {
         checkedVersion = null
         nextCheckAtMs = 0L
@@ -207,7 +211,7 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     val state = data.asStateFlow()
     private val warm = PrewarmDecision()
     private val updateCheck = OnlineRuntimeUpdateTracker()
-    private var updateCheckJob: Job? = null
+    @Volatile private var updateCheckJob: Job? = null
     private val updateCheckGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     val console = LauncherConsole()
     @Volatile private var runtime: LauncherRuntime? = null
@@ -1134,6 +1138,36 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
         }
     }
 
+    /** 在单次提交内先落盘未保存配置再启动执行，避免两次连续 submit 导致执行请求被忙锁丢弃。 */
+    fun saveAndRunMaa(
+        id: String,
+        pendingState: JSONObject?,
+        currentTask: String?,
+        mode: String,
+        task: String? = null,
+        forceSwitch: Boolean = false,
+    ) = submit("配置包") {
+        reportProgress(18)
+        if (pendingState != null) {
+            automation.saveMaaState(id, pendingState)
+            val detail = automation.detail(id, currentTask, null)
+            val sel = automation.selection(id)
+            val items = automation.list()
+            data.update { it.copy(maaPackages = items, maaDetail = detail, maaSelected = sel) }
+        }
+        reportProgress(52)
+        val conflict = automation.runMaa(id, mode, task, forceSwitch)
+        val progress = automation.progress()
+        reportProgress(100)
+        data.update {
+            it.copy(
+                maaConflict = conflict,
+                maaProgress = progress,
+                notice = if (conflict == null) "已启动执行" else null,
+            )
+        }
+    }
+
     fun dismissMaaConflict() {
         data.update { it.copy(maaConflict = null) }
     }
@@ -1177,11 +1211,14 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
         heightPx: Int = 0,
     ) {
         if (closed || !foreground) return
+        val generation = openGeneration
+        val actRef = java.lang.ref.WeakReference(activity)
         if (!automation.needsVirtualScreenStart(hostWire)) {
             scope.launch(Dispatchers.Main.immediate) {
                 try {
+                    val act = actRef.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
                     automation.validateHostPreconditions(hostWire)
-                    val next = automation.applySurfaceHostOnMain(activity, hostWire)
+                    val next = automation.applySurfaceHostOnMain(act, hostWire)
                     data.update { it.copy(surfaceHost = next, error = null) }
                 } catch (cancel: CancellationException) {
                     throw cancel
@@ -1198,8 +1235,11 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
             reportProgress(35)
             automation.ensureVirtualScreenReady(targetPackage, widthPx, heightPx)
             reportProgress(82)
+            if (closed || !foreground || generation != openGeneration) return@submit
             val next = withContext(Dispatchers.Main.immediate) {
-                automation.applySurfaceHostOnMain(activity, hostWire)
+                if (closed || !foreground || generation != openGeneration) return@withContext automation.resolveLiveSurfaceHost()
+                val act = actRef.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                automation.applySurfaceHostOnMain(act, hostWire)
             }
             reportProgress(100)
             data.update { it.copy(surfaceHost = next) }
@@ -1330,24 +1370,70 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     }
 
     fun resolveWorkflowPatch(id: String, patchId: String, action: String) = submit("自动化工作流") {
+        val source = AutomationWorkflowPreferences.from(app)
         val wf = audited(AuditEvent.ACCESSIBILITY_CONFIG) { automation.resolveWorkflowPatch(id, patchId, action) }
         val revs = automation.listWorkflowRevisions(id)
-        val list = AutomationWorkflowStore.list(AutomationWorkflowPreferences.from(app))
+        val list = AutomationWorkflowStore.list(source)
+        val refreshedDraft = if (data.value.draft?.original?.id == id) {
+            runCatching { WorkflowDraft.edit(source, WorkflowSummary(wf)) }.getOrNull()
+        } else null
         data.update {
             it.copy(
                 workflows = list,
                 reviewWorkflow = wf,
                 reviewRevisions = revs,
+                draft = refreshedDraft ?: it.draft,
                 notice = if (action == "merge") "已合并补丁" else "已忽略补丁",
             )
         }
     }
 
     fun revertWorkflowPatch(id: String, revision: String) = submit("自动化工作流") {
+        val source = AutomationWorkflowPreferences.from(app)
         val wf = audited(AuditEvent.ACCESSIBILITY_CONFIG) { automation.revertWorkflowPatch(id, revision) }
         val revs = automation.listWorkflowRevisions(id)
-        val list = AutomationWorkflowStore.list(AutomationWorkflowPreferences.from(app))
-        data.update { it.copy(workflows = list, reviewWorkflow = wf, reviewRevisions = revs, notice = "已撤回补丁") }
+        val list = AutomationWorkflowStore.list(source)
+        val refreshedDraft = if (data.value.draft?.original?.id == id) {
+            runCatching { WorkflowDraft.edit(source, WorkflowSummary(wf)) }.getOrNull()
+        } else null
+        data.update {
+            it.copy(
+                workflows = list,
+                reviewWorkflow = wf,
+                reviewRevisions = revs,
+                draft = refreshedDraft ?: it.draft,
+                notice = "已撤回补丁",
+            )
+        }
+    }
+
+    /** 规则页首帧合并加载工作流列表与目标应用规则，避免连续两次 submit 被忙锁丢弃。 */
+    fun loadAutomationRulesPage(targetPackage: String) = submit("自动化工作流") {
+        val source = AutomationWorkflowPreferences.from(app)
+        val list = AutomationWorkflowStore.list(source)
+        val maa = automation.list()
+        val access = runCatching { TargetAccess.read(app) }.getOrNull()
+        val rulePkgs = runCatching { automation.readRulePackages() }.getOrElse { emptyList() }
+        val resolvedPkg = targetPackage.ifBlank {
+            val fixed = access?.fixed.orEmpty().toSet()
+            (access?.packages.orEmpty() + list.workflows.map { it.packageName } + maa.map { it.packageName } + rulePkgs)
+                .firstOrNull { it.isNotBlank() && it !in fixed }
+                .orEmpty()
+        }
+        val appCfg = if (resolvedPkg.isNotBlank()) runCatching { automation.readAppConfigState(resolvedPkg) }.getOrNull() else null
+        val rules = if (resolvedPkg.isNotBlank()) runCatching { automation.readAppRules(resolvedPkg) }.getOrElse { emptyList() } else emptyList()
+        data.update {
+            it.copy(
+                workflows = list,
+                maaPackages = maa,
+                access = access ?: it.access,
+                rulePackages = rulePkgs,
+                appRulesPkg = resolvedPkg.ifBlank { it.appRulesPkg },
+                appConfigState = appCfg ?: it.appConfigState,
+                appPaused = appCfg?.config?.paused ?: it.appPaused,
+                appRules = if (resolvedPkg.isNotBlank()) rules else it.appRules,
+            )
+        }
     }
 
     fun loadAppQueue(packageName: String) = submit("自动化工作流") {

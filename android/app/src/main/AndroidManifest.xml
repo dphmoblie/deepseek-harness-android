@@ -215,7 +215,7 @@
 
         <activity
             android:name=".virtualscreen.VirtualScreenActivity"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|uiMode"
             android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleTask"

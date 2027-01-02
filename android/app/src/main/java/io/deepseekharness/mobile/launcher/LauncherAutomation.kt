@@ -204,24 +204,37 @@ internal class LauncherAutomation(private val app: Context) {
         require(uri.scheme == "content" && !uri.authority.isNullOrBlank())
         onProgress?.invoke(15)
         val raw = app.contentResolver.openInputStream(uri)?.use { stream ->
-            val bytes = stream.readBytes()
-            if (bytes.size > MAX_WORKFLOW_BUNDLE_BYTES) throw RuntimeFailure("AUTOMATION_WORKFLOW_INVALID", "工作流文件过大")
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > MAX_WORKFLOW_BUNDLE_BYTES) {
+                    throw RuntimeFailure("AUTOMATION_WORKFLOW_INVALID", "工作流文件过大")
+                }
+                out.write(buf, 0, n)
+            }
             onProgress?.invoke(65)
-            bytes.toString(Charsets.UTF_8)
+            out.toByteArray().toString(Charsets.UTF_8)
         } ?: throw RuntimeFailure("AUTOMATION_WORKFLOW_INVALID", "无法读取工作流文件")
-        WorkflowBundleImporter.importJson(AutomationWorkflowPreferences.from(app), raw)
+        WorkflowBundleImporter.importJson(AutomationWorkflowPreferences.from(app), raw, disallowPackage = app.packageName)
         onProgress?.invoke(100)
     }
 
     fun importStagedWorkflowsIfPresent() {
         val dir = java.io.File(app.filesDir, "pending_workflow_imports")
-        if (!dir.isDirectory) return
+        if (!dir.isDirectory || java.nio.file.Files.isSymbolicLink(dir.toPath())) return
         val store = AutomationWorkflowPreferences.from(app)
-        val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".json") }?.sortedBy { it.name }.orEmpty()
+        val files = dir.listFiles()
+            ?.filter { !java.nio.file.Files.isSymbolicLink(it.toPath()) && it.isFile && it.name.endsWith(".json") }
+            ?.sortedBy { it.name }
+            .orEmpty()
         for (file in files) {
             runCatching {
                 if (file.length() in 2L..MAX_WORKFLOW_BUNDLE_BYTES) {
-                    WorkflowBundleImporter.importJson(store, file.readText(Charsets.UTF_8))
+                    WorkflowBundleImporter.importJson(store, file.readText(Charsets.UTF_8), disallowPackage = app.packageName)
                 }
             }
             file.delete()
@@ -409,7 +422,7 @@ internal class LauncherAutomation(private val app: Context) {
 
     fun failureFrameBytes(runId: String, index: Int): ByteArray? {
         val payload = MaaAutomationRunner.failureFrame(app, runId, index)
-        val b64 = payload.optString("imageBase64")
+        val b64 = payload.optString("base64").ifBlank { payload.optString("imageBase64") }
         if (b64.isBlank()) return null
         return runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }.getOrNull()
     }
@@ -975,39 +988,76 @@ internal object AutomationHistory {
 
 /** 校验并导入单个工作流 JSON（支持 `{ workflow, templates }` 打包格式与纯工作流 JSON），使用本应用独立密钥加密落盘。 */
 internal object WorkflowBundleImporter {
-    fun importJson(store: AutomationWorkflowStorage, raw: String): AutomationWorkflow {
+    private const val MAX_TEMPLATES = 64
+    private const val MAX_TEMPLATE_IMAGE_BYTES = 2 * 1024 * 1024
+
+    fun importJson(
+        store: AutomationWorkflowStorage,
+        raw: String,
+        disallowPackage: String? = null,
+    ): AutomationWorkflow {
         val root = runCatching { JSONObject(raw) }.getOrNull()
             ?: throw AutomationWorkflowException("AUTOMATION_WORKFLOW_INVALID", "工作流 JSON 格式无效")
         val workflowJson = root.optJSONObject("workflow") ?: root
+        // 先校验工作流正文并剥离外部 JSON 里的提权/自动启停标志，再写模板文件，避免畸形包遗留孤儿图片。
+        val parsed = AutomationWorkflow.fromJson(workflowJson)
+        if (!disallowPackage.isNullOrBlank() && parsed.packageName == disallowPackage) {
+            throw AutomationWorkflowException("AUTOMATION_WORKFLOW_INVALID", "不允许导入指向本应用自身的工作流")
+        }
+        val decodedTemplates = mutableListOf<Pair<String, ByteArray>>()
         val templates = root.optJSONObject("templates")
         if (templates != null) {
-            val files = store.files
             val keys = templates.keys()
             while (keys.hasNext()) {
+                if (decodedTemplates.size >= MAX_TEMPLATES) {
+                    throw AutomationWorkflowException("AUTOMATION_WORKFLOW_INVALID", "模板图片数量超过上限")
+                }
                 val expectedName = keys.next()
                 val encoded = templates.optString(expectedName)
                 if (encoded.isBlank()) continue
+                if (encoded.length > MAX_TEMPLATE_IMAGE_BYTES * 2) {
+                    throw AutomationWorkflowException("AUTOMATION_WORKFLOW_INVALID", "模板图片过大")
+                }
                 val bytes = runCatching { java.util.Base64.getDecoder().decode(encoded) }.getOrNull()
                     ?: throw AutomationWorkflowException("AUTOMATION_WORKFLOW_INVALID", "模板图片编码无效")
-                if (files != null) {
+                if (bytes.size > MAX_TEMPLATE_IMAGE_BYTES) {
+                    throw AutomationWorkflowException("AUTOMATION_WORKFLOW_INVALID", "模板图片过大")
+                }
+                decodedTemplates.add(expectedName to bytes)
+            }
+        }
+        return synchronized(workflowActivityLock) {
+            if (AutomationWorkflowRunner.isRunning()) {
+                throw RuntimeFailure("WORKFLOW_BUSY", "请先停止正在执行的任务")
+            }
+            val files = store.files
+            if (files != null) {
+                for ((expectedName, bytes) in decodedTemplates) {
                     val savedName = files.saveImage(bytes)
                     if (savedName != expectedName) {
                         throw AutomationWorkflowException("AUTOMATION_WORKFLOW_INVALID", "模板校验名不匹配")
                     }
                 }
             }
+            val existing = AutomationWorkflowStore.get(store, parsed.id)
+            val now = System.currentTimeMillis()
+            // 保持与 WorkflowDraft 一致的安全边界：外部导入不得自带自动启用、AI 调用授权或高危恢复开关。
+            val prepared = parsed.copy(
+                enabled = false,
+                autoLoadOnStart = false,
+                harnessCallable = false,
+                isWatchdog = false,
+                isHoming = false,
+                aiRecoveryMode = "off",
+                aiSavePatch = false,
+                createdAtMs = if (existing != null) existing.createdAtMs else parsed.createdAtMs.takeIf { it > 0L } ?: now,
+                updatedAtMs = now,
+                lastRunStatus = existing?.lastRunStatus,
+                lastRunAtMs = existing?.lastRunAtMs,
+                pendingPatches = emptyList(),
+            )
+            val mode = if (existing == null) AutomationWorkflowStore.MODE_CREATE else AutomationWorkflowStore.MODE_UPDATE
+            AutomationWorkflowStore.save(store, mode, prepared)
         }
-        val parsed = AutomationWorkflow.fromJson(workflowJson)
-        val existing = AutomationWorkflowStore.get(store, parsed.id)
-        val now = System.currentTimeMillis()
-        val prepared = parsed.copy(
-            createdAtMs = if (existing != null) existing.createdAtMs else parsed.createdAtMs.takeIf { it > 0L } ?: now,
-            updatedAtMs = now,
-            lastRunStatus = existing?.lastRunStatus,
-            lastRunAtMs = existing?.lastRunAtMs,
-            pendingPatches = emptyList(),
-        )
-        val mode = if (existing == null) AutomationWorkflowStore.MODE_CREATE else AutomationWorkflowStore.MODE_UPDATE
-        return AutomationWorkflowStore.save(store, mode, prepared)
     }
 }

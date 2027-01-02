@@ -940,19 +940,35 @@ private fun AutomationRuleQuickDialog(
                 fullWidth = false,
                 glow = false,
                 onClick = {
-                    val primarySelector = Selector(
-                        textContains = selText.trim().takeIf { it.isNotEmpty() },
-                        id = selViewId.trim().takeIf { it.isNotEmpty() },
-                        descContains = selDesc.trim().takeIf { it.isNotEmpty() },
+                    val textVal = selText.trim().takeIf { it.isNotEmpty() }
+                    val idVal = selViewId.trim().takeIf { it.isNotEmpty() }
+                    val descVal = selDesc.trim().takeIf { it.isNotEmpty() }
+                    // 保留原选择器未在快捷弹窗中编辑的字段及精确/包含匹配模式，避免保存无关开关时静默改写选择器。
+                    val useExactText = firstSel?.textContains == null && firstSel?.text != null
+                    val useExactDesc = firstSel?.descContains == null && firstSel?.desc != null
+                    val primarySelector = (firstSel ?: Selector()).copy(
+                        text = if (useExactText) textVal else null,
+                        textContains = if (useExactText) null else textVal,
+                        id = idVal,
+                        desc = if (useExactDesc) descVal else null,
+                        descContains = if (useExactDesc) null else descVal,
                     )
                     if (!primarySelector.isUsable()) {
                         err = tr("请至少填写文本、视图 ID 或描述条件之一")
                         return@DshPrimaryButton
                     }
+                    val prevAction = existing?.action
                     val action = when (actionType) {
-                        "swipe" -> AutomationAction(type = "swipe", direction = swipeDir, durationMs = 300)
-                        "wait" -> AutomationAction(type = "wait", delayMs = 1000)
-                        else -> AutomationAction(type = actionType)
+                        "swipe" -> AutomationAction(
+                            type = "swipe",
+                            direction = swipeDir,
+                            durationMs = if (prevAction?.type == "swipe") prevAction.durationMs else 300,
+                        )
+                        "wait" -> AutomationAction(
+                            type = "wait",
+                            delayMs = if (prevAction?.type == "wait") prevAction.delayMs else 1000,
+                        )
+                        else -> if (prevAction?.type == actionType) prevAction else AutomationAction(type = actionType)
                     }
                     val extraSelectors = existing?.selectors?.drop(1).orEmpty()
                     val candidate = AutomationRule(

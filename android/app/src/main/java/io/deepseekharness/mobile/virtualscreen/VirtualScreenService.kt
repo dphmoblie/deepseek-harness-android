@@ -88,7 +88,7 @@ class VirtualScreenService : Service() {
     @Volatile private var adaptive = false
     private var lastAiFrameAt = 0L
     @Volatile private var snapshot = JSONObject().put("active", false)
-    private var overlay: View? = null
+    @Volatile private var overlay: View? = null
     private var preview: VirtualScreenPreview? = null
     /**
      * 悬浮小窗的窗口参数：几何（位置 / 尺寸 / 可用区域）的权威在 [overlayMachine] 里，
@@ -138,7 +138,10 @@ class VirtualScreenService : Service() {
         }
         BackgroundNotificationGroup.sync(this)
         if (intent == null || intent.action == "stop") { stopSelf(); return START_NOT_STICKY }
-        if (current != null) return START_NOT_STICKY
+        if (current != null) {
+            if (current !== this) stopSelf()
+            return START_NOT_STICKY
+        }
         current = this
         lastErrorResource = 0
         lastErrorCode = ""

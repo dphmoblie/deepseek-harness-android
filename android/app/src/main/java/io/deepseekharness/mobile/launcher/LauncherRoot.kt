@@ -164,16 +164,18 @@ internal fun LauncherRoot(activity: MainActivity, appearance: Int, activate: () 
     val mode = remember(appearance, revision) { AppThemePreference.current(activity) }
     val tr = text::tr
     val night = AppThemePreference.isDark(mode, isSystemInDarkTheme())
-    val selectLanguage: (String) -> Unit = { language ->
+    val selectLanguage: (String, Boolean) -> Unit = { language, syncRuntime ->
         if (AppLanguage.save(activity, language)) {
             revision++
-            val appCtx = activity.applicationContext
-            rootScope.launch(Dispatchers.IO) {
-                runCatching { RuntimeStore(appCtx).syncHarnessLocale(language) }
-                OverlayBallService.refreshAppearance()
-                VirtualScreenService.refreshAppearance()
-                TaskNotification.refreshTaskStatus(appCtx)
-                MainScreenTaskTracker.onPreferenceChanged(appCtx, MainScreenTaskHudPrefs.isEnabled(appCtx))
+            if (syncRuntime) {
+                val appCtx = activity.applicationContext
+                rootScope.launch(Dispatchers.IO) {
+                    runCatching { RuntimeStore(appCtx).syncHarnessLocale(language) }
+                    OverlayBallService.refreshAppearance()
+                    VirtualScreenService.refreshAppearance()
+                    TaskNotification.refreshTaskStatus(appCtx)
+                    MainScreenTaskTracker.onPreferenceChanged(appCtx, MainScreenTaskHudPrefs.isEnabled(appCtx))
+                }
             }
         } else {
             Toast.makeText(activity, tr("保存失败"), Toast.LENGTH_LONG).show()
@@ -218,11 +220,11 @@ internal fun LauncherRoot(activity: MainActivity, appearance: Int, activate: () 
                                 Text("アプリの言語を選択してください。設定からいつでも変更できます。", color = palette.muted, fontSize = 12.5.sp, lineHeight = 17.sp)
                                 Text("앱 언어를 선택하세요. 설정에서 언제든지 변경할 수 있습니다.", color = palette.muted, fontSize = 12.5.sp, lineHeight = 17.sp)
                             }
-                            Languages(null, selectLanguage)
+                            Languages(null) { selectLanguage(it, true) }
                             DshSecondaryButton(
                                 text = "跳过，使用简体中文",
                                 fullWidth = true,
-                                onClick = { selectLanguage("zh-CN") },
+                                onClick = { selectLanguage("zh-CN", true) },
                             )
                         }
                     }
@@ -289,7 +291,7 @@ internal fun LauncherRoot(activity: MainActivity, appearance: Int, activate: () 
                                 onUpdateAppearance = updateAppearance,
                                 onRefreshAppearance = { visualAppearance = LauncherAppearanceStore.read(activity) },
                                 guard = guard,
-                                language = selectLanguage,
+                                language = { selectLanguage(it, false) },
                             ) {
                                 AppThemePreference.applySafely(activity)
                                 syncHarnessThemeIfActive(activity, visualAppearance)
@@ -462,8 +464,10 @@ private fun NativeShell(
                 Page.TARGETS, Page.HISTORY, Page.POLICY, Page.PRESERVE, Page.CLEANUP,
                 Page.APPEARANCE_DISPLAY, Page.APPEARANCE_BACKGROUND, Page.APPEARANCE_DSH,
                 Page.MAA, Page.MODELS, Page.MODELS_PROVIDERS, Page.PERMISSIONS, Page.WORKFLOWS,
-                Page.AUTOMATION_CREATE, Page.AUTOMATION_RULES, Page.AUTOMATION_LIBRARY,
+                Page.AUTOMATION, Page.AUTOMATION_CREATE, Page.AUTOMATION_RULES, Page.AUTOMATION_LIBRARY,
                 Page.AUTOMATION_APP, Page.AUTOMATION_LOGS,
+                Page.DEVICE_CONTROL, Page.DEVICE_SHIZUKU, Page.SECURITY, Page.RUNTIME, Page.RUNTIME_ASSISTANT,
+                Page.DIAGNOSTICS_HUB,
                 Page.TERMINAL, Page.STORAGE, Page.PAIRING, Page.VIRTUAL, Page.DIAGNOSTICS,
                 Page.DIAGNOSTICS_CAPABILITY, Page.FILES, Page.RUNTIME_NETWORK, Page.RUNTIME_KEEPALIVE,
                 Page.UPDATES, Page.BACKUPS, Page.SESSIONS, Page.PLUGINS, Page.PLUGIN_STORE, Page.VERSIONS,
@@ -560,11 +564,7 @@ private fun NativeShell(
                 Page.FILES -> vm.listFiles(state.place, state.directory?.path.orEmpty(), null)
                 Page.MAA -> vm.maa("list", "", null)
                 Page.WORKFLOWS, Page.AUTOMATION_CREATE, Page.AUTOMATION_LIBRARY -> vm.workflow("list", null)
-                Page.AUTOMATION_RULES -> {
-                    vm.workflow("list", null)
-                    val target = state.appRulesPkg.ifBlank { state.selectedAppPackage }
-                    if (target.isNotBlank()) vm.loadAppRules(target)
-                }
+                Page.AUTOMATION_RULES -> vm.loadAutomationRulesPage(state.appRulesPkg.ifBlank { state.selectedAppPackage })
                 Page.AUTOMATION_APP -> {
                     val pkg = state.selectedAppPackage
                     if (pkg.isNotBlank()) vm.loadAutomationAppDetail(pkg) else vm.workflow("list", null)
@@ -1218,6 +1218,7 @@ private fun NativeShell(
                                     onResume = { startOrResume(AutomationControlAction.RESUME) },
                                     onEmergencyStop = { vm.automationControl(AutomationControlAction.EMERGENCY_STOP) },
                                     onControlMaa = vm::controlMaa,
+                                    onControlWorkflow = vm::workflow,
                                     onOpenCreate = { navigate(Page.AUTOMATION_CREATE) },
                                     onOpenLibrary = { navigate(Page.AUTOMATION_LIBRARY) },
                                     onOpenLogs = { navigate(Page.AUTOMATION_LOGS) },
@@ -1270,9 +1271,12 @@ private fun NativeShell(
                                         .distinct()
                                         .sorted()
                                 }
+                                var attemptedRulesPkg by remember { mutableStateOf<String?>(null) }
                                 LaunchedEffect(candidates, state.appRulesPkg, state.busy) {
-                                    if (state.appRulesPkg.isBlank() && candidates.isNotEmpty() && !state.busy) {
-                                        vm.loadAppRules(candidates.first())
+                                    val first = candidates.firstOrNull()
+                                    if (state.appRulesPkg.isBlank() && first != null && !state.busy && attemptedRulesPkg != first) {
+                                        attemptedRulesPkg = first
+                                        vm.loadAppRules(first)
                                     }
                                 }
                                 AutomationRulesAndConfigCards(
@@ -1316,9 +1320,12 @@ private fun NativeShell(
                                 val maaForApp = remember(state.maaPackages, pkg) {
                                     state.maaPackages.orEmpty().firstOrNull { it.packageName == pkg }
                                 }
+                                var attemptedMaaAppId by remember(pkg) { mutableStateOf<String?>(null) }
                                 LaunchedEffect(maaForApp?.id, state.maaDetail?.id, state.busy) {
-                                    if (maaForApp != null && state.maaDetail?.id != maaForApp.id && !state.busy) {
-                                        vm.loadMaaDetail(maaForApp.id)
+                                    val id = maaForApp?.id
+                                    if (id != null && state.maaDetail?.id != id && !state.busy && attemptedMaaAppId != id) {
+                                        attemptedMaaAppId = id
+                                        vm.loadMaaDetail(id)
                                     }
                                 }
                                 NativeAutomationAppDetailPanel(
@@ -1356,6 +1363,7 @@ private fun NativeShell(
                                     onSaveAppQueue = vm::saveAppQueue,
                                     onRecomputeMaaDetail = { id, t, draftObj -> vm.loadMaaDetail(id, t, draftObj) },
                                     onSaveMaaState = vm::saveMaaState,
+                                    onSaveAndRunMaa = vm::saveAndRunMaa,
                                     onDeleteMaaPackage = { id -> vm.deleteMaa(id); back() },
                                     onRunMaa = vm::runMaa,
                                     onDismissMaaConflict = vm::dismissMaaConflict,
@@ -1391,9 +1399,11 @@ private fun NativeShell(
                                 onClearFailureFrame = vm::clearMaaFailureFrame,
                             )
                             Page.MAA -> {
+                                var attemptedMaaId by remember { mutableStateOf<String?>(null) }
                                 LaunchedEffect(state.maaPackages, state.maaDetail, state.busy) {
                                     val first = state.maaPackages?.firstOrNull()
-                                    if (first != null && state.maaDetail == null && !state.busy) {
+                                    if (first != null && state.maaDetail == null && !state.busy && attemptedMaaId != first.id) {
+                                        attemptedMaaId = first.id
                                         vm.loadMaaDetail(first.id)
                                     }
                                 }
@@ -1410,6 +1420,7 @@ private fun NativeShell(
                                     tr = tr,
                                     onRecomputeDetail = { id, t, draftObj -> vm.loadMaaDetail(id, t, draftObj) },
                                     onSaveState = vm::saveMaaState,
+                                    onSaveAndRun = vm::saveAndRunMaa,
                                     onDeletePackage = vm::deleteMaa,
                                     onRun = vm::runMaa,
                                     onDismissConflict = vm::dismissMaaConflict,
@@ -1651,6 +1662,7 @@ internal fun shouldShowTaskProgress(task: String, page: Page): Boolean = when (t
     "预启动", "启动服务", "正在进入对话", "正在停止运行环境",
     "安装运行时", "保留数据修复", "Harness 版本", "重置运行环境" -> true
     "插件管理" -> page == Page.PLUGINS
+    "插件商店" -> page in setOf(Page.PLUGIN_STORE, Page.PLUGINS)
     "文件管理", "上传文件", "编辑", "分享" -> page == Page.FILES
     "共享目录", "选择目录", "移除共享目录" -> page == Page.STORAGE
     "自动化工作流" -> page in setOf(Page.WORKFLOWS, Page.AUTOMATION_CREATE, Page.AUTOMATION_RULES, Page.AUTOMATION_LIBRARY, Page.AUTOMATION_APP)
