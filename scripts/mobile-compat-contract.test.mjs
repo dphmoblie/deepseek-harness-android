@@ -370,9 +370,11 @@ test('installed runtimes receive the APK auth preload before every launch', asyn
   assert.match(resolver, /MobileAuthPreload\.install\(store\.currentRoot\)/)
   assert.match(installer, /usr\/local\/lib\/dsh-mobile-auth\.cjs/)
   assert.match(installer, /ATOMIC_MOVE/)
-  // 宿主直接交接 dsh 启动令牌；stdout 截获只作回退，且必须按完整行匹配。
+  // 宿主直接交接 dsh 启动令牌；stdout/stderr 截获只作回退，且必须按流独立缓冲并按完整行匹配。
   assert.match(preload, /DSH_LAUNCH_TOKEN_PARAM/)
   assert.match(preload, /pendingOutput/)
+  assert.match(preload, /captureStdoutToken/)
+  assert.match(preload, /captureStderrToken/)
   assert.match(preload, /DSH_TOKEN_LINE/)
 })
 

@@ -69,8 +69,15 @@ static bool walk(Inventory *s, int parent, const char *name, unsigned depth) {
         // 记录链接本身和指向，不跨越链接；安装树外的任意跳转不适用缓存。
         char target[PATH_MAX];
         ssize_t n = readlinkat(parent, name, target, sizeof(target));
-        if (n <= 0 || (size_t)n >= sizeof(target) || target[0] == '/') return false;
+        if (n <= 0 || (size_t)n >= sizeof(target)) return false;
         target[n] = '\0';
+        if (target[0] == '/') {
+            // 切换独立版再切回内置版后，profile 目录会使用指向 /opt/dsh/ 的绝对软链；
+            // 仅放行严格位于 /opt/dsh/ 树内且无上级穿越的绝对目标。
+            if (!s->profile || strncmp(target, "/opt/dsh/", 9) != 0) return false;
+            if (strstr(target, "/../") || (n >= 3 && !strcmp(target + n - 3, "/.."))) return false;
+            return feed(s, target, (size_t)n + 1);
+        }
         if (s->profile) return feed(s, target, (size_t)n + 1);
         const char *part = target;
         unsigned level = depth;

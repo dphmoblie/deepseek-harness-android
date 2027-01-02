@@ -28,45 +28,53 @@ const DSH_LAUNCH_TOKEN_PARAM = 'token'
  */
 let finishModuleCache
 let dshToken = null
-let pendingOutput = ''
 const DSH_TOKEN_LINE = /^dsh web: http:\/\/127\.0\.0\.1:[1-9][0-9]{3,4}\/\?token=([A-Za-z0-9_-]{43})(?: \(LAN: [^)\r\n]*\))?$/u
-const captureDshToken = chunk => {
-  if (dshToken !== null) return
-  const text = typeof chunk === 'string'
-    ? chunk
-    : Buffer.isBuffer(chunk)
-      ? chunk.toString('utf8')
-      : chunk instanceof Uint8Array
-        ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('utf8')
-        : ''
-  if (text.length === 0) return
-  pendingOutput += text
-  while (true) {
-    const index = pendingOutput.indexOf('\n')
-    if (index < 0) break
-    const line = pendingOutput.slice(0, index).replace(/\r$/u, '')
-    pendingOutput = pendingOutput.slice(index + 1)
-    const match = DSH_TOKEN_LINE.exec(line)
-    if (match) {
-      dshToken = match[1]
-      const finish = finishModuleCache
-      finishModuleCache = undefined
-      try { finish?.() } catch { /* 缓存可丢弃，不能阻止输出鉴权入口。 */ }
+// stdout 与 stderr 各自独立按行缓冲，避免 stderr 无换行碎片拼接到 stdout 的 dsh web 鉴权行前。
+const createTokenCapturer = () => {
+  let pendingOutput = ''
+  return chunk => {
+    if (dshToken !== null) {
       pendingOutput = ''
       return
     }
+    const text = typeof chunk === 'string'
+      ? chunk
+      : Buffer.isBuffer(chunk)
+        ? chunk.toString('utf8')
+        : chunk instanceof Uint8Array
+          ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('utf8')
+          : ''
+    if (text.length === 0) return
+    pendingOutput += text
+    while (true) {
+      const index = pendingOutput.indexOf('\n')
+      if (index < 0) break
+      const line = pendingOutput.slice(0, index).replace(/\r$/u, '')
+      pendingOutput = pendingOutput.slice(index + 1)
+      const match = DSH_TOKEN_LINE.exec(line)
+      if (match) {
+        dshToken = match[1]
+        const finish = finishModuleCache
+        finishModuleCache = undefined
+        try { finish?.() } catch { /* 缓存可丢弃，不能阻止输出鉴权入口。 */ }
+        pendingOutput = ''
+        return
+      }
+    }
+    // 不换行的异常输出也不能无限增长；只保留足够匹配一行启动信息的尾部。
+    if (pendingOutput.length > 8192) pendingOutput = pendingOutput.slice(-8192)
   }
-  // 不换行的异常输出也不能无限增长；只保留足够匹配一行启动信息的尾部。
-  if (pendingOutput.length > 8192) pendingOutput = pendingOutput.slice(-8192)
 }
+const captureStdoutToken = createTokenCapturer()
+const captureStderrToken = createTokenCapturer()
 const writeOriginal = process.stdout.write.bind(process.stdout)
 process.stdout.write = function (chunk, encoding, callback) {
-  captureDshToken(chunk)
+  captureStdoutToken(chunk)
   return writeOriginal(chunk, encoding, callback)
 }
 const writeErrorOriginal = process.stderr.write.bind(process.stderr)
 process.stderr.write = function (chunk, encoding, callback) {
-  captureDshToken(chunk)
+  captureStderrToken(chunk)
   return writeErrorOriginal(chunk, encoding, callback)
 }
 const BROWSER_COOKIE = 'dsh_browser_session'
@@ -468,12 +476,48 @@ function startResolutionCache(mode, secret) {
   })
   let active = true
   const origResolveFilename = Module._resolveFilename
+  const hostPath = require('node:path')
+  const defaultPathsMemo = new Map()
+  const hasCustomParentPaths = parent => {
+    if (!Array.isArray(parent.paths)) return false
+    const dir = hostPath.dirname(parent.filename)
+    let expected = defaultPathsMemo.get(dir)
+    if (expected === undefined) {
+      expected = Module._nodeModulePaths(dir)
+      if (defaultPathsMemo.size < 4096) defaultPathsMemo.set(dir, expected)
+    }
+    if (parent.paths.length !== expected.length) return true
+    for (let i = 0; i < expected.length; i += 1) {
+      if (parent.paths[i] !== expected[i]) return true
+    }
+    return false
+  }
+  const cjsConditionsKey = options => {
+    if (options === undefined || options === null) return ''
+    if (typeof options !== 'object') return null
+    for (const k of Object.keys(options)) {
+      if (k !== 'conditions') return null
+    }
+    const conds = options.conditions
+    if (conds === undefined) return ''
+    if (typeof conds[Symbol.iterator] !== 'function') return null
+    const list = []
+    for (const c of conds) {
+      if (typeof c !== 'string' || c.length > 32 || !/^[a-zA-Z0-9._-]+$/u.test(c) || list.length >= 12) return null
+      list.push(c)
+    }
+    list.sort()
+    return list.join(',')
+  }
   function cachedResolveFilename(request, parent, isMain, options) {
-    if (!active || isMain || (options != null && (typeof options !== 'object' || options.paths !== undefined)) ||
-        !parent || typeof parent.filename !== 'string' || !cjsFile(parent.filename) || !validSource(request)) {
+    // 区分 options.conditions，并在含 paths/其他选项或 dsh-app-boot 自定义 parent.paths 时旁路缓存。
+    const condKey = cjsConditionsKey(options)
+    if (!active || isMain || condKey === null ||
+        !parent || typeof parent.filename !== 'string' || !cjsFile(parent.filename) || !validSource(request) ||
+        hasCustomParentPaths(parent)) {
       return origResolveFilename.call(this, request, parent, isMain, options)
     }
-    const key = `${parent.filename}\n${request}`
+    const key = `${parent.filename}\n${request}\n${condKey}`
     if (replay) {
       const hit = cjsTable.get(key)
       if (hit !== undefined) return hit
@@ -545,6 +589,7 @@ function startResolutionCache(mode, secret) {
     syncBuiltinESMExports()
     existsMemo.clear()
     pkgReadMemo.clear()
+    defaultPathsMemo.clear()
     if (replay || (table.size === 0 && cjsTable.size === 0)) {
       table.clear()
       cjsTable.clear()
@@ -575,5 +620,13 @@ function startResolutionCache(mode, secret) {
 const cacheMode = process.env.DSH_MOBILE_RESOLUTION
 delete process.env.DSH_MOBILE_RESOLUTION
 if (cacheMode === 'record' || /^[a-f0-9]{64}$/u.test(cacheMode || '')) {
-  try { finishModuleCache = startResolutionCache(cacheMode, token) } catch { /* 旧版运行时保持原解析路径。 */ }
+  try {
+    finishModuleCache = startResolutionCache(cacheMode, token)
+    // 兜底卸载：即使启动日志异常导致未捕获鉴权行，也不让启动期 fs/Module 钩子无限期驻留。
+    setTimeout(() => {
+      const finish = finishModuleCache
+      finishModuleCache = undefined
+      try { finish?.() } catch { /* 兜底收口不得影响主进程。 */ }
+    }, 120_000).unref()
+  } catch { /* 旧版运行时保持原解析路径。 */ }
 }

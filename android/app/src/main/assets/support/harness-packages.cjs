@@ -190,13 +190,28 @@ function compareVersion(left, right) {
   if (preLeft === preRight) return 0
   if (preLeft === null) return 1
   if (preRight === null) return -1
-  return preLeft > preRight ? 1 : -1
+  const leftParts = preLeft.split('.')
+  const rightParts = preRight.split('.')
+  for (let i = 0; i < Math.max(leftParts.length, rightParts.length); i += 1) {
+    if (i >= leftParts.length) return -1
+    if (i >= rightParts.length) return 1
+    const a = leftParts[i]
+    const b = rightParts[i]
+    if (a === b) continue
+    const aNum = /^[0-9]+$/u.test(a)
+    const bNum = /^[0-9]+$/u.test(b)
+    if (aNum && bNum) return Number(a) > Number(b) ? 1 : -1
+    if (aNum !== bNum) return aNum ? -1 : 1
+    return a > b ? 1 : -1
+  }
+  return 0
 }
 /** 在 npm 扁平布局、pnpm 虚拟存储和常规解析三种布局里定位单个包目录；找不到返回 null。 */
 function locate(modules, anchor, name) {
   const flat = path.join(modules, name)
   if (fs.existsSync(path.join(flat, 'package.json'))) return flat
-  try { return path.dirname(createRequire(path.join(anchor, 'package.json')).resolve(name + '/package.json')) } catch {}
+  const anchorFile = path.basename(anchor) === 'package.json' ? anchor : path.join(anchor, 'package.json')
+  try { return path.dirname(createRequire(anchorFile).resolve(name + '/package.json')) } catch {}
   const store = path.join(modules, '.pnpm')
   const prefix = name.replace('/', '+') + '@'
   const entries = fs.existsSync(store) ? fs.readdirSync(store).filter(entry => entry.startsWith(prefix)) : []
@@ -626,7 +641,9 @@ function createManager(root, execute = spawnSync, report = () => {}) {
       if (error && typeof error === 'object' && error.stage === undefined) error.stage = phase
       throw error
     } finally {
-      if (fs.existsSync(stage) && path.dirname(stage) === versions && path.basename(stage).startsWith('.install-')) fs.rmSync(stage, { recursive: true })
+      if (fs.existsSync(stage) && path.dirname(stage) === versions && path.basename(stage).startsWith('.install-')) {
+        try { fs.rmSync(stage, { recursive: true, force: true }) } catch {}
+      }
     }
   }
   // checkpoint 会把内置的第三方插件（如 dshmarket）搬到保留区，并在原位留下链接。
@@ -769,10 +786,10 @@ if (require.main === module) {
     const manager = createManager('/', spawnSync, report)
     if (!['install', 'verify', 'prepare', 'verifyAndPrepare', 'remove', 'environment'].includes(operation)) fail('HARNESS_VERSION_INVALID')
     const result = manager[operation](selected, integrity, lockDigest)
-    process.stdout.write(JSON.stringify(result) + '\n')
+    process.stdout.write('\n' + JSON.stringify(result) + '\n')
   } catch (error) {
     const code = /^HARNESS_[A-Z_]+$/u.test(error.message) ? error.message : 'HARNESS_PACKAGE_FAILED'
-    process.stdout.write(JSON.stringify({
+    process.stdout.write('\n' + JSON.stringify({
       error: code,
       ...(error.stage ? { stage: error.stage } : {}),
       ...(error.detail ? { detail: error.detail } : {}),

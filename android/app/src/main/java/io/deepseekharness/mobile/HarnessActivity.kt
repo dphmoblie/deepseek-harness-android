@@ -192,11 +192,17 @@ class HarnessActivity : AppCompatActivity() {
         val pageHealthy = !pageFailureHandled && webView.url?.let { currentUrl ->
             runCatching { ::allowedOrigin.isInitialized && allowedOrigin.allows(Uri.parse(currentUrl)) }.getOrDefault(false)
         } == true
+        val sameAccess = access == boundAccess
+        // 首页重进同一运行周期会先调用 authorizeHarnessLaunch 清空旧 owner；若页面健康且凭据未变，
+        // 在此处原子续认归属，避免无意义的 2~3 秒整页重载并保证随后的 onResume 不会误退。
+        val ownsAccess = AppAuthenticationState.ownsHarnessAccess(authenticationOwner) ||
+            (!resetToHome && nextSessionId == null && sameAccess && pageHealthy &&
+                AppAuthenticationState.claimHarnessAccess(authenticationOwner, access))
         if (HarnessReopenPolicy.shouldReloadOnNewIntent(
                 resetToHome = resetToHome,
                 nextSessionId = nextSessionId,
-                sameAccess = access == boundAccess,
-                ownsAccess = AppAuthenticationState.ownsHarnessAccess(authenticationOwner),
+                sameAccess = sameAccess,
+                ownsAccess = ownsAccess,
                 pageHealthy = pageHealthy,
             )
         ) {
@@ -852,8 +858,11 @@ class HarnessActivity : AppCompatActivity() {
         if (pageRetryCount < 2) {
             pageRetryCount++
             val delay = 300L * pageRetryCount
+            val gate = pageLoadGate
             pageRetryHandler.postDelayed({
-                if (isFinishing || isDestroyed || !::webView.isInitialized) return@postDelayed
+                if (isFinishing || isDestroyed || !::webView.isInitialized ||
+                    pageLoadGate !== gate || !AppAuthenticationState.ownsHarnessAccess(authenticationOwner)
+                ) return@postDelayed
                 val retryUrl = entryUrlForRetry ?: return@postDelayed
                 webView.settings.cacheMode = WebSettings.LOAD_NO_CACHE
                 val current = boundAccess

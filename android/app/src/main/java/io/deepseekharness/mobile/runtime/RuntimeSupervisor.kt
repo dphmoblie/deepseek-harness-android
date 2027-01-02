@@ -157,7 +157,7 @@ class RuntimeSupervisor(
         // 再清理状态，否则 clearHarnessState 会先删掉用于识别残留的 pid 文件；
         // 若同一次冷启动里 preparePluginManagement() 刚刚回收过，不再重复全表扫描 /proc。
         if (!staleHarnessReapedWhileIdle) {
-            reapStaleHarness()
+            reapStaleHarness(store.installedManifest()?.harnessPort)
         }
         clearHarnessState()
 
@@ -787,7 +787,7 @@ class RuntimeSupervisor(
 
     private fun hasExpectedAuthChallenge(port: Int): Boolean {
         val connection = try {
-            URL("http://127.0.0.1:$port/").openConnection() as HttpURLConnection
+            URL("http://127.0.0.1:$port/").openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection
         } catch (_: Exception) {
             return false
         }
@@ -926,17 +926,11 @@ class RuntimeSupervisor(
      */
     private fun findListeningProcessIdentities(port: Int): List<HarnessProcessIdentity> {
         if (port !in 1024..65535) return emptyList()
-        val targetPort = port.toString(16).uppercase()
         val inodes = buildSet {
             listOf("/proc/net/tcp", "/proc/net/tcp6").forEach { path ->
                 try {
                     File(path).useLines { lines ->
-                        lines.drop(1).forEach { line ->
-                            val fields = line.trim().split(WHITESPACE)
-                            if (fields.size > 11 && fields[3] == "0A" &&
-                                fields[1].substringAfter(':', "") == targetPort
-                            ) add(fields[10])
-                        }
+                        addAll(parseListeningSocketInodes(lines, port))
                     }
                 } catch (_: Exception) {
                     // /proc entries may disappear while processes exit.
@@ -1007,5 +1001,25 @@ class RuntimeSupervisor(
         private const val TOKEN_BYTES = 32
         private const val EXPECTED_AUTH_CHALLENGE = "Basic realm=\"${HarnessAccess.REALM}\", charset=\"UTF-8\""
         private val secureRandom = SecureRandom()
+
+        /**
+         * 解析 Linux `/proc/net/tcp{,6}` 监听套接字的 inode 集合。
+         * 内核以 4 位零填充十六进制输出端口（如 3080 -> `0C08`），且 `inode` 位于第 10 列（下标 9）。
+         */
+        internal fun parseListeningSocketInodes(lines: Sequence<String>, port: Int): Set<String> {
+            if (port !in 1024..65535) return emptySet()
+            val targetPort = "%04X".format(java.util.Locale.ROOT, port)
+            return buildSet {
+                lines.drop(1).forEach { line ->
+                    val fields = line.trim().split(WHITESPACE)
+                    if (fields.size > 9 && fields[3] == "0A" &&
+                        fields[1].substringAfter(':', "").equals(targetPort, ignoreCase = true)
+                    ) {
+                        val inode = fields[9]
+                        if (inode.isNotEmpty() && inode != "0" && inode.all { it.isDigit() }) add(inode)
+                    }
+                }
+            }
+        }
     }
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url'
 const preload = readFileSync(new URL('./mobile-auth-preload.cjs', import.meta.url), 'utf8')
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), 'mobile-cache-'))
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'mobile-cache-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const modules = join(root, 'node_modules')
   const app = join(modules, '@deepseek-ai', 'dsh', 'lib')
@@ -61,6 +61,8 @@ function fixture(t) {
       rp: globalThis.rpCount,
       pkg: globalThis.pkgReadCount,
     }
+    // 验证 stderr 无换行碎片不会污染 stdout 的 dsh web 鉴权行捕获与缓存收口。
+    process.stderr.write('partial-stderr-without-newline ')
     process.stdout.write('dsh web: http://127.0.0.1:3187/?token=' + 'd'.repeat(43) + '\\n')
     assert.equal(Mod._resolveFilename, outerResolve)
     const beforeLateOuter = outerCjsCalls

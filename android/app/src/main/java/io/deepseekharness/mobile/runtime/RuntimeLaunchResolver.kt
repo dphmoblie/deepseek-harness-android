@@ -147,7 +147,7 @@ class RuntimeLaunchResolver(
     /** 一次启动内「准备运行时」的去重状态；事务边界由 `RuntimeSupervisor.startHarness` 给出。 */
     private val preparationReuse = RuntimePreparationReuse()
     private var moduleCache: RuntimeModuleCache? = null
-    private var prefetchedModuleInventory: java.util.concurrent.Future<Pair<Boolean, String?>>? = null
+    private var prefetchedModuleInventory: java.util.concurrent.Future<RuntimeModuleCache.PrefetchedInventory>? = null
     private var prefetchedModuleKey: String? = null
     private var prefetchedBundledVerified: Boolean? = null
 
@@ -299,10 +299,10 @@ class RuntimeLaunchResolver(
         if (mounts.any { it.target == "/opt/dsh" }) return@synchronized
         prefetchedModuleInventory?.cancel(false)
         prefetchedModuleKey = key
-        prefetchedModuleInventory = modulePrefetchExecutor.submit<Pair<Boolean, String?>> {
+        prefetchedModuleInventory = modulePrefetchExecutor.submit<RuntimeModuleCache.PrefetchedInventory> {
             runCatching {
                 RuntimeModuleCache.prefetchFingerprint(appContext, store, key, bundledPluginsVerified)
-            }.getOrDefault(false to null)
+            }.getOrDefault(RuntimeModuleCache.PrefetchedInventory(eligible = false, fingerprintComputed = true, fingerprint = null))
         }
     }
 
@@ -487,17 +487,28 @@ class RuntimeLaunchResolver(
         } catch (_: ClassCastException) {
             return null
         }
-        // 挂载集合必须按**当下**的可选绑定可用性重建：偏好里只存「上次探测成功的 seccomp 开关」，
-        // 可选绑定（投递区、用户目录白名单）每次都重新判定，避免拿一份过期的绑定表启动。
-        return CachedProfile(key, ProotLaunchProfile(disableSeccomp, preferred.bindMounts))
+        val excludedNames = try {
+            profilePreferences.getStringSet(KEY_PROFILE_EXCLUDED_GROUPS, null).orEmpty()
+        } catch (_: ClassCastException) {
+            return null
+        }
+        val excludedGroups = excludedNames.mapNotNull { name -> OptionalBindGroup.entries.firstOrNull { it.name == name } }
+        val filteredMounts = if (excludedGroups.isEmpty()) preferred.bindMounts
+        else preferred.bindMounts.filterNot { mount -> excludedGroups.any { it.owns(mount.target) } }
+        // 挂载集合必须按**当下**的可选绑定可用性重建，并沿用上次探测已排除的失败可选组。
+        return CachedProfile(key, ProotLaunchProfile(disableSeccomp, filteredMounts))
             .also { cachedProfile = it }
     }
 
     private fun rememberProfile(resolved: CachedProfile) {
         cachedProfile = resolved
+        val excludedGroups = OptionalBindGroup.entries
+            .filter { group -> resolved.profile.bindMounts.none { group.owns(it.target) } }
+            .mapTo(linkedSetOf()) { it.name }
         profilePreferences.edit()
             .putString(KEY_PROFILE_KEY, resolved.key)
             .putBoolean(KEY_PROFILE_DISABLE_SECCOMP, resolved.profile.disableSeccomp)
+            .putStringSet(KEY_PROFILE_EXCLUDED_GROUPS, excludedGroups)
             .apply()
     }
 
@@ -584,7 +595,13 @@ class RuntimeLaunchResolver(
                 prefetchedModuleInventory?.let { future ->
                     prefetchedModuleInventory = null
                     prefetchedModuleKey = null
-                    runCatching { future.get(2, TimeUnit.SECONDS) }.getOrNull()
+                    try {
+                        future.get(2, TimeUnit.SECONDS)
+                    } catch (_: Exception) {
+                        future.cancel(true)
+                        // 超时或异常不再于主启动路径上二次全量遍历，本轮直接回退原生解析。
+                        RuntimeModuleCache.PrefetchedInventory(eligible = false, fingerprintComputed = true, fingerprint = null)
+                    }
                 }
             } else {
                 null
@@ -595,8 +612,8 @@ class RuntimeLaunchResolver(
                 key = key,
                 bundled = bundled,
                 verified = guestVerification.allowsSkip(key),
-                precomputedBundledEligible = prefetched?.first ?: prefetchedBundledVerified,
-                precomputedFingerprint = prefetched?.second,
+                precomputedBundledEligible = prefetched?.eligible ?: prefetchedBundledVerified,
+                precomputedInventory = prefetched,
             )?.let { (cache, mode) ->
                 moduleCache = cache
                 mode
@@ -627,6 +644,7 @@ class RuntimeLaunchResolver(
         const val PROFILE_PREFERENCES = "runtime_launch_profile"
         const val KEY_PROFILE_KEY = "profile_key"
         const val KEY_PROFILE_DISABLE_SECCOMP = "disable_seccomp"
+        const val KEY_PROFILE_EXCLUDED_GROUPS = "excluded_bind_groups"
 
         /**
          * 旧的整体 `/sdcard` 绑定开关。**保留常量只为了把它从偏好里删掉**（见 prepareRuntime），

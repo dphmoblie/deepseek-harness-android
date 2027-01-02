@@ -104,6 +104,12 @@ internal class RuntimeModuleCache(
         return if (reused) "verified" else "recorded"
     }
 
+    data class PrefetchedInventory(
+        val eligible: Boolean,
+        val fingerprintComputed: Boolean,
+        val fingerprint: String?,
+    )
+
     companion object {
         private const val KEY = "validated"
         private const val LIMIT = 2 * 1024 * 1024
@@ -125,11 +131,12 @@ internal class RuntimeModuleCache(
             bundled: Boolean,
             verified: Boolean,
             precomputedBundledEligible: Boolean? = null,
-            precomputedFingerprint: String? = null,
+            precomputedInventory: PrefetchedInventory? = null,
         ): Pair<RuntimeModuleCache, String>? {
             val prefs = prefs(context)
             val root = store.currentRoot
-            var initialFingerprint = precomputedFingerprint
+            var initialComputed = precomputedInventory?.fingerprintComputed == true
+            var initialFingerprint = precomputedInventory?.fingerprint
             val cache = RuntimeModuleCache(
                 read = { prefs.getString(KEY, null) },
                 save = { value ->
@@ -139,10 +146,11 @@ internal class RuntimeModuleCache(
                     saved
                 },
                 fingerprint = {
-                    val prefetched = initialFingerprint
-                    if (prefetched != null) {
+                    if (initialComputed) {
+                        initialComputed = false
+                        val value = initialFingerprint
                         initialFingerprint = null
-                        prefetched
+                        value
                     } else {
                         ModuleInventory.fingerprint(root, key)
                     }
@@ -166,16 +174,17 @@ internal class RuntimeModuleCache(
             store: RuntimeStore,
             key: String,
             bundledPluginsVerified: Boolean? = null,
-        ): Pair<Boolean, String?> {
-            val manifest = store.installedManifest() ?: return false to null
+        ): PrefetchedInventory {
+            val manifest = store.installedManifest()
+                ?: return PrefetchedInventory(eligible = false, fingerprintComputed = true, fingerprint = null)
             val root = store.currentRoot
             val eligible = bundledPluginsVerified ?: (BundledPluginInventory.verifiedCount(root, manifest) {
                 context.assets.open("support/mobile-profile.example.json").bufferedReader().use {
                     RuntimeManifest.readBundleNames(JSONObject(it.readText()))
                 }
             } != null)
-            if (!eligible) return false to null
-            return true to ModuleInventory.fingerprint(root, key)
+            if (!eligible) return PrefetchedInventory(eligible = false, fingerprintComputed = true, fingerprint = null)
+            return PrefetchedInventory(eligible = true, fingerprintComputed = true, fingerprint = ModuleInventory.fingerprint(root, key))
         }
 
         internal fun readCandidate(root: File): ByteArray? {

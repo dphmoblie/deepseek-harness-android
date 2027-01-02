@@ -7,9 +7,14 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import io.deepseekharness.mobile.runtime.renderer.EmbeddedRenderer
+import java.io.ByteArrayInputStream
 
 /**
  * 原生 Compose 启动器专用的 Chromium WebView 轻量预热器。
@@ -32,32 +37,36 @@ internal object HarnessWebViewWarmup {
     private var warmRequested = false
     private var idleScheduled = false
     private var trimCallbackRegistered = false
+    private var generation = 0L
 
-    /** 立即触发预热（可在任意线程调用，实际初始化投递到主线程执行）。 */
+    /** 立即触发预热（可在任意线程调用，实际初始化异步投递到主线程执行，不阻塞点击事件）。 */
     fun warmUp(context: Context) {
         if (EmbeddedRenderer.facts()?.first != true) return
         val app = context.applicationContext
-        synchronized(lock) {
+        val token = synchronized(lock) {
             if (activeHarnessViews > 0 || warmupView != null || warmRequested) return
             warmRequested = true
+            generation
         }
-        val task = Runnable { performWarmUpOnMain(app) }
-        if (Looper.myLooper() == Looper.getMainLooper()) task.run()
-        else mainHandler.post(task)
+        mainHandler.post { performWarmUpOnMain(app, token) }
     }
 
     /** 首页首帧空闲后触发低优先级预热，不抢占首帧绘制与过渡动画。 */
     fun warmUpOnIdle(context: Context) {
         if (EmbeddedRenderer.facts()?.first != true) return
         val app = context.applicationContext
-        synchronized(lock) {
+        val token = synchronized(lock) {
             if (activeHarnessViews > 0 || warmupView != null || warmRequested || idleScheduled) return
             idleScheduled = true
+            generation
         }
         mainHandler.post {
             Looper.myQueue().addIdleHandler {
-                synchronized(lock) { idleScheduled = false }
-                warmUp(app)
+                val valid = synchronized(lock) {
+                    idleScheduled = false
+                    generation == token
+                }
+                if (valid && AppForeground.isForeground()) warmUp(app)
                 false
             }
         }
@@ -68,6 +77,7 @@ internal object HarnessWebViewWarmup {
         val toDestroy: WebView?
         synchronized(lock) {
             activeHarnessViews++
+            generation++
             warmRequested = false
             toDestroy = warmupView
             warmupView = null
@@ -86,6 +96,7 @@ internal object HarnessWebViewWarmup {
     fun release() {
         val toDestroy: WebView?
         synchronized(lock) {
+            generation++
             warmRequested = false
             toDestroy = warmupView
             warmupView = null
@@ -93,10 +104,10 @@ internal object HarnessWebViewWarmup {
         destroySafely(toDestroy)
     }
 
-    private fun performWarmUpOnMain(app: Context) {
+    private fun performWarmUpOnMain(app: Context, token: Long) {
         val shouldCreate = synchronized(lock) {
-            if (activeHarnessViews > 0 || warmupView != null) {
-                warmRequested = false
+            if (!warmRequested || generation != token || activeHarnessViews > 0 || warmupView != null) {
+                if (generation == token) warmRequested = false
                 false
             } else {
                 true
@@ -104,7 +115,7 @@ internal object HarnessWebViewWarmup {
         }
         if (!shouldCreate) return
         if (EmbeddedRenderer.facts()?.first != true) {
-            synchronized(lock) { warmRequested = false }
+            synchronized(lock) { if (generation == token) warmRequested = false }
             return
         }
         runCatching {
@@ -114,7 +125,7 @@ internal object HarnessWebViewWarmup {
             }
             val view = WebView(app).apply {
                 settings.apply {
-                    javaScriptEnabled = true
+                    javaScriptEnabled = false
                     domStorageEnabled = false
                     allowFileAccess = false
                     allowContentAccess = false
@@ -122,11 +133,27 @@ internal object HarnessWebViewWarmup {
                     javaScriptCanOpenWindowsAutomatically = false
                     safeBrowsingEnabled = true
                 }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
+                        request?.url?.toString() != "about:blank"
+
+                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? =
+                        if (request?.url?.toString() == "about:blank") null
+                        else WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+
+                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        synchronized(lock) {
+                            if (warmupView === view) warmupView = null
+                        }
+                        destroySafely(view)
+                        return true
+                    }
+                }
                 loadUrl("about:blank")
             }
             val keep = synchronized(lock) {
-                warmRequested = false
-                if (activeHarnessViews == 0 && warmupView == null) {
+                if (generation == token) warmRequested = false
+                if (generation == token && activeHarnessViews == 0 && warmupView == null) {
                     warmupView = view
                     registerTrimCallbackLocked(app)
                     true
@@ -136,7 +163,7 @@ internal object HarnessWebViewWarmup {
             }
             if (!keep) destroySafely(view)
         }.onFailure {
-            synchronized(lock) { warmRequested = false }
+            synchronized(lock) { if (generation == token) warmRequested = false }
         }
     }
 
@@ -145,7 +172,9 @@ internal object HarnessWebViewWarmup {
         trimCallbackRegistered = true
         app.registerComponentCallbacks(object : ComponentCallbacks2 {
             override fun onTrimMemory(level: Int) {
-                if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) release()
+                if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                    level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+                ) release()
             }
 
             override fun onConfigurationChanged(newConfig: Configuration) = Unit
