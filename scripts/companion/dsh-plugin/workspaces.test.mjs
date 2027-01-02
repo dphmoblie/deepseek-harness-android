@@ -7,7 +7,7 @@ import { createWorkspaces, remoteFile } from './workspaces.mjs'
 import { sha256 } from './rpc.mjs'
 
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), 'dsh-companion-workspace-'))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-companion-workspace-')))
   await writeFile(join(root, 'report.txt'), '原始正文', 'utf8')
   return root
 }

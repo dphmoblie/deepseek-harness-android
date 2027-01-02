@@ -2,7 +2,7 @@ name: Android CI (build + verify)
 
 on:
   push:
-    branches: [main, 'codex/kt-native-frontend']
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:

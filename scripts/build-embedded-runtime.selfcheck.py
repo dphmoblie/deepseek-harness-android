@@ -300,7 +300,7 @@ def check_stage_build_tools() -> None:
         destination = root / "staged"
         # 用例里的源路径带临时目录前缀，planned 也要用同一套绝对路径，
         # 否则「终点在树里」的判定永远为假——第一次写死 "/usr/bin/gcc" 就是这么挂的。
-        staged_gcc = (source / "usr/bin/gcc").as_posix()
+        staged_gcc = "/" + (source / "usr/bin/gcc").as_posix().lstrip("/")
         # 目录（链接解析后的目标）直接拷：不许抛错，也不该落成空文件。
         module.copy_entry(link_dir.resolve(), destination / "usr/lib/clang/16/include")
         assert not (destination / "usr/lib/clang/16/include").exists()
@@ -918,7 +918,7 @@ def main() -> int:
         (plugin / "package.json").write_text(json.dumps(plugin_manifest), encoding="utf-8")
         plugin_entry = modules / plugin_manifest["name"]
         plugin_entry.parent.mkdir()
-        plugin_entry.symlink_to(plugin, target_is_directory=True)
+        plugin_entry.symlink_to(os.path.relpath(plugin, plugin_entry.parent), target_is_directory=True)
         core = modules / "@deepseek-ai/cordis"
         local = plugin / "node_modules/@deepseek-ai/cordis"
         for target, version in ((core, "4.1.0"), (local, "3.0.0")):

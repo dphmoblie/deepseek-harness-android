@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -92,7 +92,7 @@ test('撤销共享后重放相同的会话清单和历史请求也要重新鉴�
 
 test('解绑后重放已读文件块被拒绝，重新绑定也不能读取旧传输', async t => {
   const { local, incoming, row } = fixture(t)
-  row.cwd = await mkdtemp(join(tmpdir(), 'companion-permissions-'))
+  row.cwd = await realpath(await mkdtemp(join(tmpdir(), 'companion-permissions-')))
   t.after(() => rm(row.cwd, { recursive: true, force: true }))
   await writeFile(join(row.cwd, 'demo.txt'), '文件内容')
   await local('session.share')
