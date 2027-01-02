@@ -100,7 +100,7 @@ def guest_files(lab):
     if lab:
         files['plugin-lab.cjs'] = HERE / 'guest/plugin-lab.cjs'
         files['plugin-manager.cjs'] = check(REPO / 'android/app/src/main/assets/support/plugin-manager.cjs',
-            'fe550eb49c6a16e6172a06205d1e3fb75db951baadcbfdec26eea736df02d91a')
+            '6769db0ba26990f5534a2e63b0b2eeab164e4bb7437ff83f3fc3b95125402ed3')
     return files
 
 

@@ -13,6 +13,9 @@ CMakeLists.txt text eol=lf
 *.json text eol=lf
 *.toml text eol=lf
 *.mjs text eol=lf
+# 插件实验盘校验与 APK 共用管理器的逐字节摘要，固定两个平台的检出换行。
+android/app/src/main/assets/support/plugin-manager.cjs text eol=lf
+android/app/src/main/assets/support/plugin-store.cjs text eol=lf
 *.ts text eol=lf
 *.gradle text eol=lf
 

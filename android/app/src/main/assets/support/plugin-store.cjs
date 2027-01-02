@@ -37,9 +37,9 @@ function download(pkg) {
 function createStore(ctx, options = {}) {
   const { root, home, profile, journal, modules, fallbackModules, atomic, read, exists, manifest, fail, validName,
     protectedPackage, resolvePackage, runtimeDshVersion, loadPatches, bundlePatchFiles, preservePluginData,
-    refreshState, recoverJournal, lockQuiet, linkUnresolvedRuntimeDependencies, versionDirectory, recordPrevious } = ctx
+    refreshState, recoverJournal, versionDirectory, recordPrevious } = ctx
   const npm = createRequire(path.join(root, 'opt/node/lib/node_modules/npm/bin/npm-cli.js'))
-  const { releases, dependencies } = options.catalog ?? catalog
+  const { releases, dependencies, plugins = {} } = options.catalog ?? catalog
   const indexFile = path.join(home, 'store-v1.json')
   const cache = path.join(home, 'archives')
   const invalid = () => fail('PLUGIN_CONFIG_INVALID')
@@ -58,7 +58,7 @@ function createStore(ctx, options = {}) {
     return file
   }
   function release(id, version, host) {
-    if (protectedPackage(validName(id))) fail('PLUGIN_PROTECTED')
+    if (protectedPackage(validName(id)) || id.startsWith('@deepseek-harness/') || id === 'dshmarket') fail('PLUGIN_PROTECTED')
     if (typeof host !== 'string' || !VERSION.test(host) || typeof version !== 'string' || !VERSION.test(version)) badInput()
     const row = releases.find(r => r.id === id && r.version === version && r.hosts.includes(host))
     if (!row) fail('PLUGIN_ENGINE_UNSUPPORTED', id)
@@ -138,7 +138,7 @@ function createStore(ctx, options = {}) {
   }
   const targetOf = row => plain(path.join(home, 'versions', row.transaction, 'node_modules', row.id))
   const current = (state, id, host) => state.copies.find(c => c.id === id && c.host === host && c.selected)
-  function checkPackage(row, dir, active) {
+  function checkPackage(row, dir, mode) {
     const pkg = read(plain(path.join(dir, 'package.json')))
     if (pkg.name !== row.id || pkg.version !== row.version) fail('PLUGIN_STORE_INTEGRITY', row.id)
     const patches = bundlePatchFiles(pkg) ?? invalid()
@@ -152,9 +152,18 @@ function createStore(ctx, options = {}) {
     const ranges = pkg.engines?.dsh !== undefined ? [pkg.engines.dsh] : peers.filter(([id]) => /^@deepseek-ai\/dsh(?:-|$)/.test(id)).map(([, r]) => r)
     if (pkg.dsh?.engines?.dsh !== undefined) ranges.push(pkg.dsh.engines.dsh)
     if (!ranges.length || !ranges.every(r => matches(row.host, r)) || pkg.engines?.node && !matches(process.versions.node, pkg.engines.node)) fail('PLUGIN_ENGINE_UNSUPPORTED', row.id)
-    const pinned = packages(release(row.id, row.version, row.host)).slice(1)
+    const selected = release(row.id, row.version, row.host)
+    if (selected.react && selected.react !== pkg.peerDependencies?.react) fail('PLUGIN_STORE_INTEGRITY', row.id)
+    const pinned = packages(selected).slice(1)
+    // 只补收录时核对过的服务端导入。不可扫描插件数据猜依赖，更不能链接另一个插件的私有副本。
+    const required = new Set(plugins[row.id]?.serverImports ?? [])
+    const extra = []
+    for (const name of required) {
+      if (!/^@deepseek-ai\/(?:cordis|dsh-[a-z0-9-]+)$/.test(name)) invalid()
+      extra.push([name, name === '@deepseek-ai/cordis' ? '^4.1.0' : row.host])
+    }
     const local = path.resolve(dir, ...row.id.split('/').map(() => '..'))
-    for (const [name, range] of [...Object.entries(pkg.dependencies ?? {}), ...peers]) {
+    for (const [name, range] of [...Object.entries(pkg.dependencies ?? {}), ...peers, ...extra]) {
       validName(name)
       const dep = pinned.find(p => p.id === name)
       if (dep) {
@@ -163,15 +172,25 @@ function createStore(ctx, options = {}) {
         continue
       }
       if (!protectedPackage(name)) fail('PLUGIN_DEPENDENCY_UNSUPPORTED', name)
-      if (!active) continue
+      if (mode === 'prepare') continue
       const source = resolvePackage(name)
       const dest = path.join(local, name)
       plain(path.dirname(dest))
-      if (!source && pkg.peerDependenciesMeta?.[name]?.optional && !pkg.dependencies?.[name]) {
-        if (exists(dest) && fs.lstatSync(dest).isSymbolicLink()) fs.unlinkSync(dest)
+      if (!source && !required.has(name) && pkg.peerDependenciesMeta?.[name]?.optional && !pkg.dependencies?.[name]) {
+        if (exists(dest)) {
+          if (mode === 'verify' || !fs.lstatSync(dest).isSymbolicLink()) fail('PLUGIN_DEPENDENCY_UNSUPPORTED', name)
+          fs.unlinkSync(dest)
+        }
         continue
       }
-      if (!source || !matches(read(path.join(source, 'package.json')).version, range)) fail('PLUGIN_DEPENDENCY_UNSUPPORTED', name)
+      // 只接当前宿主的实体。不得从某个旧事务或其它插件目录借用同名核心包。
+      const resolved = source && source.startsWith(path.join(root, 'opt/dsh/node_modules') + path.sep) && read(path.join(source, 'package.json'))
+      if (!resolved || resolved.name !== name || !matches(resolved.version, range)) fail('PLUGIN_DEPENDENCY_UNSUPPORTED', name)
+      if (mode === 'verify') {
+        if (!exists(dest) || !fs.lstatSync(dest).isSymbolicLink() || !fs.existsSync(dest) ||
+            fs.realpathSync(dest) !== source) fail('PLUGIN_DEPENDENCY_UNSUPPORTED', name)
+        continue
+      }
       if (exists(dest)) {
         if (!fs.lstatSync(dest).isSymbolicLink()) fail('PLUGIN_PATH_INVALID')
         if (fs.existsSync(dest) && fs.realpathSync(dest) === source) continue
@@ -180,10 +199,9 @@ function createStore(ctx, options = {}) {
       fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 })
       fs.symlinkSync(source, dest, 'junction')
     }
-    if (active) linkUnresolvedRuntimeDependencies(local, [row.id, ...pinned.map(p => p.id)])
   }
-  function prepare(pkg, host, previous) {
-    const row = { id: pkg.id, version: pkg.version, host, transaction: crypto.randomUUID(), integrity: pkg.integrity,
+  function prepare(pkg, host, previous, transaction) {
+    const row = { id: pkg.id, version: pkg.version, host, transaction, integrity: pkg.integrity,
       selected: true, locked: false, enabled: previous?.enabled ?? true }
     const dir = targetOf(row)
     const local = plain(path.join(home, 'versions', row.transaction, 'node_modules'))
@@ -191,7 +209,7 @@ function createStore(ctx, options = {}) {
       const m = extract(item, path.join(local, item.id))
       if (item !== pkg && Object.keys(m.dependencies ?? {}).length) fail('PLUGIN_DEPENDENCY_UNSUPPORTED', item.id)
     }
-    checkPackage(row, dir, false)
+    checkPackage(row, dir, 'prepare')
     // 只迁移同一宿主的数据。回选历史版本时复用其原有数据，不反向覆盖旧格式。
     if (previous) preservePluginData(pkg.id, dir, targetOf(previous))
     return row
@@ -230,7 +248,20 @@ function createStore(ctx, options = {}) {
       if (row.host === state.active && row.selected && config.names.includes(row.id)) row.enabled = config.enabled.includes(row.id)
     }
   }
-  function apply(before, next) {
+  // 包级启停由旧入口写入。只同步当前宿主的索引，避免版本切换确认仍显示切换前的旧选择。
+  function rememberEnabled() {
+    const state = index()
+    if (state.active !== runtimeDshVersion()) return
+    const before = JSON.stringify(state)
+    capture(state, manifest())
+    if (JSON.stringify(state) !== before) atomic(plain(indexFile), state)
+  }
+  function linkSource(row) {
+    if (!row) return null
+    const dir = targetOf(row)
+    return row.enabled || exists(dir) ? dir : null
+  }
+  function apply(before, next, adopting = null) {
     const host = runtimeDshVersion()
     next.active = host
     validate(next)
@@ -242,8 +273,9 @@ function createStore(ctx, options = {}) {
     for (const { id, position } of rows) {
       const row = current(next, id, host)
       desired.push({ id, position, enabled: row?.enabled ?? null })
-      const source = row && targetOf(row)
-      if (row) checkPackage(row, source, true)
+      const source = linkSource(row)
+      // 已停用的组合包不加载，不能因为它的依赖损坏而挡住安全启动。重新启用时必须再次复核。
+      if (row?.enabled) checkPackage(row, source, 'link')
       // 不写入官方安装树，也不替换非托管的实体目录。旧版导入只接管已有的保留区链接。
       const matches = modules.map(base => path.join(base, id)).filter(exists)
       const target = matches[0] ?? path.join(fallbackModules, id)
@@ -253,9 +285,10 @@ function createStore(ctx, options = {}) {
       if (hadOriginal) {
         if (!fs.lstatSync(target).isSymbolicLink()) fail('PLUGIN_PROTECTED', id)
         const installed = resolvePackage(id)
-        if (installed && !versionDirectory(id, installed)) fail('PLUGIN_PROTECTED', id)
-        if (installed === source) continue
-      } else if (!row) continue
+        const owned = before.copies.some(c => c.id === id && installed === targetOf(c))
+        if (installed && !owned && !(adopting === id && versionDirectory(id, installed))) fail('PLUGIN_PROTECTED', id)
+        if (source && installed === source) continue
+      } else if (!source) continue
       const backup = plain(path.join(home, 'backups', txn, String(entries.length)))
       entries.push({ target, source, backup, hadOriginal })
     }
@@ -274,7 +307,8 @@ function createStore(ctx, options = {}) {
       writeProfile(desired)
       for (const id of managed) {
         const row = current(next, id, host)
-        if (resolvePackage(id) !== (row ? targetOf(row) : null)) fail('PLUGIN_LINK_UNSUPPORTED', id)
+        const expected = linkSource(row)
+        if (resolvePackage(id) !== expected) fail('PLUGIN_LINK_UNSUPPORTED', id)
       }
       atomic(plain(indexFile), next)
       fs.unlinkSync(journal)
@@ -283,7 +317,6 @@ function createStore(ctx, options = {}) {
       try { if (e.hadOriginal) fs.unlinkSync(e.backup) } catch { /* 已提交，不改变生效结果。 */ }
     }
     try { fs.rmdirSync(path.join(home, 'backups', txn)) } catch { /* 仅清理本次空目录。 */ }
-    lockQuiet()
   }
   function sync() {
     const before = index()
@@ -295,8 +328,14 @@ function createStore(ctx, options = {}) {
     const host = runtimeDshVersion()
     const state = index()
     capture(state, manifest())
+    // 只在商店有缓存时复核，多个发行版共享的依赖只读一遍；同尺寸损坏不能显示为可离线安装。
+    const checked = new Map()
+    const available = pkg => {
+      if (!checked.has(pkg.integrity)) checked.set(pkg.integrity, verified(pkg) !== null)
+      return checked.get(pkg.integrity)
+    }
     return { host, copies: state.copies.map(({ id, version, host, selected, enabled, locked }) => ({ id, version, host, selected, enabled, locked })),
-      downloads: releases.filter(r => packages(r).every(cached)).map(({ id, version }) => ({ id, version })) }
+      downloads: releases.filter(r => packages(r).every(available)).map(({ id, version }) => ({ id, version })) }
   }
   async function action(op, id, version, host) {
     const pkg = release(id, version, host)
@@ -304,6 +343,7 @@ function createStore(ctx, options = {}) {
     const before = index()
     const next = structuredClone(before)
     const active = runtimeDshVersion()
+    if (!next.copies.length) next.active = active
     if (active !== next.active) fail('PLUGIN_RECOVERY_FAILED')
     const config = manifest()
     capture(next, config)
@@ -316,39 +356,64 @@ function createStore(ctx, options = {}) {
       if (exists(file)) fs.unlinkSync(file)
       return
     }
-    if (op === 'lock' || op === 'unlock') {
-      if (!copy?.selected) badInput()
-      copy.locked = op === 'lock'
-    } else if (op === 'unbind') {
-      if (!copy?.selected) badInput()
-      if (copy.locked) fail('PLUGIN_STORE_IN_USE', id)
-      copy.selected = false
-    } else if (op === 'install') {
-      if (previous?.locked && previous !== copy) fail('PLUGIN_STORE_IN_USE', id)
-      const adopt = !next.copies.some(c => c.id === id) && config.names.includes(id)
-      if (adopt && host !== active) fail('PLUGIN_STORE_IN_USE', id)
-      if (!copy) {
-        if (next.copies.length >= 64) invalid()
-        await fetchRelease(pkg)
-        copy = prepare(pkg, host, previous)
-        if (adopt) {
-          const original = versionDirectory(id, resolvePackage(id))
-          if (!original) fail('PLUGIN_PROTECTED', id)
-          preservePluginData(id, targetOf(copy))
-          copy.enabled = config.enabled.includes(id)
-          recordPrevious(id, original)
+    // 新副本独占一个事务目录。失败时只回收本次未发布且不再需要回放的目录。
+    let created = null
+    let adopting = null
+    try {
+      if (op === 'lock' || op === 'unlock') {
+        if (!copy?.selected) badInput()
+        copy.locked = op === 'lock'
+      } else if (op === 'unbind') {
+        if (!copy?.selected) badInput()
+        if (copy.locked) fail('PLUGIN_STORE_IN_USE', id)
+        copy.selected = false
+      } else if (op === 'install') {
+        if (previous?.locked && previous !== copy) fail('PLUGIN_STORE_IN_USE', id)
+        const adopt = !next.copies.some(c => c.id === id) && config.names.includes(id)
+        if (adopt && host !== active) fail('PLUGIN_STORE_IN_USE', id)
+        if (!copy) {
+          if (next.copies.length >= 64) invalid()
+          await fetchRelease(pkg)
+          const transaction = crypto.randomUUID()
+          const versions = plain(path.join(home, 'versions'))
+          fs.mkdirSync(versions, { recursive: true, mode: 0o700 })
+          const dir = plain(path.join(versions, transaction))
+          fs.mkdirSync(dir, { mode: 0o700 })
+          created = dir
+          copy = prepare(pkg, host, previous, transaction)
+          if (adopt) {
+            const original = versionDirectory(id, resolvePackage(id))
+            if (!original) fail('PLUGIN_PROTECTED', id)
+            preservePluginData(id, targetOf(copy))
+            copy.enabled = config.enabled.includes(id)
+            recordPrevious(id, original)
+            adopting = id
+          }
+          next.copies.push(copy)
+        } else if (host !== active) {
+          // 撤回再绑定的历史版本也要复核，尚未挂载目标时只检查主包和固定依赖。
+          checkPackage(copy, targetOf(copy), 'prepare')
         }
-        next.copies.push(copy)
+        if (previous && previous !== copy) previous.selected = false
+        copy.selected = true
+        if (previous) copy.enabled = previous.enabled
+      } else badInput()
+      // 预装其他宿主只发布索引，不碰当前的插件列表、数据和链接。
+      if (host === active && (op === 'install' || op === 'unbind')) apply(before, next, adopting)
+      else atomic(plain(indexFile), validate(next))
+    } catch (error) {
+      if (created && !exists(journal)) {
+        try { fs.rmSync(plain(created), { recursive: true }) } catch { /* 留给显式清理，保留原错误。 */ }
       }
-      if (previous && previous !== copy) previous.selected = false
-      copy.selected = true
-      if (previous) copy.enabled = previous.enabled
-    } else badInput()
-    // 预装其他宿主只发布索引，不碰当前的插件列表、数据和链接。
-    if (host === active) apply(before, next)
-    else atomic(plain(indexFile), validate(next))
-    lockQuiet()
+      throw error
+    }
   }
-  return { index, summary, sync, action, restore }
+  function verifyEnabled(id, mode) {
+    const state = index()
+    const row = current(state, id, runtimeDshVersion())
+    if (!row || row.host !== state.active || resolvePackage(id) !== targetOf(row)) fail('PLUGIN_STORE_STALE')
+    checkPackage(row, targetOf(row), mode)
+  }
+  return { index, summary, sync, action, restore, verifyEnabled, rememberEnabled }
 }
 module.exports = { createStore }

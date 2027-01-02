@@ -8,6 +8,7 @@ import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
 const { createManager } = require('../android/app/src/main/assets/support/plugin-manager.cjs')
+const { createManager: createHarness } = require('../android/app/src/main/assets/support/harness-packages.cjs')
 const catalog = require('../android/app/src/main/assets/support/plugin-store.json')
 // 与访客一样从 npm 本身解析，不额外下载依赖或执行插件代码。
 const bin = path.dirname(process.execPath)
@@ -34,12 +35,16 @@ function fixture(t, opts = {}) {
     return file
   }
   const profile = write('root/.dsh/profiles/web/package.json', { dsh: { profile: { bundles: [] } } })
-  const host = version => write('opt/dsh/node_modules/@deepseek-ai/dsh/package.json', { name: '@deepseek-ai/dsh', version })
+  const host = version => {
+    write('opt/dsh/package.json', { dependencies: { '@deepseek-ai/dsh': version } })
+    write('opt/dsh/node_modules/@deepseek-ai/dsh/package.json', { name: '@deepseek-ai/dsh', version })
+  }
   host(a)
   const archives = new Map()
   const releases = ['1.0.0', '2.0.0', '3.0.0'].map((version, i) => {
     write('package/package.json', { name: id, version, engines: { dsh: opts.range ?? '>=0.2.2-rc.1 <0.5.0-0' },
-      dsh: { bundle: { patch: './cordis.patch.json' } }, peerDependencies: { '@deepseek-ai/dsh': '>=0.2.2-rc.1' } })
+      dsh: { bundle: { patch: './cordis.patch.json' }, engines: { dsh: opts.nested ?? '*' } },
+      peerDependencies: { '@deepseek-ai/dsh': '>=0.2.2-rc.1', ...opts.peers } })
     write('package/cordis.patch.json', [])
     const file = path.join(root, 'archive.tgz')
     tar.c({ cwd: root, file, gzip: true, sync: true }, ['package/package.json', 'package/cordis.patch.json'])
@@ -50,7 +55,7 @@ function fixture(t, opts = {}) {
   })
   let downloads = 0
   const manager = () => createManager(root, undefined, JSON.parse, undefined, { storeOptions: {
-    catalog: { releases, dependencies: [] }, tar, semver, download: row => {
+    catalog: { releases, dependencies: [], plugins: { [id]: { serverImports: opts.serverImports ?? [] } } }, tar, semver, download: row => {
       downloads++
       const data = archives.get(row.version)
       return opts.corrupt ? Buffer.alloc(data.length) : data
@@ -59,7 +64,7 @@ function fixture(t, opts = {}) {
   const run = (action, version, target = a) => manager().manageStore(action, id, version + '.0.0', target)
   const home = path.join(root, 'root/.dsh-mobile/plugin-manager')
   const active = path.join(root, 'root/.dsh/profiles/node_modules', id)
-  return { manager, run, host, write, profile, home, active, downloads: () => downloads }
+  return { root, manager, run, host, write, profile, home, active, downloads: () => downloads }
 }
 
 test('商店目录每个版本有唯一标识、固定摘要、明确宿主和锁定的普通依赖', () => {
@@ -73,6 +78,10 @@ test('商店目录每个版本有唯一标识、固定摘要、明确宿主和�
     if (r.hosts) {
       assert.ok(r.hosts.length && r.hosts.every(v => semver.valid(v)))
       assert.doesNotMatch(r.id, /^@deepseek-ai\//)
+      const meta = catalog.plugins[r.id]
+      assert.match(meta.repository, /^[a-z0-9-]+\/[a-z0-9_.-]+$/i)
+      for (const name of meta.serverImports) assert.match(name, /^@deepseek-ai\/(?:dsh-[a-z0-9-]+|cordis)$/)
+      if (r.react) assert.ok(semver.validRange(r.react))
       for (const name of r.dependencies) assert.equal(catalog.dependencies.filter(d => d.id === name).length, 1)
     }
   }
@@ -176,7 +185,126 @@ test('切换时写索引失败，恢复链接和清单，损坏的索引禁止�
   mock.mock.restore()
   assert.equal(manager().list().plugins[0].version, '1.0.0')
   assert.equal(manager().list().store.copies.length, 1)
+  assert.equal(fs.readdirSync(path.join(home, 'versions')).length, 1)
   assert.equal(fs.existsSync(path.join(home, 'transaction.json')), false)
   fs.writeFileSync(index, '{}')
   assert.throws(() => manager().pruneVersions(), /PLUGIN_CONFIG_INVALID/)
+})
+
+test('真实接链流程按绑定切换，预发布范围与安装时一致，复核只读且不把私有依赖提升到宿主', async t => {
+  const tools = '@deepseek-ai/dsh-tools'
+  const { root, run, manager, active, write, host, profile } = fixture(t, { nested: '>=0.2.2-rc.3', serverImports: [tools] })
+  const setHost = version => {
+    host(version)
+    write(`opt/dsh/node_modules/${tools}/package.json`, { name: tools, version })
+    createHarness(root).prepare()
+  }
+  setHost(a)
+  await run('install', 1)
+  const first = fs.realpathSync(active)
+  await run('install', 2, b)
+  manager().checkpoint()
+  setHost(b)
+  manager().recover({ beforeRepair: true })
+  manager().repair()
+  assert.equal(manager().checkCompatibility().checked, 1)
+  const local = path.resolve(fs.realpathSync(active), '../..')
+  assert.equal(fs.realpathSync(path.join(local, tools)), path.join(root, 'opt/dsh/node_modules', tools))
+  assert.equal(fs.existsSync(path.join(root, 'root/.dsh/profiles/node_modules', tools)), false)
+  const saved = fs.readFileSync(profile)
+  fs.unlinkSync(path.join(local, tools))
+  assert.throws(() => manager().checkCompatibility(), /PLUGIN_DEPENDENCY_UNSUPPORTED/)
+  assert.equal(fs.existsSync(path.join(local, tools)), false)
+  assert.deepEqual(fs.readFileSync(profile), saved)
+  manager().repair()
+  assert.equal(manager().checkCompatibility().checked, 1)
+  setHost(a)
+  manager().repair()
+  assert.equal(fs.realpathSync(active), first)
+  assert.equal(manager().checkCompatibility().checked, 1)
+})
+
+test('预览目标的依赖只在真正挂载时判定，依赖不符不改当前链接，回退后仍可启动', async t => {
+  const { run, host, active, write, profile, manager } = fixture(t, { peers: { react: '^18.2.0' } })
+  const react = version => write('opt/dsh/node_modules/react/package.json', { name: 'react', version })
+  react('18.3.1')
+  assert.equal(manager().list().store.react, '18.3.1')
+  await run('install', 1)
+  await run('install', 2, b)
+  const original = fs.realpathSync(active)
+  const config = fs.readFileSync(profile)
+  host(b); react('19.3.1')
+  assert.throws(() => manager().repair(), /PLUGIN_DEPENDENCY_UNSUPPORTED/)
+  assert.deepEqual(fs.readFileSync(profile), config)
+  assert.equal(fs.realpathSync(active), original)
+  host(a); react('18.3.1'); manager().repair()
+  assert.equal(manager().checkCompatibility().checked, 1)
+})
+
+test('安全停用同步版本页索引，坏依赖不会阻断启动也不能直接重新启用', async t => {
+  const tools = '@deepseek-ai/dsh-tools'
+  const { run, home, write, manager } = fixture(t, { serverImports: [tools] })
+  const dep = write(`opt/dsh/node_modules/${tools}/package.json`, { name: tools, version: a })
+  await run('install', 1)
+  const enabled = () => JSON.parse(fs.readFileSync(path.join(home, 'store-v1.json'))).copies[0].enabled
+  manager().disableThirdParty()
+  assert.equal(enabled(), false)
+  fs.writeFileSync(dep, JSON.stringify({ name: tools, version: b }))
+  manager().repair()
+  assert.equal(manager().checkCompatibility().checked, 0)
+  assert.throws(() => manager().setEnabled(id, true), /PLUGIN_DEPENDENCY_UNSUPPORTED/)
+  assert.equal(enabled(), false)
+  fs.writeFileSync(dep, JSON.stringify({ name: tools, version: a }))
+  manager().setEnabled(id, true)
+  assert.equal(enabled(), true)
+})
+
+test('下载不回填旧快照，不写安装账本；同长坏缓存会重下，过期页面不发请求', async t => {
+  const { manager, run, home, downloads, profile } = fixture(t)
+  await run('install', 1)
+  const ledger = path.join(home, 'installed-lock.json')
+  const original = fs.readFileSync(ledger)
+  const rebuilt = JSON.stringify({ dsh: { profile: { bundles: [] } } })
+  fs.writeFileSync(profile, rebuilt)
+  const archives = path.join(home, 'archives')
+  const file = path.join(archives, fs.readdirSync(archives)[0])
+  fs.writeFileSync(file, Buffer.alloc(fs.statSync(file).size))
+  assert.equal(manager().list().store.downloads.length, 0)
+  await assert.rejects(manager().manageStore('download', id, '1.0.0', a, b), /PLUGIN_STORE_STALE/)
+  assert.equal(downloads(), 1)
+  await run('download', 1)
+  assert.equal(downloads(), 2)
+  assert.equal(manager().list().store.downloads.length, 1)
+  assert.deepEqual(fs.readFileSync(ledger), original)
+  assert.equal(fs.readFileSync(profile, 'utf8'), rebuilt)
+})
+
+test('未提交的切换事务在新进程中恢复原版本、禁用状态和非商店配置', async t => {
+  const { manager, run, home, active, profile } = fixture(t)
+  fs.writeFileSync(profile, JSON.stringify({ dsh: { profile: { bundles: [] } }, other: 7 }))
+  await run('install', 1)
+  manager().setEnabled(id, false)
+  const previous = fs.realpathSync(active)
+  const journal = path.join(home, 'transaction.json')
+  const unlink = fs.unlinkSync
+  const rename = fs.renameSync
+  const noCommit = t.mock.method(fs, 'unlinkSync', file => {
+    if (file === journal) throw new Error('中断')
+    return unlink(file)
+  })
+  const noReplay = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === active) throw new Error('中断')
+    return rename(from, to)
+  })
+  await assert.rejects(run('install', 2), /中断/)
+  noCommit.mock.restore(); noReplay.mock.restore()
+  assert.ok(fs.existsSync(journal))
+  assert.throws(() => manager().pruneVersions(), /PLUGIN_RECOVERY_FAILED/)
+  manager().recover()
+  assert.equal(fs.existsSync(journal), false)
+  assert.equal(fs.realpathSync(active), previous)
+  const result = manager().list()
+  assert.equal(result.store.copies.length, 1)
+  assert.equal(result.plugins[0].enabled, false)
+  assert.equal(JSON.parse(fs.readFileSync(profile)).other, 7)
 })

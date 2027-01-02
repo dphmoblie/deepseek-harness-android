@@ -1,5 +1,25 @@
 {
   "format": 1,
+  "plugins": {
+    "dsh-context": {
+      "repository": "bowenliang123/dsh-context",
+      "serverImports": []
+    },
+    "@eduwork/dsh-side-chat": {
+      "repository": "ECNU/EduWork",
+      "serverImports": [
+        "@deepseek-ai/dsh-session"
+      ]
+    },
+    "@linxin666/dsh-client-ui-task-board": {
+      "repository": "zhu1090093659/dsh-web",
+      "serverImports": [
+        "@deepseek-ai/cordis",
+        "@deepseek-ai/dsh-llm",
+        "@deepseek-ai/dsh-tools"
+      ]
+    }
+  },
   "releases": [
     {
       "id": "dsh-context",
@@ -87,7 +107,8 @@
       ],
       "dependencies": [
         "marked"
-      ]
+      ],
+      "react": "^19.3.1"
     },
     {
       "id": "@linxin666/dsh-client-ui-task-board",
@@ -101,7 +122,8 @@
       ],
       "dependencies": [
         "marked"
-      ]
+      ],
+      "react": "^19.3.1"
     },
     {
       "id": "@linxin666/dsh-client-ui-task-board",
@@ -111,11 +133,14 @@
       "license": "Apache-2.0",
       "author": "zhu1090093659",
       "hosts": [
-        "0.2.2-rc.5"
+        "0.2.2-rc.5",
+        "0.3.0-rc.4",
+        "0.4.0-rc.2"
       ],
       "dependencies": [
         "marked"
-      ]
+      ],
+      "react": "^18.2.0"
     },
     {
       "id": "@linxin666/dsh-client-ui-task-board",
@@ -129,7 +154,8 @@
       ],
       "dependencies": [
         "marked"
-      ]
+      ],
+      "react": "^18.2.0"
     }
   ],
   "dependencies": [

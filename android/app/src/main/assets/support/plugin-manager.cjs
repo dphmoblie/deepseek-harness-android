@@ -1017,7 +1017,10 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
    * 已经生效的变更（也不该让用户看到"操作失败"却发现配置已经改了）。
    */
   function snapshotQuiet() {
-    try { refreshState() } catch { /* 忽略：下次成功的变更会再写一次。 */ }
+    try {
+      refreshState()
+      if (exists(path.join(home, 'store-v1.json'))) pluginStore().rememberEnabled()
+    } catch { /* 快照只作辅助；下一次恢复仍以实际启停清单为准。 */ }
   }
   /**
    * 清单被重建后幂等回填状态。
@@ -1620,8 +1623,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
   function pluginStore() {
     return store ??= require('./plugin-store.cjs').createStore({ root, home, profile, journal, modules, fallbackModules,
       atomic, read, exists, manifest, fail, validName, protectedPackage, resolvePackage, runtimeDshVersion,
-      loadPatches, bundlePatchFiles, preservePluginData, refreshState, recoverJournal, lockQuiet,
-      linkUnresolvedRuntimeDependencies, versionDirectory, recordPrevious }, storeOptions)
+      loadPatches, bundlePatchFiles, preservePluginData, refreshState, recoverJournal, versionDirectory, recordPrevious }, storeOptions)
   }
   function storeCopies() {
     return exists(path.join(home, 'store-v1.json')) ? pluginStore().index().copies : []
@@ -1631,14 +1633,24 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
   }
   async function manageStore(op, id, version, host, expectedActive = runtimeDshVersion()) {
     if (runtimeDshVersion() !== expectedActive) fail('PLUGIN_STORE_STALE')
-    recover()
+    // 仅下载不回放启停快照、不写 profile 或安装账本。其它动作先恢复未完成的事务。
+    if (op !== 'download') recover()
     await pluginStore().action(op, id, version, host)
-    return list()
+    const lock = op === 'download' ? {} : { lock: lockQuiet() }
+    return { ...list(), ...lock }
   }
   function list() {
     const result = catalog()
     if (exists(path.join(home, 'store-v1.json')) || exists(path.join(home, 'archives'))) result.store = pluginStore().summary()
     else result.store = { host: runtimeDshVersion(), copies: [], downloads: [] }
+    // 独立版可能沿用内置 React。只回传版本号，不能从 DSH 版本推断实际同级依赖。
+    const react = lockLocation('react')
+    if (react) {
+      try {
+        const pkg = read(path.join(react, 'package.json'))
+        if (pkg.name === 'react' && typeof pkg.version === 'string' && pkg.version.length <= 64 && VERSION.test(pkg.version)) result.store.react = pkg.version
+      } catch { /* 缺少可用的宿主声明时，不推荐有此限制的版本。 */ }
+    }
     if (Buffer.byteLength(JSON.stringify(result)) > 220000) fail('PLUGIN_CONFIG_INVALID')
     return result
   }
@@ -1648,7 +1660,14 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     const current = runtimeDshVersion()
     if (current === null) fail('PLUGIN_DEPENDENCY_UNSUPPORTED')
     let checked = 0
+    const managed = new Set(storeCopies().map(row => row.id))
     for (const id of manifest().enabled) {
+      if (managed.has(id)) {
+        // 与商店安装共用含预发布版的范围、依赖和补丁复核，避免旧导入比较器误拒跨小版本声明。
+        pluginStore().verifyEnabled(id, 'verify')
+        checked += 1
+        continue
+      }
       const installed = resolvePackage(id)
       if (installed === null) fail('PLUGIN_NOT_FOUND', id)
       const pkg = read(path.join(installed, 'package.json'))
@@ -1784,6 +1803,7 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     if (typeof enabled !== 'boolean') fail('PLUGIN_INPUT_INVALID')
     const config = manifest()
     if (enabled && !resolvePackage(id)) fail('PLUGIN_NOT_FOUND')
+    if (enabled && storeCopies().some(row => row.id === id)) pluginStore().verifyEnabled(id, 'link')
     const bundles = config.enabled.filter(name => name !== id)
     // 恢复原有顺序，避免依赖组合包的覆盖顺序发生变化。
     const order = config.value.dshMobile?.bundleOrder ?? config.names
