@@ -14,6 +14,7 @@ internal enum class StoreAction(val wire: String) {
 internal data class StoreRelease(
     val id: String, val version: String, val hosts: Set<String>, val author: String,
     val license: String, val bytes: Long, val integrity: String,
+    val repository: String, val react: String?,
 )
 
 internal data class PluginStoreRequest(
@@ -54,6 +55,7 @@ internal class PluginStoreCatalog private constructor(val releases: List<StoreRe
 
     companion object {
         private fun validVersion(v: String) = v.length <= 64 && HarnessPackageCatalog.VERSION.matches(v)
+        private val repository = Regex("[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
         private val digest = Regex("sha512-[A-Za-z0-9+/]{86}==")
 
         fun load(context: Context) = context.assets.open("support/plugin-store.json").bufferedReader().use { parse(it.readText()) }
@@ -63,6 +65,7 @@ internal class PluginStoreCatalog private constructor(val releases: List<StoreRe
                 require(text.length in 1..131072)
                 val data = JSONObject(text)
                 require(data.getInt("format") == 1)
+                val sources = data.getJSONObject("plugins")
                 val items = data.getJSONArray("releases")
                 require(items.length() in 1..128)
                 val rows = List(items.length()) { i ->
@@ -74,8 +77,14 @@ internal class PluginStoreCatalog private constructor(val releases: List<StoreRe
                     val id = item.getString("id")
                     require(id.length in 1..214 && RuntimePluginManager.PACKAGE.matches(id) && ".." !in id)
                     require(!id.startsWith("@deepseek-ai/") && !id.startsWith("@deepseek-harness/") && id !in setOf("react", "react-dom", "cordis", "dshmarket"))
+                    val repo = sources.getJSONObject(id).getString("repository")
+                    require(repository.matches(repo) && ".." !in repo)
+                    // 界面仅预筛目录中明确的 React 主版本范围；真正生效前访客会逐项核对包声明。
+                    val react = if (item.has("react")) item.getString("react") else null
+                    require(react == null || (react.startsWith("^") && validVersion(react.drop(1)) &&
+                        '-' !in react && !react.startsWith("^0.")))
                     StoreRelease(id, item.getString("version"), hosts, item.getString("author"), item.getString("license"),
-                        item.getLong("bytes"), item.getString("integrity")).also {
+                        item.getLong("bytes"), item.getString("integrity"), repo, react).also {
                         require(validVersion(it.version) && digest.matches(it.integrity) && it.bytes in 1..8388608L)
                         require(listOf(it.author, it.license).all { s -> s.length in 1..96 && s.none(Char::isISOControl) })
                     }

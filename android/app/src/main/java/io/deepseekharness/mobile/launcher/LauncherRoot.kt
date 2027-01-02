@@ -1651,6 +1651,7 @@ internal fun shouldShowTaskProgress(task: String, page: Page): Boolean = when (t
     "预启动", "启动服务", "正在进入对话", "正在停止运行环境",
     "安装运行时", "保留数据修复", "Harness 版本", "重置运行环境" -> true
     "插件管理" -> page == Page.PLUGINS
+    "插件商店" -> page == Page.PLUGIN_STORE
     "文件管理", "上传文件", "编辑", "分享" -> page == Page.FILES
     "共享目录", "选择目录", "移除共享目录" -> page == Page.STORAGE
     "自动化工作流" -> page in setOf(Page.WORKFLOWS, Page.AUTOMATION_CREATE, Page.AUTOMATION_RULES, Page.AUTOMATION_LIBRARY, Page.AUTOMATION_APP)

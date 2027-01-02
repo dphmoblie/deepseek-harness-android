@@ -15,6 +15,8 @@ class NativePluginStoreTest {
     @Test fun `商店在插件管理下逐级返回且不增加底栏入口`() {
         val parent = listOf(Page.HOME, Page.PLUGINS)
         val branch = parent.navigating(Page.PLUGIN_STORE)
+        assertTrue(shouldShowTaskProgress("插件商店", Page.PLUGIN_STORE))
+        assertFalse(shouldShowTaskProgress("插件商店", Page.FILES))
         assertEquals(parent, branch.dropLast(1))
         assertEquals(parent, branch.navigating(Page.PLUGINS))
         assertEquals(listOf(Page.HOME, Page.SETTINGS), branch.navigating(Page.SETTINGS))
@@ -35,6 +37,20 @@ class NativePluginStoreTest {
         assertTrue(inventory.referenced(row))
         assertNull(inventory.version(row.id, b))
         assertNull(StoreInventory(null, catalog).active)
+    }
+
+    @Test fun `独立版按实际 React 选看板版本且预览不借用当前依赖`() {
+        val board = "@linxin666/dsh-client-ui-task-board"
+        val group = catalog.forHost(b).getValue(board)
+        fun inventory(v: String) = StoreInventory(JSONObject().put("store", JSONObject().put("host", b).put("react", v)), catalog)
+        val old = inventory("18.3.1")
+        assertEquals("0.4.21", old.recommended(group, b)?.version)
+        assertFalse(old.canBind(group.first(), b))
+        assertEquals("0.4.37", inventory("19.3.1").recommended(group, b)?.version)
+        assertNull(inventory("19.2.0").recommended(group, b))
+        assertNull(inventory("未知").recommended(group, b))
+        val target = "0.4.0-rc.2"
+        assertEquals("0.4.46", old.recommended(catalog.forHost(target).getValue(board), target)?.version)
     }
 
     @Test fun `版本切换只显示已绑定的可信版本不输出事务路径`() {

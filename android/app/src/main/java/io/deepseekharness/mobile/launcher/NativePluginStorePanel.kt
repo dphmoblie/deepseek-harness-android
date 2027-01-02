@@ -56,6 +56,7 @@ private fun JSONObject?.rows(key: String, limit: Int): List<JSONObject> {
 internal class StoreInventory(payload: JSONObject?, catalog: PluginStoreCatalog) {
     private val info = payload?.optJSONObject("store")
     val active = info?.optString("host")?.takeIf { it.length <= 64 && HarnessPackageCatalog.VERSION.matches(it) }
+    val react = info?.optString("react")?.takeIf { it.length <= 64 && HarnessPackageCatalog.VERSION.matches(it) }
     private val copies = info.rows("copies", 64)
     private val downloads = info.rows("downloads", 128)
     private val installed = payload.rows("plugins", 32)
@@ -66,7 +67,16 @@ internal class StoreInventory(payload: JSONObject?, catalog: PluginStoreCatalog)
     fun version(id: String, host: String): String? = (selected(id, host)?.optString("version")
         ?: installed.firstOrNull { host == active && it.optString("id") == id }?.optString("version"))
         ?.takeIf { it.length <= 64 && HarnessPackageCatalog.VERSION.matches(it) }
-    fun hasUpdate(row: StoreRelease, host: String): Boolean = version(row.id, host)?.let {
+    fun canBind(row: StoreRelease, host: String): Boolean {
+        if (host !in row.hosts) return false
+        val minimum = row.react?.removePrefix("^") ?: return true
+        // 预览不能借用当前宿主的 React；切换到目标环境时由访客按实际安装树再次核对。
+        if (host != active) return true
+        val actual = react ?: return false
+        return actual.substringBefore('.') == minimum.substringBefore('.') && HarnessPackageCatalog.compareVersions(actual, minimum) >= 0
+    }
+    fun recommended(group: List<StoreRelease>, host: String) = group.firstOrNull { canBind(it, host) }
+    fun hasUpdate(row: StoreRelease, host: String): Boolean = canBind(row, host) && version(row.id, host)?.let {
         HarnessPackageCatalog.compareVersions(row.version, it) > 0
     } == true
     fun cached(row: StoreRelease) = downloads.any { it.optString("id") == row.id && it.optString("version") == row.version }
@@ -109,7 +119,8 @@ internal fun NativePluginStorePanel(
     var pending by remember { mutableStateOf<List<PluginStoreRequest>>(emptyList()) }
     val blocked = running || busy || !installed || active == null
     val rows = catalog.forHost(host)
-    val updates = rows.values.count { inventory.hasUpdate(it.first(), host) }
+    val recommended = rows.mapValues { (_, group) -> inventory.recommended(group, host) }
+    val updates = recommended.values.filterNotNull().count { inventory.hasUpdate(it, host) }
     val search = query.trim()
     fun contains(vararg values: String) = values.any { it.contains(search, ignoreCase = true) }
     fun ask(action: StoreAction, release: StoreRelease) {
@@ -155,7 +166,7 @@ internal fun NativePluginStorePanel(
     val visible = rows.filter { (id, group) ->
         val intro = intros[id] ?: return@filter false
         contains(id, tr(intro.name), group.first().author) && when (filter) {
-            StoreFilter.UPDATES -> inventory.hasUpdate(group.first(), host)
+            StoreFilter.UPDATES -> recommended[id]?.let { inventory.hasUpdate(it, host) } == true
             StoreFilter.LOCAL -> group.any { inventory.cached(it) || inventory.prepared(it, host) }
             StoreFilter.ALL, StoreFilter.COMMUNITY -> true
             else -> false
@@ -164,7 +175,7 @@ internal fun NativePluginStorePanel(
     if (visible.isNotEmpty()) Text(tr("社区插件") + "  ${visible.size}", fontWeight = FontWeight.Bold, color = palette.ink)
     visible.forEach { (id, group) ->
         val intro = intros.getValue(id)
-        val newest = group.first()
+        val newest = recommended[id] ?: group.first()
         val version = inventory.version(id, host)
         val update = inventory.hasUpdate(newest, host)
         val badge = when (id) {
@@ -180,11 +191,15 @@ internal fun NativePluginStorePanel(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(tr(intro.name), fontWeight = FontWeight.Bold, color = palette.ink, fontSize = 16.sp)
                     Text(tr(intro.description), color = palette.cardMuted, fontSize = 12.sp)
-                    val label = if (update) "$version → ${newest.version}" else "v${version ?: newest.version}"
+                    val label = when {
+                        update -> "$version → ${newest.version}"
+                        version == null && recommended[id] == null -> tr("无匹配版本")
+                        else -> "v${version ?: newest.version}"
+                    }
                     Text("$label · ${newest.author}", color = palette.cardMuted, fontSize = 11.sp)
                 }
                 if (update) DshPrimaryButton(tr("更新"), true, { details = id }, compact = true, fullWidth = false)
-                else DshSecondaryButton(tr(if (version == null) "安装" else "版本"), onClick = { details = id }, compact = true)
+                else DshSecondaryButton(tr(if (version == null && recommended[id] != null) "安装" else "版本"), onClick = { details = id }, compact = true)
             }
         }
     }
@@ -221,8 +236,8 @@ internal fun NativePluginStorePanel(
         inventory.hosts.forEach { candidate ->
             val other = catalog.forHost(candidate)
             val differences = catalog.forHost(active.orEmpty()).keys.union(other.keys).mapNotNull { id ->
-                val from = active?.let { catalog.forHost(it)[id]?.firstOrNull()?.version }
-                val to = other[id]?.firstOrNull()?.version
+                val from = active?.let { inventory.version(id, it) ?: inventory.recommended(catalog.forHost(it)[id].orEmpty(), it)?.version }
+                val to = inventory.version(id, candidate) ?: inventory.recommended(other[id].orEmpty(), candidate)?.version
                 if (from == to || active == null) null else tr(intros[id]?.name ?: id) + "  " + (from ?: "—") + " → " + (to ?: tr("无匹配版本"))
             }
             Surface(onClick = { preview = candidate; choosing = false; filter = StoreFilter.ALL; query = "" },
@@ -240,7 +255,7 @@ internal fun NativePluginStorePanel(
         val row = first.release
         StoreSheet(tr(first.action.label), { pending = emptyList() }) {
             Text(tr(intros.getValue(row.id).name), fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            Text(row.id + " · " + row.author + " · npm\n" + row.license, color = palette.muted, fontSize = 13.sp)
+            Text("${row.id} · npm\nGitHub · ${row.repository}\n${row.license}", color = palette.muted, fontSize = 13.sp)
             pending.forEach { plan ->
                 val old = inventory.version(plan.release.id, plan.host)
                 val change = if (old != null && first.action == StoreAction.INSTALL) "$old → " else ""
@@ -264,17 +279,26 @@ internal fun NativePluginStorePanel(
         }
     } else if (chosen != null) StoreSheet(tr(intros.getValue(chosen).name), { details = null }) {
         Text(chosen, color = palette.muted, fontSize = 13.sp)
+        catalog.releases.firstOrNull { it.id == chosen }?.let {
+            Text("GitHub · ${it.repository} · ${it.license}", color = palette.muted, fontSize = 12.sp)
+        }
         Text("DSH $host · " + tr("插件版本管理"), fontWeight = FontWeight.SemiBold)
         val selected = inventory.selected(chosen, host)
         val locked = selected?.optBoolean("locked") == true
         if (rows[chosen].isNullOrEmpty()) Text(tr("无匹配版本"), color = palette.muted)
         rows[chosen].orEmpty().forEach { row ->
             val bound = selected?.optString("version") == row.version
+            val compatible = inventory.canBind(row, host)
             val cached = inventory.cached(row)
             val prepared = inventory.prepared(row, host)
             HorizontalDivider(color = palette.line)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("v${row.version}", fontWeight = FontWeight.Bold)
+                row.react?.let { requirement ->
+                    val current = if (host == active) " · ${tr("当前使用")} ${inventory.react ?: "—"}" else ""
+                    Text("React $requirement$current", fontSize = 12.sp, color = if (compatible) palette.muted else palette.amberText)
+                }
+                if (!compatible) DshStatusChip(tr("无匹配版本"), DshChipTone.RED)
                 if (bound) DshStatusChip(tr(if (locked) "已锁定" else "已绑定"), DshChipTone.ACCENT)
                 if (cached) DshStatusChip(tr("已下载"), DshChipTone.SUCCESS)
                 if (prepared && !bound) DshStatusChip(tr("本地副本"))
@@ -286,7 +310,7 @@ internal fun NativePluginStorePanel(
                     DshSecondaryButton(tr(action.label), !blocked, { ask(action, row) }, compact = true)
                     DshSecondaryButton(tr("解除绑定"), !blocked && !locked, { ask(StoreAction.UNBIND, row) }, compact = true)
                 } else {
-                    DshPrimaryButton(tr(if (prepared) "切换到此版本" else "安装并绑定"), !blocked && !locked,
+                    DshPrimaryButton(tr(if (prepared) "切换到此版本" else "安装并绑定"), !blocked && !locked && compatible,
                         { ask(StoreAction.INSTALL, row) }, compact = true, fullWidth = false)
                 }
                 if (!cached) DshSecondaryButton(tr("仅下载"), !blocked, { ask(StoreAction.DOWNLOAD, row) }, compact = true)

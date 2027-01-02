@@ -51,6 +51,11 @@ class BundledPluginInventoryTest {
         assertEquals(1, verifiedCount())
     }
 
+    @Test fun `有商店索引但版本副本丢失时不跳过修复`() {
+        write(File(home, "store-v1.json"), "{}")
+        assertNull(verifiedCount())
+    }
+
     @Test fun `new versions and interrupted transactions require guest repair`() {
         val transaction = File(home, "transaction.json")
         write(transaction, "{}")

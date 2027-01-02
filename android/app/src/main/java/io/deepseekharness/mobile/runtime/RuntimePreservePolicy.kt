@@ -130,6 +130,8 @@ object RuntimePreservePolicy {
         ".dsh-mobile/dsh-runner",
         ".dsh-mobile/session-catalog.cjs",
         ".dsh-mobile/plugin-manager.cjs",
+        ".dsh-mobile/plugin-store.cjs",
+        ".dsh-mobile/plugin-store.json",
         ".dsh-mobile/harness-packages.cjs",
         ".dsh-mobile/runtime-self-check.cjs",
         ".dsh-mobile/sandbox-runner.sh",

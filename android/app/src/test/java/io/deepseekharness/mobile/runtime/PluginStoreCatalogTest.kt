@@ -37,5 +37,7 @@ class PluginStoreCatalogTest {
         rows.put(rows.getJSONObject(0))
         assertThrows(RuntimeFailure::class.java) { PluginStoreCatalog.parse(data.toString()) }
         assertThrows(RuntimeFailure::class.java) { PluginStoreCatalog.parse(text.replace("sha512-", "sha1-")) }
+        assertThrows(RuntimeFailure::class.java) { PluginStoreCatalog.parse(text.replace("^19.3.1", "latest")) }
+        assertThrows(RuntimeFailure::class.java) { PluginStoreCatalog.parse(text.replace("ECNU/EduWork", "ECNU/../other")) }
     }
 }

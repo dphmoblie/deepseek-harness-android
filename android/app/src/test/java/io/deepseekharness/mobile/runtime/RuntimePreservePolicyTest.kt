@@ -280,6 +280,8 @@ class RuntimePreservePolicyTest {
             ".dsh-mobile/runtime-secrets.env",
             ".dsh-mobile/launcher-plugins.patch.json",
             ".dsh-mobile/session-catalog.cjs",
+            ".dsh-mobile/plugin-store.cjs",
+            ".dsh-mobile/plugin-store.json",
             ".dsh-mobile/sandbox-runner.sh",
             ".dsh/profiles",
             ".dsh/profiles/web",
@@ -289,7 +291,7 @@ class RuntimePreservePolicyTest {
             assertTrue(skip, RuntimePreservePolicy.shouldRestoreGuestPath(skip))
         }
         assertEquals(".dsh/profiles/web/cordis.patch.yml", RuntimePreservePolicy.GUEST_PROFILE_MODEL_PATCH)
-        for (keep in listOf(".dsh/sessions", ".dsh/settings.yaml", ".dsh-mobile/plugin-manager", "1/notes.md", "dsh/audit.md", ".bashrc")) {
+        for (keep in listOf(".dsh/sessions", ".dsh/settings.yaml", ".dsh-mobile/plugin-manager", ".dsh-mobile/plugin-manager/store-v1.json", "1/notes.md", "dsh/audit.md", ".bashrc")) {
             assertFalse(keep, RuntimePreservePolicy.shouldRestoreGuestPath(keep))
         }
         // 旧版本留下的暂存目录（逐项槽位）仍然能被认得，并保留默认工作区与扩展槽位。
