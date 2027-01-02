@@ -66,6 +66,14 @@ internal data class LauncherState(
     val plugins: JSONObject? = null,
     val pluginStore: PluginStoreCatalog? = null,
     val storeProgress: StoreBatchProgress? = null,
+    val liveMarketConsent: Boolean = false,
+    val liveMarketSource: LiveMarketSource = LiveMarketSource.DSH_WORKSHOP,
+    val liveMarket: LiveMarketSnapshot? = null,
+    val liveMarketLoading: Boolean = false,
+    val liveMarketError: String? = null,
+    val liveNpmVersions: Map<String, LiveNpmPackageInfo> = emptyMap(),
+    val liveNpmLoadingId: String? = null,
+    val liveNpmError: String? = null,
     val harness: JSONObject? = null,
     val online: List<String>? = null,
     val ubuntu: List<String>? = null,
@@ -180,6 +188,8 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     private val warm = PrewarmDecision()
     private val updateCheck = OnlineRuntimeUpdateTracker()
     private var updateCheckJob: Job? = null
+    private var liveMarketJob: Job? = null
+    private var liveNpmJob: Job? = null
     private val updateCheckGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     val console = LauncherConsole()
     @Volatile private var runtime: LauncherRuntime? = null
@@ -242,6 +252,8 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     override fun onCleared() {
         closed = true
         updateCheckJob?.cancel()
+        liveMarketJob?.cancel()
+        liveNpmJob?.cancel()
         pause()
         lease.invokeOnCompletion {
             RuntimeHost.afterTeardown {
@@ -542,8 +554,21 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     /** 读本地目录不依赖运行时。批量操作只允许预下载，每个成功包都立即反馈并可离线复用。 */
     fun pluginStore(requests: List<PluginStoreRequest>) = submit("插件商店") {
         val catalog = PluginStoreCatalog.load(app)
-        data.update { it.copy(pluginStore = catalog) }
+        val consent = LivePluginMarket.hasConsent(app)
+        val source = LivePluginMarket.selectedSource(app)
+        val cachedLive = if (consent && data.value.liveMarket == null) LivePluginMarket.readCache(app, source) else data.value.liveMarket
+        data.update {
+            it.copy(
+                pluginStore = catalog,
+                liveMarketConsent = consent,
+                liveMarketSource = source,
+                liveMarket = cachedLive,
+            )
+        }
         if (requests.isEmpty()) {
+            if (consent && (cachedLive == null || cachedLive.source != source)) {
+                loadLiveMarket(source, forceRefresh = false)
+            }
             if (data.value.installed) {
                 val result = audited(AuditEvent.PLUGIN_LIST) { controller.managePlugins("list", null, null, null) }
                 data.update { it.copy(plugins = result) }
@@ -586,6 +611,112 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
             }
         }
         data.update { it.copy(notice = latestResult?.let { res -> storeActionNotice(requests, res) } ?: "插件商店已更新") }
+    }
+
+    /** 实时市场 npm 插件的分宿主多版本安装、锁定与解绑。 */
+    fun pluginStoreLive(request: LivePluginStoreRequest, displayName: String? = null) = submit("插件商店") {
+        data.update {
+            it.copy(
+                storeProgress = StoreBatchProgress(
+                    completed = 0,
+                    total = 1,
+                    nameKey = displayName ?: storePluginNameKey(request.id),
+                    version = request.version,
+                ),
+            )
+        }
+        val event = when (request.action) {
+            StoreAction.INSTALL -> AuditEvent.PLUGIN_UPDATE
+            else -> AuditEvent.PLUGIN_ENABLE
+        }
+        val result = audited(event) { controller.manageLivePluginStore(request) }
+        data.update {
+            it.copy(
+                plugins = result,
+                storeProgress = StoreBatchProgress(1, 1, displayName ?: storePluginNameKey(request.id), request.version),
+                notice = storeLiveActionNotice(request, result),
+            )
+        }
+    }
+
+    fun setLiveMarketConsent(enabled: Boolean) {
+        LivePluginMarket.setConsent(app, enabled)
+        val source = LivePluginMarket.selectedSource(app)
+        if (!enabled) {
+            liveMarketJob?.cancel()
+            liveNpmJob?.cancel()
+            data.update {
+                it.copy(
+                    liveMarketConsent = false,
+                    liveMarketLoading = false,
+                    liveMarketError = null,
+                    liveNpmLoadingId = null,
+                    liveNpmError = null,
+                )
+            }
+            return
+        }
+        data.update { it.copy(liveMarketConsent = true, liveMarketSource = source, liveMarketError = null) }
+        loadLiveMarket(source, forceRefresh = false)
+    }
+
+    fun loadLiveMarket(source: LiveMarketSource, forceRefresh: Boolean = false) {
+        if (!LivePluginMarket.hasConsent(app)) return
+        LivePluginMarket.setSelectedSource(app, source)
+        liveMarketJob?.cancel()
+        val cached = LivePluginMarket.readCache(app, source)
+        data.update {
+            it.copy(
+                liveMarketSource = source,
+                liveMarket = cached ?: it.liveMarket?.takeIf { snap -> snap.source == source },
+                liveMarketLoading = true,
+                liveMarketError = null,
+            )
+        }
+        liveMarketJob = scope.launch {
+            try {
+                val snapshot = withContext(Dispatchers.IO) {
+                    LivePluginMarket.fetchCatalog(app, source, forceRefresh)
+                }
+                data.update { it.copy(liveMarket = snapshot, liveMarketLoading = false, liveMarketError = null) }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (e: Exception) {
+                val code = (e as? RuntimeFailure)?.code ?: "PLUGIN_MARKET_UNAVAILABLE"
+                data.update { it.copy(liveMarketLoading = false, liveMarketError = code) }
+            }
+        }
+    }
+
+    fun inspectLivePluginVersions(packageId: String, forceRefresh: Boolean = false) {
+        if (!LivePluginMarket.hasConsent(app) || !LivePluginMarket.isAllowedNpmPackage(packageId)) return
+        if (!forceRefresh && packageId in data.value.liveNpmVersions) return
+        liveNpmJob?.cancel()
+        data.update { it.copy(liveNpmLoadingId = packageId, liveNpmError = null) }
+        liveNpmJob = scope.launch {
+            try {
+                val info = withContext(Dispatchers.IO) {
+                    LivePluginMarket.fetchNpmVersions(packageId)
+                }
+                data.update {
+                    it.copy(
+                        liveNpmVersions = it.liveNpmVersions + (packageId to info),
+                        liveNpmLoadingId = if (it.liveNpmLoadingId == packageId) null else it.liveNpmLoadingId,
+                        liveNpmError = null,
+                    )
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (e: Exception) {
+                val code = (e as? RuntimeFailure)?.code ?: "PLUGIN_MARKET_UNAVAILABLE"
+                data.update {
+                    it.copy(
+                        liveNpmLoadingId = if (it.liveNpmLoadingId == packageId) null else it.liveNpmLoadingId,
+                        liveNpmError = code,
+                    )
+                }
+            }
+        }
     }
 
     fun plugins(op: String, id: String?, enabled: Boolean?, child: String?, source: String?) = submit("插件管理") {

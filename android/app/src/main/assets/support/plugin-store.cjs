@@ -37,7 +37,8 @@ function download(pkg) {
 function createStore(ctx, options = {}) {
   const { root, home, profile, journal, modules, fallbackModules, atomic, read, exists, manifest, fail, validName,
     protectedPackage, resolvePackage, runtimeDshVersion, loadPatches, bundlePatchFiles, preservePluginData,
-    refreshState, recoverJournal, versionDirectory, recordPrevious } = ctx
+    refreshState, recoverJournal, versionDirectory, recordPrevious,
+    installExactNpm, reconcileRuntimePackages, linkUnresolvedRuntimeDependencies, checkNativeAddons } = ctx
   const npm = createRequire(path.join(root, 'opt/node/lib/node_modules/npm/bin/npm-cli.js'))
   const { releases, dependencies, plugins = {} } = options.catalog ?? catalog
   const indexFile = path.join(home, 'store-v1.json')
@@ -45,6 +46,13 @@ function createStore(ctx, options = {}) {
   const invalid = () => fail('PLUGIN_CONFIG_INVALID')
   const badInput = () => fail('PLUGIN_INPUT_INVALID')
   const ids = new Set(releases.map(r => r.id))
+  const isLive = row => row?.source === 'npm'
+  const isAllowedLiveId = id => {
+    try {
+      const name = validName(id)
+      return !protectedPackage(name) && !name.startsWith('@deepseek-harness/') && name !== 'dshmarket'
+    } catch { return false }
+  }
   const digest = data => 'sha512-' + crypto.createHash('sha512').update(data).digest('base64')
   // 管理区和版本目录必须全是真实目录；只有模块入口及宿主依赖允许为链接。
   function plain(file) {
@@ -119,12 +127,20 @@ function createStore(ctx, options = {}) {
   }
   function validate(index) {
     if (index?.format !== 1 || typeof index.active !== 'string' || !VERSION.test(index.active) ||
-        !Array.isArray(index.copies) || index.copies.length > 64) invalid()
+        !Array.isArray(index.copies) || index.copies.length > 128) invalid()
     const keys = new Set(), selected = new Set(), transactions = new Set()
     for (const row of index.copies) {
-      const pkg = release(row.id, row.version, row.host)
+      if (row.source !== undefined && row.source !== 'catalog' && row.source !== 'npm') invalid()
+      if (isLive(row)) {
+        if (!isAllowedLiveId(row.id) || typeof row.version !== 'string' || !VERSION.test(row.version) ||
+            typeof row.host !== 'string' || !VERSION.test(row.host) ||
+            (row.integrity !== null && (typeof row.integrity !== 'string' || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(row.integrity)))) invalid()
+      } else {
+        const pkg = release(row.id, row.version, row.host)
+        if (row.integrity !== pkg.integrity) invalid()
+      }
       const key = `${row.id}:${row.host}`
-      if (row.integrity !== pkg.integrity || typeof row.transaction !== 'string' || !UUID.test(row.transaction) ||
+      if (typeof row.transaction !== 'string' || !UUID.test(row.transaction) ||
           ['selected', 'locked', 'enabled'].some(k => typeof row[k] !== 'boolean') || row.locked && !row.selected ||
           keys.has(key + ':' + row.version) || transactions.has(row.transaction) || row.selected && selected.has(key)) invalid()
       keys.add(key + ':' + row.version)
@@ -134,7 +150,7 @@ function createStore(ctx, options = {}) {
     return index
   }
   function index() {
-    return validate(exists(plain(indexFile)) ? read(indexFile, 65536) : { format: 1, active: runtimeDshVersion(), copies: [] })
+    return validate(exists(plain(indexFile)) ? read(indexFile, 131072) : { format: 1, active: runtimeDshVersion(), copies: [] })
   }
   const targetOf = row => plain(path.join(home, 'versions', row.transaction, 'node_modules', row.id))
   const current = (state, id, host) => state.copies.find(c => c.id === id && c.host === host && c.selected)
@@ -201,6 +217,84 @@ function createStore(ctx, options = {}) {
       fs.symlinkSync(source, dest, 'junction')
     }
   }
+  function checkLivePackage(row, dir, mode) {
+    const pkg = read(plain(path.join(dir, 'package.json')))
+    if (pkg.name !== row.id || pkg.version !== row.version) fail('PLUGIN_STORE_INTEGRITY', row.id)
+    if (checkNativeAddons && checkNativeAddons(dir)) fail('PLUGIN_NATIVE_UNSUPPORTED', row.id)
+    const patches = bundlePatchFiles(pkg) ?? invalid()
+    for (const file of patches) {
+      if (file.split('/').includes('..')) fail('PLUGIN_PATH_INVALID')
+      loadPatches(plain(path.join(dir, file)))
+    }
+    const semver = options.semver ?? npm('semver')
+    const matches = (v, range) => typeof range === 'string' && range.trim() && range.length <= 256 && semver.satisfies(v, range, { includePrerelease: true })
+    if (pkg.engines?.node && !matches(process.versions.node, pkg.engines.node)) fail('PLUGIN_ENGINE_UNSUPPORTED', row.id)
+    const peers = Object.entries(pkg.peerDependencies ?? {})
+    const ranges = pkg.engines?.dsh !== undefined ? [pkg.engines.dsh] : peers.filter(([id]) => /^@deepseek-ai\/dsh(?:-|$)/.test(id)).map(([, r]) => r)
+    if (pkg.dsh?.engines?.dsh !== undefined) ranges.push(pkg.dsh.engines.dsh)
+    if (ranges.length && !ranges.every(r => matches(row.host, r))) fail('PLUGIN_ENGINE_UNSUPPORTED', row.id)
+    if (mode === 'prepare') return
+    const local = path.resolve(dir, ...row.id.split('/').map(() => '..'))
+    const versionRoot = path.dirname(local)
+    const hostModulesPrefix = path.join(root, 'opt/dsh/node_modules') + path.sep
+    for (const [name, range] of peers) {
+      if (!protectedPackage(name)) continue
+      const source = resolvePackage(name)
+      const dest = path.join(local, name)
+      plain(path.dirname(dest))
+      if (!source && pkg.peerDependenciesMeta?.[name]?.optional && !pkg.dependencies?.[name]) {
+        if (exists(dest)) {
+          if (mode === 'verify' || !fs.lstatSync(dest).isSymbolicLink()) fail('PLUGIN_DEPENDENCY_UNSUPPORTED', name)
+          fs.unlinkSync(dest)
+        }
+        continue
+      }
+      const resolved = source && source.startsWith(hostModulesPrefix) && read(path.join(source, 'package.json'))
+      if (!resolved || resolved.name !== name || !matches(resolved.version, range)) fail('PLUGIN_DEPENDENCY_UNSUPPORTED', name)
+      if (mode === 'verify') {
+        if (exists(dest) && (!fs.lstatSync(dest).isSymbolicLink() || !fs.existsSync(dest) || fs.realpathSync(dest) !== source)) {
+          fail('PLUGIN_DEPENDENCY_UNSUPPORTED', name)
+        }
+        continue
+      }
+      if (exists(dest)) {
+        if (fs.lstatSync(dest).isSymbolicLink()) {
+          if (fs.existsSync(dest) && fs.realpathSync(dest) === source) continue
+          fs.unlinkSync(dest)
+        } else {
+          fs.rmSync(dest, { recursive: true, force: true })
+        }
+      }
+      fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 })
+      fs.symlinkSync(source, dest, 'junction')
+    }
+    if (mode === 'link') {
+      if (reconcileRuntimePackages) reconcileRuntimePackages(local, versionRoot)
+      const stagedNames = []
+      for (const item of fs.readdirSync(local)) {
+        if (item === '.bin' || item.startsWith('.')) continue
+        if (item.startsWith('@')) {
+          for (const child of fs.readdirSync(path.join(local, item))) stagedNames.push(validName(item + '/' + child))
+        } else stagedNames.push(validName(item))
+      }
+      if (linkUnresolvedRuntimeDependencies) linkUnresolvedRuntimeDependencies(local, stagedNames)
+    } else if (mode === 'verify') {
+      for (const item of fs.readdirSync(local)) {
+        if (item === '.bin' || item.startsWith('.')) continue
+        const entries = item.startsWith('@')
+          ? fs.readdirSync(path.join(local, item)).map(c => [item + '/' + c, path.join(local, item, c)])
+          : [[item, path.join(local, item)]]
+        for (const [name, full] of entries) {
+          if (!protectedPackage(name)) continue
+          const source = resolvePackage(name)
+          if (!source || !source.startsWith(hostModulesPrefix) || !fs.lstatSync(full).isSymbolicLink() ||
+              !fs.existsSync(full) || fs.realpathSync(full) !== source) {
+            fail('PLUGIN_DEPENDENCY_UNSUPPORTED', name)
+          }
+        }
+      }
+    }
+  }
   function prepare(pkg, host, previous, transaction) {
     const row = { id: pkg.id, version: pkg.version, host, transaction, integrity: pkg.integrity,
       selected: true, locked: false, enabled: previous?.enabled ?? true }
@@ -223,12 +317,12 @@ function createStore(ctx, options = {}) {
   }
   function writeProfile(rows) {
     const config = manifest()
-    if (!Array.isArray(rows) || rows.length > ids.size || new Set(rows.map(r => r.id)).size !== rows.length) invalid()
+    if (!Array.isArray(rows) || rows.length > 64 || new Set(rows.map(r => r.id)).size !== rows.length) invalid()
     const keep = id => !rows.some(r => r.id === id)
     const order = [...new Set([...(config.value.dshMobile?.bundleOrder ?? []), ...config.names])].filter(id => keep(id) && config.names.includes(id))
     const enabled = new Set(config.enabled.filter(keep))
     for (const row of [...rows].sort((a, b) => a.position - b.position)) {
-      if (!ids.has(row.id) || ![null, true, false].includes(row.enabled) || !Number.isInteger(row.position) || row.position < -1 || row.position > 32) invalid()
+      if ((!ids.has(row.id) && !isAllowedLiveId(row.id)) || ![null, true, false].includes(row.enabled) || !Number.isInteger(row.position) || row.position < -1 || row.position > 32) invalid()
       if (row.enabled === null) continue
       order.splice(row.position < 0 ? order.length : row.position, 0, row.id)
       if (row.enabled) enabled.add(row.id)
@@ -276,7 +370,10 @@ function createStore(ctx, options = {}) {
       desired.push({ id, position, enabled: row?.enabled ?? null })
       const source = linkSource(row)
       // 已停用的组合包不加载，不能因为它的依赖损坏而挡住安全启动。重新启用时必须再次复核。
-      if (row?.enabled) checkPackage(row, source, 'link')
+      if (row?.enabled) {
+        if (isLive(row)) checkLivePackage(row, source, 'link')
+        else checkPackage(row, source, 'link')
+      }
       // 不写入官方安装树，也不替换非托管的实体目录。旧版导入只接管已有的保留区链接。
       const matches = modules.map(base => path.join(base, id)).filter(exists)
       const target = matches[0] ?? path.join(fallbackModules, id)
@@ -335,11 +432,74 @@ function createStore(ctx, options = {}) {
       if (!checked.has(pkg.integrity)) checked.set(pkg.integrity, verified(pkg) !== null)
       return checked.get(pkg.integrity)
     }
-    return { host, copies: state.copies.map(({ id, version, host, selected, enabled, locked }) => ({ id, version, host, selected, enabled, locked })),
+    return { host, copies: state.copies.map(({ id, version, host, selected, enabled, locked, source }) => ({ id, version, host, selected, enabled, locked, source: source ?? 'catalog' })),
       downloads: releases.filter(r => packages(r).every(available)).map(({ id, version }) => ({ id, version })) }
   }
   async function action(op, id, version, host) {
-    const pkg = release(id, version, host)
+    if (op === 'live-install') {
+      if (!isAllowedLiveId(id)) fail('PLUGIN_PROTECTED')
+      if (typeof host !== 'string' || !VERSION.test(host) || typeof version !== 'string' || !VERSION.test(version)) badInput()
+      const before = index()
+      const next = structuredClone(before)
+      const active = runtimeDshVersion()
+      if (!next.copies.length) next.active = active
+      if (active !== next.active) fail('PLUGIN_RECOVERY_FAILED')
+      const config = manifest()
+      capture(next, config)
+      let copy = next.copies.find(c => c.id === id && c.host === host && c.version === version)
+      const previous = current(next, id, host)
+      let created = null
+      let adopting = null
+      try {
+        if (previous?.locked && previous !== copy) fail('PLUGIN_STORE_IN_USE', id)
+        const adopt = !next.copies.some(c => c.id === id) && config.names.includes(id)
+        if (adopt && host !== active) fail('PLUGIN_STORE_IN_USE', id)
+        if (!copy) {
+          if (next.copies.length >= 128) invalid()
+          const transaction = crypto.randomUUID()
+          const versions = plain(path.join(home, 'versions'))
+          fs.mkdirSync(versions, { recursive: true, mode: 0o700 })
+          const dir = plain(path.join(versions, transaction))
+          fs.mkdirSync(dir, { mode: 0o700 })
+          created = dir
+          ;(options.installExactNpm ?? installExactNpm)(id, version, dir)
+          copy = { id, version, host, transaction, source: 'npm', integrity: null,
+            selected: true, locked: false, enabled: previous?.enabled ?? true }
+          const targetDir = targetOf(copy)
+          if (!exists(path.join(targetDir, 'package.json'))) fail('PLUGIN_UPDATE_FAILED', id)
+          checkLivePackage(copy, targetDir, 'prepare')
+          if (previous) preservePluginData(id, targetDir, targetOf(previous))
+          else if (adopt) {
+            const original = versionDirectory(id, resolvePackage(id))
+            if (!original) fail('PLUGIN_PROTECTED', id)
+            preservePluginData(id, targetDir)
+            copy.enabled = config.enabled.includes(id)
+            recordPrevious(id, original)
+            adopting = id
+          }
+          next.copies.push(copy)
+        } else if (host !== active) {
+          if (isLive(copy)) checkLivePackage(copy, targetOf(copy), 'prepare')
+          else checkPackage(copy, targetOf(copy), 'prepare')
+        }
+        if (previous && previous !== copy) previous.selected = false
+        copy.selected = true
+        if (previous) copy.enabled = previous.enabled
+        if (host === active) apply(before, next, adopting)
+        else atomic(plain(indexFile), validate(next))
+      } catch (error) {
+        if (created && !exists(journal)) {
+          try { fs.rmSync(plain(created), { recursive: true }) } catch { /* 留给显式清理，保留原错误。 */ }
+        }
+        throw error
+      }
+      return
+    }
+    const existingLive = ['lock', 'unlock', 'unbind'].includes(op) && isAllowedLiveId(id) &&
+      typeof host === 'string' && VERSION.test(host) && typeof version === 'string' && VERSION.test(version)
+      ? index().copies.find(c => c.id === id && c.host === host && c.version === version && isLive(c))
+      : null
+    const pkg = existingLive ? null : release(id, version, host)
     if (op === 'download') return fetchRelease(pkg)
     // 切换独立 Harness 不会更换 Node。仅下载可以留给以后的 Ubuntu 运行时使用。
     if (op === 'install' && pkg.node && !(options.semver ?? npm('semver')).satisfies(process.versions.node, pkg.node, { includePrerelease: true })) {
@@ -377,7 +537,7 @@ function createStore(ctx, options = {}) {
         const adopt = !next.copies.some(c => c.id === id) && config.names.includes(id)
         if (adopt && host !== active) fail('PLUGIN_STORE_IN_USE', id)
         if (!copy) {
-          if (next.copies.length >= 64) invalid()
+          if (next.copies.length >= 128) invalid()
           await fetchRelease(pkg)
           const transaction = crypto.randomUUID()
           const versions = plain(path.join(home, 'versions'))
@@ -417,7 +577,8 @@ function createStore(ctx, options = {}) {
     const state = index()
     const row = current(state, id, runtimeDshVersion())
     if (!row || row.host !== state.active || resolvePackage(id) !== targetOf(row)) fail('PLUGIN_STORE_STALE')
-    checkPackage(row, targetOf(row), mode)
+    if (isLive(row)) checkLivePackage(row, targetOf(row), mode)
+    else checkPackage(row, targetOf(row), mode)
   }
   return { index, summary, sync, action, restore, verifyEnabled, rememberEnabled }
 }

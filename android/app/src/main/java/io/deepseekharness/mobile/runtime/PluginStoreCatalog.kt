@@ -21,6 +21,29 @@ internal data class PluginStoreRequest(
     val action: StoreAction, val release: StoreRelease, val host: String, val expectedActive: String,
 )
 
+/** 实时市场 npm 插件的分宿主版本管理请求：只允许合法的非受保护 npm 包名与精确版本号。 */
+internal data class LivePluginStoreRequest(
+    val action: StoreAction,
+    val id: String,
+    val version: String,
+    val host: String,
+    val expectedActive: String,
+) {
+    fun arguments(active: String): List<String> {
+        if (active != expectedActive || active.length > 64 || !HarnessPackageCatalog.VERSION.matches(active)) {
+            throw RuntimeFailure("PLUGIN_STORE_STALE", "Harness 已切换，请重新确认插件版本")
+        }
+        if (action !in setOf(StoreAction.INSTALL, StoreAction.LOCK, StoreAction.UNLOCK, StoreAction.UNBIND) ||
+            !LivePluginMarket.isAllowedNpmPackage(id) ||
+            version.length > 64 || !HarnessPackageCatalog.VERSION.matches(version) ||
+            host.length > 64 || !HarnessPackageCatalog.VERSION.matches(host)) {
+            throw RuntimeFailure("PLUGIN_INPUT_INVALID", "插件版本参数无效")
+        }
+        val wire = if (action == StoreAction.INSTALL) "live-install" else action.wire
+        return listOf(wire, id, version, host)
+    }
+}
+
 /** 目录随 APK 签名。界面不能指定下载地址、路径、命令、摘要或未收录的版本。 */
 internal class PluginStoreCatalog private constructor(
     val releases: List<StoreRelease>, private val dependencyBytes: Map<String, Long>,
@@ -46,16 +69,25 @@ internal class PluginStoreCatalog private constructor(
     fun bindings(index: JSONObject): JSONArray {
         require(index.getInt("format") == 1)
         val copies = index.getJSONArray("copies")
-        require(copies.length() <= 64)
+        require(copies.length() <= 128)
         val result = JSONArray()
         for (i in 0 until copies.length()) {
             val c = copies.getJSONObject(i)
             if (!c.getBoolean("selected")) continue
             val host = c.getString("host")
-            val release = releases.single { it.id == c.getString("id") && it.version == c.getString("version") &&
-                host in it.hosts && it.integrity == c.getString("integrity") }
-            result.put(JSONObject().put("id", release.id).put("host", host).put("version", release.version)
-                .put("enabled", c.getBoolean("enabled")))
+            val id = c.getString("id")
+            val version = c.getString("version")
+            val source = c.optString("source", "catalog")
+            if (source == "npm") {
+                require(LivePluginMarket.isAllowedNpmPackage(id) && validVersion(version) && validVersion(host))
+                result.put(JSONObject().put("id", id).put("host", host).put("version", version)
+                    .put("enabled", c.getBoolean("enabled")))
+            } else {
+                val release = releases.single { it.id == id && it.version == version &&
+                    host in it.hosts && it.integrity == c.getString("integrity") }
+                result.put(JSONObject().put("id", release.id).put("host", host).put("version", release.version)
+                    .put("enabled", c.getBoolean("enabled")))
+            }
         }
         return result
     }

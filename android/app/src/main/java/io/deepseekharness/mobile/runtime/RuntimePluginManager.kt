@@ -486,6 +486,13 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
         return execute("store", null, null, null, null, arguments + active)
     }
 
+    internal fun runLiveStore(request: LivePluginStoreRequest): JSONObject {
+        val active = HarnessVersions.active(store).takeUnless { it == HarnessVersions.BUNDLED }
+            ?: store.installedManifest()?.dshVersion ?: request.expectedActive
+        val arguments = request.arguments(active)
+        return execute("store", null, null, null, null, arguments + active)
+    }
+
     fun run(operation: String, id: String?, enabled: Boolean?, childId: String?, source: String? = null): JSONObject {
         if (operation == "store") invalid()
         return execute(operation, id, enabled, childId, source, emptyList())

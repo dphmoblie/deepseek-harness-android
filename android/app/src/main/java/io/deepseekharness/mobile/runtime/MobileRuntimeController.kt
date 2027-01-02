@@ -679,6 +679,17 @@ class MobileRuntimeController(
         withRecovery(plugins.runStore(request))
     }
 
+    /** 实时市场 npm 插件的多版本分宿主管理：同样强制生命周期锁、无脚本隔离安装与切换恢复。 */
+    internal fun manageLivePluginStore(request: LivePluginStoreRequest): org.json.JSONObject = withLongOperationLock {
+        ensureOpen()
+        if (supervisor.isRunning() || supervisor.isStarting() || terminals.hasRuntimeSessions()) {
+            throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness 和 Ubuntu 终端")
+        }
+        prepareIdleRuntime()
+        recoverPendingHarnessSwitch("store")
+        withRecovery(plugins.runLiveStore(request))
+    }
+
     /** 权限：仅应用内部；生命周期锁防止插件写入与启动、安装、终端并发。 */
     fun managePlugins(operation: String, id: String?, enabled: Boolean?, childId: String?, source: String? = null): org.json.JSONObject = withLongOperationLock(operation != "list") {
         ensureOpen()

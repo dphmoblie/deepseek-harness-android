@@ -1620,10 +1620,58 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     return { plugins: groups }
   }
   let store
+  function checkNativeAddons(pkgDir) {
+    try {
+      const pkg = read(path.join(pkgDir, 'package.json'))
+      if (pkg.gypfile === true) return true
+      if (pkg.binary && typeof pkg.binary === 'object') return true
+    } catch {}
+    let found = false
+    const scan = (dir, depth = 0) => {
+      if (found || depth > 3) return
+      let items
+      try { items = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+      for (const item of items) {
+        if (item.name === 'node_modules' || item.name.startsWith('.')) continue
+        if (item.isFile() && (item.name.endsWith('.node') || item.name === 'binding.gyp')) {
+          found = true
+          return
+        }
+        if (item.isDirectory()) scan(path.join(dir, item.name), depth + 1)
+      }
+    }
+    scan(pkgDir)
+    return found
+  }
+  function installExactNpm(id, version, directory) {
+    validName(id)
+    if (typeof version !== 'string' || !VERSION.test(version)) fail('PLUGIN_INPUT_INVALID')
+    if (installPackage) {
+      installPackage(`${id}@${version}`, directory)
+      return
+    }
+    const npm = path.join(root, 'opt/node/lib/node_modules/npm/bin/npm-cli.js')
+    safe(npm)
+    if (!exists(npm)) fail('PLUGIN_UPDATER_MISSING')
+    const environment = {
+      HOME: directory,
+      PATH: path.dirname(process.execPath) + ':/usr/bin:/bin',
+      LANG: 'C.UTF-8',
+      TMPDIR: directory,
+      NODE_OPTIONS: '--dns-result-order=ipv4first --no-network-family-autoselection',
+    }
+    const common = ['--registry=https://registry.npmjs.org', '--userconfig=' + path.join(directory, 'npmrc'), '--globalconfig=' + path.join(directory, 'global-npmrc')]
+    atomic(path.join(directory, 'package.json'), { name: 'dsh-mobile-plugin-store', version: '1.0.0', private: true })
+    const run = spawnSync(process.execPath, [npm, 'install', `${id}@${version}`, '--ignore-scripts', '--legacy-peer-deps', '--bin-links=false', '--no-audit', '--no-fund', '--omit=dev', '--fetch-retries=1', '--fetch-timeout=30000', ...common], {
+      cwd: directory, env: environment, encoding: 'utf8', timeout: 180000, maxBuffer: 1024 * 1024,
+    })
+    if (run.status !== 0) fail('PLUGIN_UPDATE_FAILED', id)
+  }
   function pluginStore() {
     return store ??= require('./plugin-store.cjs').createStore({ root, home, profile, journal, modules, fallbackModules,
       atomic, read, exists, manifest, fail, validName, protectedPackage, resolvePackage, runtimeDshVersion,
-      loadPatches, bundlePatchFiles, preservePluginData, refreshState, recoverJournal, versionDirectory, recordPrevious }, storeOptions)
+      loadPatches, bundlePatchFiles, preservePluginData, refreshState, recoverJournal, versionDirectory, recordPrevious,
+      installExactNpm, reconcileRuntimePackages, linkUnresolvedRuntimeDependencies, checkNativeAddons }, storeOptions)
   }
   function storeCopies() {
     return exists(path.join(home, 'store-v1.json')) ? pluginStore().index().copies : []
@@ -2065,29 +2113,6 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
       ? (stagedNames.includes(spec.name) ? spec.name : fail('PLUGIN_UPDATE_FAILED'))
       : deriveImportedName(stageModules, stagedNames, spec.hint)
     requireUnmanaged(id)
-    function checkNativeAddons(pkgDir) {
-      try {
-        const pkg = read(path.join(pkgDir, 'package.json'))
-        if (pkg.gypfile === true) return true
-        if (pkg.binary && typeof pkg.binary === 'object') return true
-      } catch {}
-      let found = false
-      const scan = (dir, depth = 0) => {
-        if (found || depth > 3) return
-        let items
-        try { items = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
-        for (const item of items) {
-          if (item.name === 'node_modules' || item.name.startsWith('.')) continue
-          if (item.isFile() && (item.name.endsWith('.node') || item.name === 'binding.gyp')) {
-            found = true
-            return
-          }
-          if (item.isDirectory()) scan(path.join(dir, item.name), depth + 1)
-        }
-      }
-      scan(pkgDir)
-      return found
-    }
     if (checkNativeAddons(path.join(stageModules, id))) fail('PLUGIN_NATIVE_UNSUPPORTED', id)
     const selected = read(path.join(stageModules, id, 'package.json'))
     const declared = bundlePatchFiles(selected)

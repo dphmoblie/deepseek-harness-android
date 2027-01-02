@@ -326,3 +326,87 @@ test('未提交的切换事务在新进程中恢复原版本、禁用状态和�
   assert.equal(result.plugins[0].enabled, false)
   assert.equal(JSON.parse(fs.readFileSync(profile)).other, 7)
 })
+
+test('实时市场 npm 插件支持按不同 DSH 宿主多版本绑定、切换自动同步、同宿主数据隔离与原生扩展拒绝', async t => {
+  const { root, profile, host, write } = fixture(t)
+  const liveId = 'community-live-demo'
+  const liveActive = path.join(root, 'root/.dsh/profiles/node_modules', liveId)
+  write('opt/dsh/node_modules/@deepseek-ai/dsh-tools/package.json', { name: '@deepseek-ai/dsh-tools', version: a })
+  const writeLivePkg = (dir, version, { dshRange, hasNative = false, extraDep = null } = {}) => {
+    const pkgDir = path.join(dir, 'node_modules', liveId)
+    fs.mkdirSync(pkgDir, { recursive: true })
+    fs.writeFileSync(path.join(pkgDir, 'cordis.patch.json'), '[]')
+    fs.writeFileSync(path.join(pkgDir, 'index.js'), 'export const ok = true\n')
+    const pkg = {
+      name: liveId,
+      version,
+      dsh: { bundle: { patch: ['./cordis.patch.json'] } },
+      engines: dshRange ? { dsh: dshRange } : {},
+      peerDependencies: { '@deepseek-ai/dsh-tools': '*' },
+    }
+    if (extraDep) {
+      pkg.dependencies = { [extraDep]: '1.0.0' }
+      const depDir = path.join(dir, 'node_modules', extraDep)
+      fs.mkdirSync(depDir, { recursive: true })
+      fs.writeFileSync(path.join(depDir, 'package.json'), JSON.stringify({ name: extraDep, version: '1.0.0' }))
+    }
+    fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify(pkg))
+    if (hasNative) fs.writeFileSync(path.join(pkgDir, 'addon.node'), 'ELF')
+  }
+  const installStub = (spec, dir) => {
+    if (spec === `${liveId}@1.0.0`) writeLivePkg(dir, '1.0.0', { dshRange: '>=0.2.2-rc.1 <0.3.0-0', extraDep: 'tiny-helper' })
+    else if (spec === `${liveId}@1.1.0`) writeLivePkg(dir, '1.1.0', { dshRange: '>=0.2.2-rc.1 <0.3.0-0' })
+    else if (spec === `${liveId}@2.0.0`) writeLivePkg(dir, '2.0.0', { dshRange: '>=0.3.0-rc.1' })
+    else if (spec === `${liveId}@9.9.9`) writeLivePkg(dir, '9.9.9', { dshRange: '>=0.2.2-rc.1', hasNative: true })
+    else throw new Error('unexpected spec ' + spec)
+  }
+  const mgr = () => createManager(root, installStub, JSON.parse, undefined, { storeOptions: { tar, semver } })
+
+  // 1. 拒绝含 .node 原生二进制扩展的实时插件
+  await assert.rejects(mgr().manageStore('live-install', liveId, '9.9.9', a, a), /PLUGIN_NATIVE_UNSUPPORTED/)
+  assert.equal(fs.existsSync(liveActive), false)
+
+  // 2. 在宿主 a 安装 1.0.0，并写入用户数据
+  await mgr().manageStore('live-install', liveId, '1.0.0', a, a)
+  const v1Dir = fs.realpathSync(liveActive)
+  fs.mkdirSync(path.join(v1Dir, 'data'), { recursive: true })
+  fs.writeFileSync(path.join(v1Dir, 'data/state.json'), '{"v":1}')
+  assert.equal(mgr().list().store.copies.find(c => c.id === liveId && c.selected).source, 'npm')
+
+  // 3. 在宿主 a 升级到 1.1.0：数据迁移过去；再切回 1.0.0 不反向覆盖旧数据
+  await mgr().manageStore('live-install', liveId, '1.1.0', a, a)
+  const v11Dir = fs.realpathSync(liveActive)
+  assert.equal(fs.readFileSync(path.join(v11Dir, 'data/state.json'), 'utf8'), '{"v":1}')
+  fs.writeFileSync(path.join(v11Dir, 'data/state.json'), '{"v":11}')
+  await mgr().manageStore('live-install', liveId, '1.0.0', a, a)
+  assert.equal(fs.readFileSync(path.join(fs.realpathSync(liveActive), 'data/state.json'), 'utf8'), '{"v":1}')
+
+  // 4. 锁定保护生效，解锁后可解绑或切换
+  await mgr().manageStore('lock', liveId, '1.0.0', a, a)
+  await assert.rejects(mgr().manageStore('live-install', liveId, '1.1.0', a, a), /PLUGIN_STORE_IN_USE/)
+  await assert.rejects(mgr().manageStore('unbind', liveId, '1.0.0', a, a), /PLUGIN_STORE_IN_USE/)
+  await mgr().manageStore('unlock', liveId, '1.0.0', a, a)
+
+  // 5. 给宿主 b 预先绑定 2.0.0：不改宿主 a 的链接与配置
+  await mgr().manageStore('live-install', liveId, '2.0.0', b, a)
+  assert.equal(fs.realpathSync(liveActive), v1Dir)
+
+  // 6. 切换当前 DSH 到宿主 b：repair/sync 自动把链接切到 2.0.0，验证通过
+  host(b)
+  write('opt/dsh/node_modules/@deepseek-ai/dsh-tools/package.json', { name: '@deepseek-ai/dsh-tools', version: b })
+  mgr().repair()
+  const v2Dir = fs.realpathSync(liveActive)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(v2Dir, 'package.json'), 'utf8')).version, '2.0.0')
+  assert.equal(mgr().checkCompatibility().checked, 1)
+
+  // 7. 切到未绑定任何版本的宿主 c：自动卸除不加载；切回宿主 a 自动恢复 1.0.0
+  host(c)
+  mgr().repair()
+  assert.equal(fs.existsSync(liveActive), false)
+  assert.deepEqual(JSON.parse(fs.readFileSync(profile, 'utf8')).dsh.profile.bundles, [])
+
+  host(a)
+  write('opt/dsh/node_modules/@deepseek-ai/dsh-tools/package.json', { name: '@deepseek-ai/dsh-tools', version: a })
+  mgr().repair()
+  assert.equal(fs.realpathSync(liveActive), v1Dir)
+})

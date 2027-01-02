@@ -743,8 +743,23 @@ private fun NativeShell(
                                 NativePluginStorePanel(
                                     catalog = state.pluginStore, plugins = state.plugins, installed = state.installed,
                                     running = state.running, busy = state.busy, initialQuery = storeQuery,
-                                    installedHosts = installedHosts, tr = tr,
-                                    onAction = vm::pluginStore, onVersions = { navigate(Page.VERSIONS_HARNESS) },
+                                    installedHosts = installedHosts,
+                                    liveConsent = state.liveMarketConsent,
+                                    liveSource = state.liveMarketSource,
+                                    liveMarket = state.liveMarket,
+                                    liveMarketLoading = state.liveMarketLoading,
+                                    liveMarketError = state.liveMarketError,
+                                    liveNpmVersions = state.liveNpmVersions,
+                                    liveNpmLoadingId = state.liveNpmLoadingId,
+                                    liveNpmError = state.liveNpmError,
+                                    tr = tr,
+                                    onAction = vm::pluginStore,
+                                    onLiveAction = vm::pluginStoreLive,
+                                    onLiveConsent = vm::setLiveMarketConsent,
+                                    onLoadLiveMarket = vm::loadLiveMarket,
+                                    onInspectLiveVersions = vm::inspectLivePluginVersions,
+                                    onImportGit = { repoUrl -> vm.plugins("import", null, null, null, "git+$repoUrl.git") },
+                                    onVersions = { navigate(Page.VERSIONS_HARNESS) },
                                     onGoHome = { navigate(Page.HOME) }, onPlugins = { navigate(Page.PLUGINS) },
                                     onConsumeInitialQuery = { storeQuery = "" },
                                 )
@@ -1751,6 +1766,9 @@ internal fun launcherErrorMessage(code: String): String = when (code) {
     "PLUGIN_STORE_INTEGRITY" -> "安装包校验失败，请重新下载。"
     "PLUGIN_DEPENDENCY_UNSUPPORTED" -> "插件依赖不适配此 Harness，请选择其他版本。"
     "PLUGIN_ENGINE_UNSUPPORTED" -> "插件不适配当前 Harness 或 Node.js 版本，请切换版本或升级运行时。"
+    "PLUGIN_NATIVE_UNSUPPORTED" -> "该插件包含原生二进制扩展，暂不支持在手机端安装。"
+    "PLUGIN_MARKET_UNAVAILABLE" -> "无法连接实时插件市场，请检查网络后重试。"
+    "PLUGIN_MARKET_INVALID" -> "实时插件市场返回数据无效，请稍后刷新重试。"
     "PLUGIN_UPDATE_FAILED" -> "插件下载或安装失败，请检查网络和存储空间。"
     "SOURCE_INCOMPLETE" -> "版本信息已过期，请刷新版本列表后重试。"
     else -> "操作未能完成，请刷新页面或检查相关设置后重试。"
