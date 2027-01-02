@@ -147,6 +147,25 @@ function verifyLock(lock, selected, integrity) {
     if (CORE.test(name) && item.version !== selected) fail('HARNESS_DEPENDENCY_MISMATCH')
   }
 }
+// 仅信任本次宿主从签名 APK 投递的锁。先比对整份字节，再与线上主包和当前运行时的依赖逐项匹配。
+// 新版未随 APK 收录、上游重新发布或运行时依赖变化时，仍由官方 npm 在线求解。
+function packagedLock(input, digest, spec, selected, integrity) {
+  if (!digest || digest === '-') return null
+  if (!/^[0-9a-f]{64}$/u.test(digest)) fail('HARNESS_INTEGRITY_INVALID')
+  const file = path.join(input, 'lock.json')
+  const stat = fs.lstatSync(file)
+  if (!stat.isFile() || stat.size > 8 * 1024 * 1024) fail('HARNESS_PATH_INVALID')
+  const bytes = fs.readFileSync(file)
+  if (sha256(bytes) !== digest) fail('HARNESS_INTEGRITY_INVALID')
+  const lock = JSON.parse(bytes)
+  const roots = lock.packages?.['']?.dependencies
+  if (lock.lockfileVersion !== 3 || lock.name !== spec.name || lock.version !== spec.version || !roots ||
+      Object.keys(roots).length !== Object.keys(spec.dependencies).length ||
+      Object.entries(spec.dependencies).some(([name, pin]) => roots[name] !== pin) ||
+      lock.packages['node_modules/@deepseek-ai/dsh']?.integrity !== integrity) return null
+  verifyLock(lock, selected, integrity)
+  return lock
+}
 /** `.pnpm` 目录名 → 版本串：`node-pty@1.2.0-beta.15(react@18.2.0)` 取 `1.2.0-beta.15`。 */
 const storedVersion = (entry, prefix) => entry.slice(prefix.length).split('(')[0]
 /** 版本串 → [数字段, 预发布段或 null]；非数字段按 0 处理，只用于排序，不用于校验。 */
@@ -198,6 +217,8 @@ function createManager(root, execute = spawnSync, report = () => {}) {
   function run(args, cwd, timeout = 900000) {
     const result = execute(process.execPath, args, {
       cwd, timeout, maxBuffer: 1024 * 1024, encoding: 'utf8',
+      // 只有 npm 的请求日志实时交给宿主的受控计数器，避免在 spawnSync 中积压到退出或撑爆缓冲区。
+      ...(args[0] === npm ? { stdio: ['ignore', 'pipe', 'inherit'] } : {}),
       // node-gyp 会从 PATH 查找 python3；Ubuntu 运行时把它放在 /usr/local/bin。
       // 这里仍然保留 /opt/node/bin 在最前，避免误用宿主或系统 Node。
       //
@@ -231,7 +252,7 @@ function createManager(root, execute = spawnSync, report = () => {}) {
       'signal=' + String(result.signal ?? '-'),
       'error=' + String(result.error?.code ?? '-'),
       'stdout=' + String(result.stdout?.length ?? 0) + 'B',
-      'stderr=' + String(result.stderr?.length ?? 0) + 'B',
+      ...(result.stderr == null ? [] : ['stderr=' + String(result.stderr.length) + 'B']),
     ].join(' ')
     const raw = [result.stderr, result.stdout].filter(Boolean).join('\n')
     const text = String(raw)
@@ -243,11 +264,13 @@ function createManager(root, execute = spawnSync, report = () => {}) {
     const tail = text.length > 300 ? text.slice(-300) : text
     return tail ? head + ' | ' + tail : head
   }
-  function npmArgs(command, stage) {
+  function npmArgs(command, stage, cache) {
     return [npm, command, '--ignore-scripts', '--no-audit', '--no-fund', '--bin-links=false',
-      // 移动网络下「30 秒 + 1 次重试」太紧：上游元数据稍慢就整次安装失败。
-      '--registry=https://registry.npmjs.org', '--fetch-retries=3', '--fetch-timeout=120000',
-      '--userconfig=' + path.join(stage, 'npmrc'), '--globalconfig=' + path.join(stage, 'global-npmrc'), '--cache=' + path.join(stage, 'cache')]
+      '--registry=https://registry.npmjs.org', '--loglevel=http', '--color=false', '--logs-max=0', '--no-update-notifier',
+      '--fetch-retries=3', '--fetch-retry-mintimeout=1500', '--fetch-retry-maxtimeout=8000',
+      // 元数据与大型 ARM64 平台包分开设置。每次在线求解从新目录开始，不能用过期元数据隐藏新版。
+      ...(command === 'ci' ? ['--prefer-offline', '--maxsockets=8', '--fetch-timeout=270000'] : ['--fetch-timeout=60000']),
+      '--userconfig=' + path.join(stage, 'npmrc'), '--globalconfig=' + path.join(stage, 'global-npmrc'), '--cache=' + cache]
   }
   /** 在 npm 扁平布局或内置 pnpm 隔离布局里定位前端 dist；包不存在时返回 null。 */
   function frontendDist(base) {
@@ -486,7 +509,7 @@ function createManager(root, execute = spawnSync, report = () => {}) {
   function environment() {
     return { ok: true, abi: process.versions.modules, arch: process.arch, node: process.version }
   }
-  function install(selected, integrity) {
+  function install(selected, integrity, lockDigest) {
     version(selected)
     if (!/^sha512-[A-Za-z0-9+/]{86}==$/u.test(integrity ?? '')) fail('HARNESS_INTEGRITY_INVALID')
     const target = path.join(versions, selected)
@@ -504,24 +527,39 @@ function createManager(root, execute = spawnSync, report = () => {}) {
         pnpm: old.dependencies?.pnpm ?? '11.19.0', react: old.dependencies?.react ?? '18.3.1' }
       const spec = { name: 'dsh-mobile-harness-version', version: '1.0.0', private: true, dependencies }
       atomic(path.join(stage, 'package.json'), spec)
-      phase = 'resolve'
-      report(phase, 15)
-      run([...npmArgs('install', stage), '--package-lock-only'], stage)
-      let lock = read(path.join(stage, 'package-lock.json'))
-      // 固定实际依赖闭包中的整套 dsh 包；不依靠 npm 范围碰巧选到同一版本。
-      spec.overrides = Object.fromEntries(Object.keys(lock.packages ?? {}).map(location => location.split('node_modules/').at(-1))
-        .filter(name => CORE.test(name)).map(name => [name, selected]))
-      atomic(path.join(stage, 'package.json'), spec)
-      fs.unlinkSync(path.join(stage, 'package-lock.json'))
-      phase = 'lock'
-      report(phase, 25)
-      run([...npmArgs('install', stage), '--package-lock-only'], stage)
-      lock = read(path.join(stage, 'package-lock.json'))
-      verifyLock(lock, selected, integrity)
+      const input = lockDigest ? directory(root, 'root/.dsh-mobile/npm-install') : null
+      const metadata = path.join(stage, 'cache')
+      const lockFile = path.join(stage, 'package-lock.json')
+      const pinned = packagedLock(input, lockDigest, spec, selected, integrity)
+      if (pinned) {
+        phase = 'lock'
+        report(phase, 25)
+        atomic(lockFile, pinned)
+      } else {
+        phase = 'resolve'
+        report(phase, 15)
+        const resolve = [...npmArgs('install', stage, metadata), '--package-lock-only']
+        run(resolve, stage)
+        const lock = read(lockFile)
+        phase = 'lock'
+        report(phase, 25)
+        // 首轮精确锁已通过全部校验时直接 npm ci。只有核心依赖分裂才固定闭包并重新求解。
+        try { verifyLock(lock, selected, integrity) } catch (error) {
+          if (error.message !== 'HARNESS_DEPENDENCY_MISMATCH') throw error
+          spec.overrides = Object.fromEntries(Object.keys(lock.packages).map(location => location.split('node_modules/').at(-1))
+            .filter(name => CORE.test(name)).map(name => [name, selected]))
+          atomic(path.join(stage, 'package.json'), spec)
+          fs.unlinkSync(lockFile)
+          run([...resolve, '--prefer-offline'], stage)
+          verifyLock(read(lockFile), selected, integrity)
+        }
+      }
       phase = 'fetch'
       report(phase, 35)
-      run(npmArgs('ci', stage), stage, 480000)
-      report('bridge', 78)
+      // 仅 npm ci 可复用上次未完成的归档下载。npm 仍逐包按已校验的锁核对 SHA-512。
+      run(npmArgs('ci', stage, input ? directory(input, 'cache') : metadata), stage)
+      phase = 'bridge'
+      report(phase, 78)
       const modules = path.join(stage, 'node_modules')
       const bridgeSource = fs.realpathSync(path.join(bundled, 'node_modules', BRIDGE))
       const bridgeTarget = path.join(modules, BRIDGE)
@@ -727,10 +765,10 @@ module.exports = { version, verifyLock, fingerprint, createManager }
 if (require.main === module) {
   const report = (stage, percent) => process.stdout.write('HARNESS-PROGRESS ' + JSON.stringify({ stage, percent }) + '\n')
   try {
-    const [operation, selected, integrity] = process.argv.slice(2)
+    const [operation, selected, integrity, lockDigest] = process.argv.slice(2)
     const manager = createManager('/', spawnSync, report)
     if (!['install', 'verify', 'prepare', 'verifyAndPrepare', 'remove', 'environment'].includes(operation)) fail('HARNESS_VERSION_INVALID')
-    const result = manager[operation](selected, integrity)
+    const result = manager[operation](selected, integrity, lockDigest)
     process.stdout.write(JSON.stringify(result) + '\n')
   } catch (error) {
     const code = /^HARNESS_[A-Z_]+$/u.test(error.message) ? error.message : 'HARNESS_PACKAGE_FAILED'

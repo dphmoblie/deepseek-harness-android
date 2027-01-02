@@ -234,4 +234,13 @@ class NativeManagementTest {
         assertEquals("测试导入流二", updated.name)
         assertEquals("r2", updated.revision)
     }
+
+    @Test fun `原生启动器仅接收已知 Harness 安装阶段与联网阶段有界计数`() {
+        assertNull(HarnessInstallProgress.from("unknown", 10, 1, 0))
+        val fetch = HarnessInstallProgress.from("fetch", 35, 12, 2)
+        assertEquals(HarnessInstallProgress("fetch", 35, 12, 2), fetch)
+        // 非联网阶段不保留请求或重试计数，越界值也会被过滤。
+        assertEquals(HarnessInstallProgress("bridge", 78, null, null), HarnessInstallProgress.from("bridge", 78, 5, 1))
+        assertEquals(HarnessInstallProgress("resolve", 100, null, null), HarnessInstallProgress.from("resolve", 140, -1, 100_001))
+    }
 }

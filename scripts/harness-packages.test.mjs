@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { createHash } from 'node:crypto'
 const require = createRequire(import.meta.url)
 const { version, verifyLock, fingerprint, createManager } = require('../android/app/src/main/assets/support/harness-packages.cjs')
 const { createManager: createPlugins } = require('../android/app/src/main/assets/support/plugin-manager.cjs')
@@ -288,7 +289,7 @@ test('环境探测返回 Node ABI，并为 node-gyp 保留 /usr/local/bin', t =>
   assert.match(calls.at(-1).options.env.NODE_OPTIONS, /--dns-result-order=ipv4first/u)
 })
 
-// 安装链路 fixture：两步 npm install 只产出锁文件，npm ci 负责造出扁平依赖树。
+// npm install 只产出锁文件，npm ci 负责造出扁平依赖树。
 // 内置运行时是 pnpm 隔离布局，所以 bundled 侧要显式造 .pnpm 虚拟存储。
 function emit(directory, relative, value) {
   const target = path.join(directory, relative)
@@ -318,6 +319,129 @@ function installer(t, populate) {
   return { root, write, calls, events, manager, installed }
 }
 const compileCalls = calls => calls.filter(call => call.args.some(value => String(value).includes('node-gyp')))
+
+const officialLock = new URL('../android/app/src/main/assets/support/harness-locks/0.3.0-rc.4.json', import.meta.url)
+const digestOf = bytes => createHash('sha256').update(bytes).digest('hex')
+const selectedRc = '0.3.0-rc.4'
+const officialIntegrity = 'sha512-oFCpk2UMNSwwVECCq7HIbOD7zwg7z9CXkaDKXhUd00AdsE7fG6WFd4P32AN+qmO+uwvloK5QqHMReu1823p37Q=='
+
+function exerciseInstaller(t, { pinned = true, runtime = {}, solve = () => lock() } = {}) {
+  const { root, write } = fixture(t)
+  write('opt/dsh-bundled/package.json', { dependencies: runtime })
+  const input = 'root/.dsh-mobile/npm-install'
+  const bytes = fs.readFileSync(officialLock)
+  if (pinned) write(input + '/lock.json', bytes.toString('utf8'))
+  const phases = []
+  const calls = []
+  const manager = createManager(root, (bin, args, options) => {
+    const directory = options.cwd
+    const raw = name => JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'))
+    const spec = raw('package.json')
+    const cache = args.find(value => value.startsWith('--cache=')).slice(8)
+    assert.equal(bin, process.execPath)
+    for (const flag of ['--ignore-scripts', '--no-audit', '--no-fund', '--bin-links=false',
+      '--registry=https://registry.npmjs.org', '--loglevel=http', '--color=false', '--logs-max=0', '--no-update-notifier']) {
+      assert.ok(args.includes(flag), flag)
+    }
+    assert.deepEqual(options.stdio, ['ignore', 'pipe', 'inherit'])
+    calls.push({ command: args[1], args, cache, spec })
+    if (args[1] === 'install') {
+      assert.ok(args.includes('--package-lock-only'))
+      emit(directory, 'package-lock.json', solve(spec))
+      return { status: 0 }
+    }
+    assert.equal(args[1], 'ci')
+    assert.ok(args.includes('--prefer-offline'))
+    calls.at(-1).lock = raw('package-lock.json')
+    emit(cache, 'incomplete-download', 'test')
+    return { status: 1 }
+  }, (stage, percent) => phases.push([stage, percent]))
+  const run = (selected = selectedRc, sri = officialIntegrity, digest = pinned ? digestOf(bytes) : '-') =>
+    manager.install(selected, sri, digest)
+  return { root, write, run, phases, calls, input, bytes }
+}
+test('APK 精确锁覆盖所选 Linux ARM64 包，首装跳过两轮求解，下载失败仅复用归档缓存', t => {
+  const { root, run, phases, calls, input, bytes } = exerciseInstaller(t)
+  const pinned = JSON.parse(bytes)
+  verifyLock(pinned, selectedRc, officialIntegrity)
+  for (const name of ['@deepseek-ai/dsh', '@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']) {
+    assert.equal(pinned.packages['node_modules/' + name].version, selectedRc)
+  }
+  assert.ok(pinned.packages['node_modules/node-pty'])
+  for (const [location, item] of Object.entries(pinned.packages)) {
+    if (!location) continue
+    const name = item.name ?? location.split('node_modules/').at(-1)
+    assert.equal(item.resolved, 'https://registry.npmjs.org/' + name + '/-/' + name.split('/').at(-1) + '-' + item.version + '.tgz')
+  }
+  for (let i = 0; i < 2; i++) {
+    assert.throws(() => run(), error => error.stage === 'fetch' && error.message === 'HARNESS_INSTALL_FAILED')
+    assert.deepEqual(phases.splice(0), [['prepare', 5], ['lock', 25], ['fetch', 35]])
+    assert.equal(calls[i].command, 'ci')
+    assert.deepEqual(calls[i].lock, pinned)
+    assert.equal(calls[i].cache, path.join(fs.realpathSync(root), input, 'cache'))
+    assert.equal(fs.readFileSync(path.join(calls[i].cache, 'incomplete-download'), 'utf8'), 'test')
+    assert.deepEqual(fs.readdirSync(path.join(root, 'root/.dsh-mobile/harness-versions/versions')), [])
+  }
+})
+test('新版本、主包摘要变化、运行时直接依赖变化及无 APK 锁均可在线求解，首锁合规不再全量重算', t => {
+  for (const mode of ['new', 'changed', 'runtime', 'absent']) {
+    const { run, calls, phases } = exerciseInstaller(t, {
+      pinned: mode !== 'absent',
+      runtime: mode === 'runtime' ? { pnpm: '11.20.0' } : {},
+      solve: spec => {
+        const value = lock()
+        const item = value.packages['node_modules/@deepseek-ai/dsh']
+        item.version = spec.dependencies['@deepseek-ai/dsh']
+        item.resolved = 'https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-' + item.version + '.tgz'
+        item.integrity = mode === 'changed' ? integrity : officialIntegrity
+        return value
+      },
+    })
+    assert.throws(() => run(mode === 'new' ? '0.3.0-rc.5' : selectedRc, mode === 'changed' ? integrity : officialIntegrity),
+      error => error.stage === 'fetch')
+    assert.deepEqual(calls.map(c => c.command), ['install', 'ci'])
+    assert.equal(calls[0].args.includes('--prefer-offline'), false)
+    assert.notEqual(calls[0].cache, calls[1].cache)
+    assert.deepEqual(phases.map(([stage]) => stage), ['prepare', 'resolve', 'lock', 'fetch'])
+  }
+})
+test('仅核心依赖版本漂移才重算，第二轮仍校验来源、摘要与版本', t => {
+  for (const mode of ['fixed', 'source', 'integrity', 'drift']) {
+    const { run, calls } = exerciseInstaller(t, {
+      pinned: false,
+      solve: spec => {
+        const value = lock()
+        const tools = { ...value.packages['node_modules/@deepseek-ai/dsh'] }
+        value.packages['node_modules/@deepseek-ai/dsh-tools'] = tools
+        if (!spec.overrides || mode === 'drift') tools.version = '0.2.1-rc.1'
+        else if (mode === 'source') tools.resolved = 'https://example.org/tools.tgz'
+        else if (mode === 'integrity') tools.integrity = 'missing'
+        return value
+      },
+    })
+    assert.throws(() => run('0.2.1-rc.2', integrity), error => error.stage === (mode === 'fixed' ? 'fetch' : 'lock'))
+    assert.deepEqual(calls.map(c => c.command), mode === 'fixed' ? ['install', 'install', 'ci'] : ['install', 'install'])
+    assert.equal(calls[1].spec.overrides['@deepseek-ai/dsh-tools'], '0.2.1-rc.2')
+  }
+})
+test('投递的锁文件被替换或归档缓存目录越界时，在运行 npm ci 前拒绝', t => {
+  for (const mode of ['bytes', 'source', 'cache']) {
+    const { root, write, run, calls, input, bytes } = exerciseInstaller(t)
+    if (mode === 'cache') {
+      write('outside/keep.txt', 'keep')
+      fs.symlinkSync(path.join(root, 'outside'), path.join(root, input, 'cache'), 'junction')
+      assert.throws(() => run(), /HARNESS_PATH_INVALID/u)
+      assert.deepEqual(fs.readdirSync(path.join(root, 'outside')), ['keep.txt'])
+    } else {
+      const changed = Buffer.from(bytes.toString('utf8').replace('registry.npmjs.org', 'example.org'))
+      write(input + '/lock.json', changed.toString('utf8'))
+      if (mode === 'source') assert.throws(() => run(selectedRc, officialIntegrity, digestOf(changed)), /HARNESS_PACKAGE_INVALID/u)
+      else assert.throws(() => run(), /HARNESS_INTEGRITY_INVALID/u)
+    }
+    assert.equal(calls.length, 0)
+  }
+})
+
 // 上游版本只带官方前端：适配层由校验流程从内置运行时补装（见 harness-packages.cjs 的 adapt）。
 function installedVersion(t, { sources = true } = {}) {
   const { root, write } = fixture(t)

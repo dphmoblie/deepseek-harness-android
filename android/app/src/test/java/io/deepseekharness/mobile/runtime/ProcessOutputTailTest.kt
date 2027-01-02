@@ -6,6 +6,7 @@ import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -85,6 +86,68 @@ class ProcessOutputTailTest {
         assertEquals("fetch" to 100, HarnessVersions.progressEvent("HARNESS-PROGRESS {\"stage\":\"fetch\",\"percent\":140}"))
         assertEquals("fetch" to 0, HarnessVersions.progressEvent("HARNESS-PROGRESS {\"stage\":\"fetch\",\"percent\":-5}"))
         assertNull(HarnessVersions.progressEvent("HARNESS-PROGRESS 不是 JSON"))
+    }
+
+    @Test
+    fun npmProgressCountsOfficialRequestsAndFlushesThrottledUpdatesAtStageEnd() {
+        val events = mutableListOf<List<Any?>>()
+        val completed = mutableListOf<NpmInstallProgress.Stage>()
+        val tracker = NpmInstallProgress(
+            { stage, percent, count, retries -> events.add(listOf(stage, percent, count, retries)) },
+            { completed.add(it) },
+        )
+        val url = "https://registry.npmjs.org/@example%2ffixture"
+        tracker.accept("HARNESS-PROGRESS {\"stage\":\"resolve\",\"percent\":15}", 0)
+        tracker.accept("npm http fetch GET 200 $url 340ms (cache miss)", 2)
+        tracker.accept("npm http fetch GET 304 $url 56ms attempt #2 (cache revalidated)", 3)
+        tracker.accept("npm http fetch GET $url attempt 1 failed with ECONNRESET", 4)
+        tracker.accept("npm http fetch GET $url attempt 2 failed with 503", 5)
+        for (host in listOf("registry.npmjs.org.invalid", "registry.npmjs.org@invalid.example", "example.org")) {
+            tracker.accept("npm http fetch GET 200 https://$host/pkg 110ms (cache miss)", 6)
+            tracker.accept("npm http fetch GET https://$host/pkg attempt 1 failed with ECONNRESET", 6)
+        }
+        tracker.accept("npm http cache $url 3ms (cache hit)", 7)
+        tracker.accept("npm http fetch GET 404 $url 4ms", 8)
+        tracker.accept("npm http fetch GET 200 $url?secret=value 4ms", 9)
+        tracker.accept("npm http fetch GET 200 $url 5ms", 10)
+        assertEquals(listOf(listOf("resolve", 15, 0, 0), listOf("resolve", 15, 1, 0),
+            listOf("resolve", 15, 2, 1)), events)
+        tracker.accept("HARNESS-PROGRESS {\"stage\":\"lock\",\"percent\":25}", TimeUnit.SECONDS.toNanos(2))
+        assertEquals(listOf(listOf("resolve", 15, 3, 2), listOf("lock", 25, 0, 0)), events.takeLast(2))
+        for (attempt in 1..4) tracker.accept("npm http fetch GET $url attempt $attempt failed with 503", TimeUnit.SECONDS.toNanos(2))
+        assertEquals(listOf(NpmInstallProgress.Stage("resolve", 3, 2000, null)), completed)
+        tracker.accept("HARNESS-PROGRESS {\"stage\":\"bridge\",\"percent\":78}", TimeUnit.SECONDS.toNanos(3))
+        assertEquals(listOf("lock", 25, 0, 3), events[events.lastIndex - 1])
+        tracker.accept("npm http fetch GET 200 $url 16ms", TimeUnit.SECONDS.toNanos(4))
+        assertEquals(listOf("bridge", 78, null, null), events.last())
+    }
+
+    @Test
+    fun npmFailureRetainsLastStageAndOnlyReportsKnownNetworkErrors() {
+        fun finish(timedOut: Boolean, terminal: String?): NpmInstallProgress.Stage? {
+            val tracker = NpmInstallProgress({ _, _, _, _ -> }, {})
+            tracker.accept("HARNESS-PROGRESS {\"stage\":\"fetch\",\"percent\":35}", 0)
+            tracker.accept("npm http fetch GET https://registry.npmjs.org/pkg attempt 1 failed with ETIMEDOUT", 100)
+            if (terminal != null) tracker.accept("npm error code $terminal", 200)
+            return tracker.finish(timedOut, TimeUnit.SECONDS.toNanos(4))
+        }
+        val timeout = NpmInstallProgress.Stage("fetch", 0, 4000, "ETIMEDOUT")
+        assertEquals(timeout, finish(true, null))
+        for (code in listOf("EAI_AGAIN", "ECONNECTIONTIMEOUT", "EIDLETIMEOUT", "ERESPONSETIMEOUT", "ETRANSFERTIMEOUT")) {
+            assertEquals(timeout.copy(error = code), finish(false, code))
+            assertTrue(NpmInstallProgress.errorHint(code)!!.contains("DNS"))
+        }
+        for (code in listOf("ERESOLVE", "ENOSPC", "EINTEGRITY", "ETARGET", "E404")) {
+            assertEquals(timeout.copy(error = code), finish(false, code))
+            assertFalse(NpmInstallProgress.errorHint(code)!!.contains("DNS"))
+        }
+        assertEquals(timeout.copy(error = null), finish(false, "UNKNOWN_CODE"))
+        assertEquals(timeout.copy(error = null), finish(false, "EAI_AGAIN extra text"))
+        val head = "exit=1 signal=- error=- stdout=0B stderr=381B"
+        assertEquals(head, HarnessVersions.safeProcessDetail("$head | npm error https://example.org/private"))
+        val streamed = head.substringBefore(" stderr=")
+        assertEquals(streamed, HarnessVersions.safeProcessDetail(streamed))
+        assertEquals("", HarnessVersions.safeProcessDetail("npm error https://example.org/private"))
     }
 
     @Test

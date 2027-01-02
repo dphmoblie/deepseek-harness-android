@@ -19,6 +19,9 @@ export type HarnessInstallStage = (typeof HARNESS_INSTALL_STAGES)[number]
 export interface HarnessProgress {
   stage: HarnessInstallStage
   percent: number
+  /** 仅统计当前 npm 阶段已完成的 HTTP 请求和重试，旧版未上报时两项都省略。 */
+  count?: number
+  retries?: number
 }
 export interface HarnessReleaseList {
   entries: { version: string; tags: string[] }[]
@@ -60,7 +63,18 @@ export function validateHarnessProgress(value: unknown): HarnessProgress {
   const stage = HARNESS_INSTALL_STAGES.find(item => item === data.stage)
   if (!stage) throw new Error('Harness 安装阶段无效')
   if (typeof data.percent !== 'number' || !Number.isInteger(data.percent) || data.percent < 0 || data.percent > 100) throw new Error('Harness 安装进度无效')
-  return { stage, percent: data.percent }
+  const progress: HarnessProgress = { stage, percent: data.percent }
+  // 只接收联网阶段的有界计数，不能让 npm 原始输出或路径进入安装界面。
+  for (const key of ['count', 'retries'] as const) {
+    const count = data[key]
+    if (count === undefined) continue
+    if ((stage !== 'resolve' && stage !== 'lock' && stage !== 'fetch') ||
+      typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > 100_000) {
+      throw new Error('Harness 安装请求计数无效')
+    }
+    progress[key] = count
+  }
+  return progress
 }
 export function validateHarnessReleases(value: unknown): HarnessReleaseList {
   const data = object(value)

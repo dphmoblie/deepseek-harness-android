@@ -58,6 +58,7 @@ internal data class LauncherState(
     val restoreCounts: Pair<Int, Int>? = null,
     val task: String? = null,
     val progress: Int? = null,
+    val harnessProgress: HarnessInstallProgress? = null,
     val error: String? = null,
     val notice: String? = null,
     val browserPrompt: BrowserPrompt? = null,
@@ -119,6 +120,34 @@ internal data class LauncherState(
     val running get() = status?.phase == RuntimePhase.RUNNING
     val busy get() = task != null
     val harnessVersionBusy get() = task == "Harness 版本"
+}
+
+/** 仅记录独立 Harness 安装阶段与有界请求/重试计数；陌生阶段与越界数值丢弃。 */
+internal data class HarnessInstallProgress(
+    val stage: String,
+    val percent: Int,
+    val count: Int? = null,
+    val retries: Int? = null,
+) {
+    companion object {
+        private const val MAX_COUNT = 100_000
+        private val NETWORK_STAGES = setOf("resolve", "lock", "fetch")
+        private val STAGES = setOf(
+            "prepare", "resolve", "lock", "fetch", "bridge",
+            "native", "smoke", "record", "verify", "done",
+        )
+
+        fun from(stage: String, percent: Int, count: Int? = null, retries: Int? = null): HarnessInstallProgress? {
+            if (stage !in STAGES) return null
+            val network = stage in NETWORK_STAGES
+            return HarnessInstallProgress(
+                stage = stage,
+                percent = percent.coerceIn(0, 100),
+                count = if (network) count?.takeIf { it in 0..MAX_COUNT } else null,
+                retries = if (network) retries?.takeIf { it in 0..MAX_COUNT } else null,
+            )
+        }
+    }
 }
 
 /** 首页在线运行时更新提示的节流与口径守卫：不拉取完整目录，安装版本变化或已有内置更新时立即失效。 */
@@ -212,7 +241,11 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     override fun onProgress(snapshot: RuntimeStateSnapshot) = publishStatus(snapshot)
     override fun onTerminalOutput(sessionId: String, dataBase64: String, suppressPublicOutput: Boolean) = console.append(sessionId, dataBase64, suppressPublicOutput)
     override fun onTerminalExit(sessionId: String, exitCode: Int) = console.exit(sessionId, exitCode)
-    override fun onHarnessProgress(stage: String, percent: Int) { data.update { it.copy(progress = percent.coerceIn(0, 100)) } }
+    override fun onHarnessProgress(stage: String, percent: Int, count: Int?, retries: Int?) {
+        val bounded = percent.coerceIn(0, 100)
+        val detail = HarnessInstallProgress.from(stage, bounded, count, retries)
+        data.update { it.copy(progress = bounded, harnessProgress = detail) }
+    }
 
     private fun reportProgress(percent: Int) {
         data.update { it.copy(progress = percent.coerceIn(0, 100)) }
@@ -306,7 +339,7 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
     /** 提交前即标忙，不能把点击排在版本安装等长操作之后。停止是唯一可抢占启动的入口。 */
     private fun submit(label: String, replacingStart: Boolean = false, block: suspend LauncherRuntime.() -> Unit) {
         if (closed || (data.value.busy && !replacingStart)) return
-        data.update { it.copy(task = label, error = null, notice = null, progress = null) }
+        data.update { it.copy(task = label, error = null, notice = null, progress = null, harnessProgress = null) }
         scope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -331,7 +364,7 @@ internal class LauncherViewModel(private val app: Application) : AndroidViewMode
                     stopPending = false
                     submit("正在停止运行环境", replacingStart = true) { stop() }
                 } else {
-                    data.update { it.copy(task = null, progress = null) }
+                    data.update { it.copy(task = null, progress = null, harnessProgress = null) }
                     if (!closed && foreground && data.value.error == null) {
                         if (pending != null && data.value.running) this@LauncherViewModel.launch(pending)
                         else if (data.value.browserPrompt == null && warm.shouldStart(data.value)) begin(null, true)

@@ -161,7 +161,7 @@ class MobileRuntimeController(
         } else {
             supervisor.preparePluginManagement()
             if (operation == "install") {
-                harnessVersions.install(target) { stage, percent -> events.onHarnessProgress(stage, percent) }
+                harnessVersions.install(target, events::onHarnessProgress)
             } else {
                 harnessVersions.remove(target)
             }

@@ -6,6 +6,7 @@ import android.system.Os
 import java.io.BufferedOutputStream
 import java.io.File
 import java.net.InetAddress
+import java.net.Inet4Address
 import java.nio.channels.Channels
 import java.nio.channels.FileChannel
 import java.nio.file.LinkOption
@@ -52,9 +53,20 @@ object RuntimeDns {
         }
     }
 
+    private const val LOCAL_HOSTS = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n"
+
+    /** Android 私人 DNS 不能靠复制 DNS 服务器 IP 传给 glibc。安装期间仍按原域名做 TLS 校验。 */
+    internal fun npmHosts(address: InetAddress?): ByteArray? {
+        // 访客的 IPv6 可达性与宿主不同，无法确认时沿用正常 DNS，不强制绑定 IPv6。
+        if (address !is Inet4Address) return null
+        RuntimeValidation.requirePublicAddresses(listOf(address))
+        val ip = address.address.joinToString(".") { (it.toInt() and 0xff).toString() }
+        return (LOCAL_HOSTS + "$ip registry.npmjs.org\n").toByteArray(Charsets.US_ASCII)
+    }
+
     /** Keep localhost resolution reliable even when the embedded rootfs ships an empty hosts file. */
     fun refreshHosts(destination: File) {
-        val content = "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n".toByteArray(Charsets.US_ASCII)
+        val content = LOCAL_HOSTS.toByteArray(Charsets.US_ASCII)
         val parent = destination.parentFile
             ?: throw RuntimeFailure("FILESYSTEM_ERROR", "hosts 配置路径无效")
         if (hasSameContent(destination, content)) {

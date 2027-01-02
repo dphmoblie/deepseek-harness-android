@@ -76,6 +76,32 @@ describe('Harness 版本安装进度', () => {
     expect(screen.getByText(/已用/u)).toBeTruthy()
   })
 
+  it('仅显示本阶段上报的 npm 请求和重试次数，不以请求数推算安装百分比', async () => {
+    const view = setup(() => new Promise<never>(() => undefined))
+    fireEvent.click(await screen.findByRole('button', { name: /安装 Harness/u }))
+    view.emit({ stage: 'resolve', percent: 15 })
+    expect(screen.queryByText(/npm 请求/u)).toBeNull()
+    expect(screen.queryByText(/已重试/u)).toBeNull()
+
+    view.emit({ stage: 'resolve', percent: 15, count: 0, retries: 0 })
+    expect(screen.getByText('本阶段已完成 0 个 npm 请求')).toBeVisible()
+    expect(screen.getByText('已重试 0 次')).toBeVisible()
+    view.emit({ stage: 'resolve', percent: 15, count: 237, retries: 2 })
+    expect(screen.getByText('本阶段已完成 237 个 npm 请求')).toBeVisible()
+    expect(screen.getByText('已重试 2 次')).toBeVisible()
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '15')
+    expect(screen.getByText(/已用/u)).toBeVisible()
+
+    view.emit({ stage: 'lock', percent: 25, count: 1 })
+    expect(screen.getByText('本阶段已完成 1 个 npm 请求')).toBeVisible()
+    expect(screen.queryByText(/已重试/u)).toBeNull()
+    view.emit({ stage: 'fetch', percent: 35, retries: 1 })
+    expect(screen.queryByText(/npm 请求/u)).toBeNull()
+    expect(screen.getByText('已重试 1 次')).toBeVisible()
+    view.emit({ stage: 'bridge', percent: 78 })
+    expect(screen.queryByText(/已重试/u)).toBeNull()
+  })
+
   it('失败时把停在哪一阶段原样显示出来', async () => {
     setup(() => Promise.reject(new Error('停在「下载并安装依赖」阶段：Harness 包操作失败，原版本仍保留')))
     fireEvent.click(await screen.findByRole('button', { name: /安装 Harness/u }))

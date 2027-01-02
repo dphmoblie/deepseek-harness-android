@@ -1737,6 +1737,20 @@ internal fun launcherErrorMessage(code: String): String = when (code) {
     else -> "操作未能完成，请刷新页面或检查相关设置后重试。"
 }
 
+private fun harnessStageLabel(stage: String): String? = when (stage) {
+    "prepare" -> "准备安装目录"
+    "resolve" -> "解析依赖版本"
+    "lock" -> "校验依赖锁定"
+    "fetch" -> "下载并安装依赖"
+    "bridge" -> "复制安卓桥接插件"
+    "native" -> "准备原生模块"
+    "smoke" -> "冒烟测试"
+    "record" -> "校验并记录指纹"
+    "verify" -> "复核已安装版本"
+    "done" -> "完成"
+    else -> null
+}
+
 /** 活动任务进度卡（始终渲染在各页面标题下方，进度条速度跟随真实文件/阶段加载逻辑）。 */
 @Composable
 private fun ActiveTaskProgressCard(
@@ -1749,6 +1763,7 @@ private fun ActiveTaskProgressCard(
 ) {
     val task = state.task?.takeIf { shouldShowTaskProgress(it, page) } ?: return
     val palette = LocalDshPalette.current
+    val harnessProgress = state.harnessProgress?.takeIf { task == "Harness 版本" }
     val progress = state.progress ?: state.status?.let { s ->
         when {
             s.phase == RuntimePhase.DOWNLOADING && s.totalBytes > 0 ->
@@ -1774,6 +1789,16 @@ private fun ActiveTaskProgressCard(
             )
         }
         WhaleProgressTrack(progress = progress?.let { it / 100f })
+        harnessProgress?.let { hp ->
+            val parts = buildList {
+                harnessStageLabel(hp.stage)?.let { add(tr(it)) }
+                hp.count?.let { add(tr("本阶段已完成 {0} 个 npm 请求").replace("{0}", it.toString())) }
+                hp.retries?.let { add(tr("已重试 {0} 次").replace("{0}", it.toString())) }
+            }
+            if (parts.isNotEmpty()) {
+                Text(parts.joinToString(" · "), fontSize = 12.sp, color = palette.cardMuted)
+            }
+        }
         if (download != null) telemetry?.let { sample ->
             val size = android.text.format.Formatter.formatShortFileSize(activity, download.downloadedBytes)
             val rate = android.text.format.Formatter.formatShortFileSize(activity, sample.speed)
