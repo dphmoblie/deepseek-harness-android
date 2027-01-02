@@ -1095,6 +1095,9 @@ class RuntimeInstaller(
                         // 整树回填时排除旧令牌/旧脚本/死链：它们会被新运行时重建（见 policy 注释）；
                         // 但在丢弃旧 `.dsh/profiles` 前，先把用户在 Harness Web / App 保存的模型供应商配置合并进新 profile。
                         if (guestHome) mergePreservedProfilePatch(source, target)
+                        // `.dsh-mobile/plugin-manager` 内含作用域包深层目录与运行时软链，
+                        // 整目录原子搬移可避免 PreservedMerge 的 8 层深度上限截断和软链冲突污染。
+                        if (guestHome && movePreservedPluginManager(source, target)) restored += 1
                         val result = PreservedMerge.merge(source, target) { relative ->
                             guestHome && RuntimePreservePolicy.shouldRestoreGuestPath(relative)
                         }
@@ -1126,6 +1129,37 @@ class RuntimeInstaller(
             }
         }
         return RestoreOutcome(unplaced, restored, merged, conflicts)
+    }
+
+    /**
+     * 原子搬移保留区中的 `.dsh-mobile/plugin-manager` 目录到新 rootfs 的 `/root/.dsh-mobile/plugin-manager`。
+     * 仅在源为真实目录、目标尚未存在且父目录均为真实目录（不跟随符号链接）时执行；否则交回常规合并逻辑。
+     */
+    private fun movePreservedPluginManager(sourceGuestHome: File, targetGuestHome: File): Boolean {
+        val srcMobile = File(sourceGuestHome, ".dsh-mobile")
+        val srcPm = File(srcMobile, "plugin-manager")
+        if (!RuntimeFiles.isDirectoryNoFollow(srcMobile) || !RuntimeFiles.isDirectoryNoFollow(srcPm)) return false
+        if (RuntimeFiles.existsNoFollow(targetGuestHome)) {
+            if (!RuntimeFiles.isDirectoryNoFollow(targetGuestHome)) return false
+        } else {
+            ensureDirectory(targetGuestHome, createParents = false, message = "无法创建用户目录以回填插件存储")
+        }
+        val dstMobile = File(targetGuestHome, ".dsh-mobile")
+        if (RuntimeFiles.existsNoFollow(dstMobile)) {
+            if (!RuntimeFiles.isDirectoryNoFollow(dstMobile)) return false
+        } else {
+            ensureDirectory(dstMobile, createParents = false, message = "无法创建插件存储父目录")
+        }
+        val dstPm = File(dstMobile, "plugin-manager")
+        if (RuntimeFiles.existsNoFollow(dstPm)) {
+            if (isEmptyDirectoryNoFollow(dstPm)) {
+                removeEmptyShell(dstPm)
+            } else {
+                return false
+            }
+        }
+        renameUserData(srcPm, dstPm)
+        return true
     }
 
     /**

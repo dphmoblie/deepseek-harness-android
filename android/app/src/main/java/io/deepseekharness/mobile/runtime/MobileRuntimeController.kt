@@ -687,10 +687,12 @@ class MobileRuntimeController(
                 throw RuntimeFailure("RUNTIME_BUSY", "请先停止 Harness 和 Ubuntu 终端")
             }
             prepareIdleRuntime()
+            recoverPendingHarnessSwitch("plugins")
         } else {
             if (installer.hasInterruptedPromotion()) {
                 throw RuntimeFailure("RUNTIME_RECOVERY_FAILED", "请先完成运行时恢复，再读取插件列表")
             }
+            recoverPendingHarnessSwitch("list")
             // 用户可能刚更新了 APK 或运行时，还没有点击启动 Harness 就直接进入了插件设置页。
             // 若当前运行时未在运行，防御性执行一次 migrateIfNeeded，自动接回保留区的插件软链接，
             // 避免用户打开插件列表时看到全部插件呈现“未安装”假象。

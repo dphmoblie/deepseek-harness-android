@@ -202,7 +202,7 @@ function createStore(ctx, options = {}) {
     if (!Array.isArray(order)) invalid()
     return [...managed].map(id => ({ id, position: order.indexOf(id), enabled: config.names.includes(id) ? config.enabled.includes(id) : null }))
   }
-  function writeProfile(rows) {
+  function writeProfile(rows, { rollback = false } = {}) {
     const config = manifest()
     if (!Array.isArray(rows) || rows.length > ids.size || new Set(rows.map(r => r.id)).size !== rows.length) invalid()
     const keep = id => !rows.some(r => r.id === id)
@@ -218,12 +218,21 @@ function createStore(ctx, options = {}) {
     config.value.dsh.profile.bundles = order.filter(id => enabled.has(id))
     config.value.dshMobile = { ...config.value.dshMobile, bundleOrder: order, disabledBundles: order.filter(id => !enabled.has(id)) }
     atomic(profile, config.value)
-    if (!refreshState()) fail('PLUGIN_RECOVERY_FAILED')
+    if (rollback) {
+      // 回滚阶段 state-snapshot 令牌可能尚未经 restoreState 对齐，不能在此抛错导致 transaction.json 死锁。
+      try { refreshState() } catch {}
+    } else if (!refreshState()) {
+      fail('PLUGIN_RECOVERY_FAILED')
+    }
   }
   function restore(before) {
     const state = validate(before.index)
-    writeProfile(before.rows)
-    atomic(plain(indexFile), state)
+    writeProfile(before.rows, { rollback: true })
+    if (before.hadIndex === false) {
+      if (exists(indexFile)) fs.unlinkSync(plain(indexFile))
+    } else {
+      atomic(plain(indexFile), state)
+    }
   }
   function capture(state, config) {
     for (const row of state.copies) {
@@ -261,9 +270,9 @@ function createStore(ctx, options = {}) {
     }
     if (!entries.length && JSON.stringify(rows) === JSON.stringify(desired)) {
       if (JSON.stringify(before) !== JSON.stringify(next)) atomic(plain(indexFile), next)
-      return
+      return lockQuiet()
     }
-    atomic(journal, { store: { index: before, rows }, entries: entries.map(e => ({ target: path.relative(root, e.target), backup: path.relative(root, e.backup), hadOriginal: e.hadOriginal })) })
+    atomic(journal, { store: { index: before, rows, hadIndex: exists(indexFile) }, entries: entries.map(e => ({ target: path.relative(root, e.target), backup: path.relative(root, e.backup), hadOriginal: e.hadOriginal })) })
     try {
       for (const entry of entries) {
         fs.mkdirSync(path.dirname(entry.target), { recursive: true, mode: 0o700 })
@@ -283,7 +292,7 @@ function createStore(ctx, options = {}) {
       try { if (e.hadOriginal) fs.unlinkSync(e.backup) } catch { /* 已提交，不改变生效结果。 */ }
     }
     try { fs.rmdirSync(path.join(home, 'backups', txn)) } catch { /* 仅清理本次空目录。 */ }
-    lockQuiet()
+    return lockQuiet()
   }
   function sync() {
     const before = index()
@@ -316,6 +325,8 @@ function createStore(ctx, options = {}) {
       if (exists(file)) fs.unlinkSync(file)
       return
     }
+    let createdTxn = null
+    let adoptOriginal = null
     if (op === 'lock' || op === 'unlock') {
       if (!copy?.selected) badInput()
       copy.locked = op === 'lock'
@@ -327,27 +338,50 @@ function createStore(ctx, options = {}) {
       if (previous?.locked && previous !== copy) fail('PLUGIN_STORE_IN_USE', id)
       const adopt = !next.copies.some(c => c.id === id) && config.names.includes(id)
       if (adopt && host !== active) fail('PLUGIN_STORE_IN_USE', id)
+      if (adopt) {
+        adoptOriginal = versionDirectory(id, resolvePackage(id))
+        if (!adoptOriginal) fail('PLUGIN_PROTECTED', id)
+      }
       if (!copy) {
         if (next.copies.length >= 64) invalid()
         await fetchRelease(pkg)
-        copy = prepare(pkg, host, previous)
-        if (adopt) {
-          const original = versionDirectory(id, resolvePackage(id))
-          if (!original) fail('PLUGIN_PROTECTED', id)
-          preservePluginData(id, targetOf(copy))
-          copy.enabled = config.enabled.includes(id)
-          recordPrevious(id, original)
+        try {
+          copy = prepare(pkg, host, previous)
+          createdTxn = copy.transaction
+          if (adopt) {
+            preservePluginData(id, targetOf(copy))
+            copy.enabled = config.enabled.includes(id)
+          }
+        } catch (error) {
+          if (createdTxn) {
+            try { fs.rmSync(path.join(home, 'versions', createdTxn), { recursive: true, force: true }) } catch {}
+          }
+          throw error
         }
         next.copies.push(copy)
       }
       if (previous && previous !== copy) previous.selected = false
       copy.selected = true
       if (previous) copy.enabled = previous.enabled
+      else if (!adopt) copy.enabled = true
     } else badInput()
     // 预装其他宿主只发布索引，不碰当前的插件列表、数据和链接。
-    if (host === active) apply(before, next)
-    else atomic(plain(indexFile), validate(next))
-    lockQuiet()
+    try {
+      if (host === active) {
+        const lock = apply(before, next)
+        if (adoptOriginal) {
+          try { recordPrevious(id, adoptOriginal) } catch {}
+        }
+        return lock
+      }
+      atomic(plain(indexFile), validate(next))
+      return lockQuiet()
+    } catch (error) {
+      if (createdTxn && !exists(journal)) {
+        try { fs.rmSync(path.join(home, 'versions', createdTxn), { recursive: true, force: true }) } catch {}
+      }
+      throw error
+    }
   }
   return { index, summary, sync, action, restore }
 }

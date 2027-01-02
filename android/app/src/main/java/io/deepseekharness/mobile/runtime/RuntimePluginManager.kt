@@ -15,6 +15,8 @@ import java.nio.file.StandardOpenOption
 class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
     private val appContext = context.applicationContext
     private val resolver = RuntimeLaunchResolver(context, store, includeCredentials = false)
+    private val scriptLock = Any()
+    private val stateLock = Any()
     private val directory get() = File(store.currentRoot, "root/.dsh-mobile")
 
     /**
@@ -73,16 +75,18 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
     private var lockWriteFailed: Boolean = false
 
     /** 返回插件迁移结果快照，不包含路径、日志或插件内容。 */
-    fun recoverySnapshot(): JSONObject = JSONObject()
-        .put("status", recoveryStatus)
-        .put("restored", recoveryRestored)
-        .put("relinked", recoveryRelinked)
-        .put("missing", recoveryMissing)
-        .put("failed", recoveryFailed)
-        .put("refused", recoveryRefused)
-        .put("migration", migrationStatus)
-        .put("lock", lockStatus)
-        .put("checked", lockChecked)
+    fun recoverySnapshot(): JSONObject = synchronized(stateLock) {
+        JSONObject()
+            .put("status", recoveryStatus)
+            .put("restored", recoveryRestored)
+            .put("relinked", recoveryRelinked)
+            .put("missing", recoveryMissing)
+            .put("failed", recoveryFailed)
+            .put("refused", recoveryRefused)
+            .put("migration", migrationStatus)
+            .put("lock", lockStatus)
+            .put("checked", lockChecked)
+    }
 
     /**
      * 插件数据清理（「插件数据」这一档）的只读读数：账本可用性 + 已核对到的插件条目数 +
@@ -394,20 +398,24 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
         val file = File(home, PluginInstallLock.FILE_NAME)
         val snapshot = PluginInstallLock.read(file)
         if (snapshot == null) {
-            lockChecked = 0
-            // 文件在却读不出来 = 账本损坏；文件不在 = 还没有账本（新设备或从未装过插件）。
-            lockStatus = when {
-                lockWriteFailed -> "unwritable"
-                file.exists() -> "invalid"
-                else -> "missing"
+            return synchronized(stateLock) {
+                lockChecked = 0
+                // 文件在却读不出来 = 账本损坏；文件不在 = 还没有账本（新设备或从未装过插件）。
+                lockStatus = when {
+                    lockWriteFailed -> "unwritable"
+                    file.exists() -> "invalid"
+                    else -> "missing"
+                }
+                lockStatus
             }
-            return lockStatus
         }
         val verification = PluginInstallLock.verify(home, snapshot)
-        lockChecked = verification.checked
-        if (verification.missing > 0) recoveryMissing = maxOf(recoveryMissing, verification.missing)
-        lockStatus = if (lockWriteFailed) "unwritable" else "ok"
-        return lockStatus
+        return synchronized(stateLock) {
+            lockChecked = verification.checked
+            if (verification.missing > 0) recoveryMissing = maxOf(recoveryMissing, verification.missing)
+            lockStatus = if (lockWriteFailed) "unwritable" else "ok"
+            lockStatus
+        }
     }
 
     /** 迁移的诊断记录：受控取值只有 `result` / `code` / `reason` / `count`，**不含路径与文件名**。 */
@@ -481,7 +489,9 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
 
     internal fun runStore(request: PluginStoreRequest): JSONObject {
         val active = HarnessVersions.active(store).takeUnless { it == HarnessVersions.BUNDLED }
-            ?: store.installedManifest()?.dshVersion ?: request.expectedActive
+            ?: store.installedManifest()?.dshVersion
+            ?: RuntimeDshVersion.read(store.currentRoot)
+            ?: throw RuntimeFailure("PLUGIN_STORE_STALE", "无法识别当前 Harness 版本，请刷新后重试")
         val arguments = PluginStoreCatalog.load(appContext).arguments(request, active)
         return execute("store", null, null, null, null, arguments + active)
     }
@@ -587,7 +597,7 @@ class RuntimePluginManager(context: Context, private val store: RuntimeStore) {
         return payload
     }
 
-    private fun prepareScript() {
+    private fun prepareScript() = synchronized(scriptLock) {
         try {
             // 安全校验：固定目录逐层拒绝符号链接；脚本来自 APK，临时文件独占创建。
             for (folder in listOf(File(store.currentRoot, "root"), directory)) {

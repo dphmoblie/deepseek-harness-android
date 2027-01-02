@@ -187,9 +187,10 @@ internal class HarnessVersions(private val context: Context, private val store: 
                     .put("invalid", !valid)
                     .put("active", current == directory.name))
             }
+        val bundledVersion = store.installedManifest()?.dshVersion ?: RuntimeDshVersion.read(store.currentRoot)
         return JSONObject().put("active", current).put("installed", entries)
             .put("environmentAvailable", environment != null)
-            .put("bundledVersion", store.installedManifest()?.dshVersion ?: JSONObject.NULL)
+            .put("bundledVersion", bundledVersion ?: JSONObject.NULL)
             .put("pluginBindings", pluginBindings())
     }
 

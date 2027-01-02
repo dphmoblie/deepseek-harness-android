@@ -291,15 +291,7 @@ function expandRangeClause(clause) {
   return expanded.join(' ')
 }
 
-function satisfiesComparator(version, operator, operandText) {
-  const target = parseVersion(version)
-  const operand = parseVersion(operandText)
-  if (!target || !operand) return false
-  if (target.prerelease.length > 0) {
-    // npm 默认语义：预发布版本只有在同一 主.次.修订 元组、且比较符自身带预发布时才参与匹配。
-    const sameTuple = target.numbers.every((value, index) => value === operand.numbers[index])
-    if (!sameTuple || operand.prerelease.length === 0) return false
-  }
+function satisfiesComparator(target, operator, operand) {
   const order = compareParsed(target, operand)
   if (operator === '>') return order > 0
   if (operator === '>=') return order >= 0
@@ -308,19 +300,33 @@ function satisfiesComparator(version, operator, operandText) {
   return order === 0
 }
 
-function satisfiesRange(version, range) {
-  if (!parseVersion(version)) return false
+function satisfiesRange(version, range, { includePrerelease = false } = {}) {
+  const target = parseVersion(version)
+  if (!target) return false
   if (typeof range !== 'string' || range.length === 0 || range.length > 256) return false
   const text = range.trim()
   if (text === '' || text === '*') return true
   return text.split('||').some(clause => {
     const trimmed = clause.trim()
     if (trimmed === '') return false
-    return expandRangeClause(trimmed).split(/\s+/).filter(Boolean).every(part => {
+    const comparators = []
+    for (const part of expandRangeClause(trimmed).split(/\s+/).filter(Boolean)) {
       const match = /^(>=|<=|>|<|=)?(.*)$/.exec(part)
       if (!match) return false
-      return satisfiesComparator(version, match[1] ?? '=', match[2])
-    })
+      const operand = parseVersion(match[2])
+      if (!operand) return false
+      comparators.push({ operator: match[1] ?? '=', operand })
+    }
+    if (comparators.length === 0) return false
+    if (!comparators.every(({ operator, operand }) => satisfiesComparator(target, operator, operand))) return false
+    if (target.prerelease.length > 0 && !includePrerelease) {
+      // npm 默认语义：在 comparator-set（子句）维度检查是否存在同 主.次.修订 元组且带预发布标签的比较符，
+      // 避免 ^0.3.0-rc.1 展开后的上界 <0.4.0-0 逐项误杀所有预发布版本。
+      const allowed = comparators.some(({ operand }) =>
+        operand.prerelease.length > 0 && target.numbers.every((value, index) => value === operand.numbers[index]))
+      if (!allowed) return false
+    }
+    return true
   })
 }
 
@@ -530,7 +536,8 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
   function read(file, maximum = 1024 * 1024) {
     safe(file)
     if (!fs.statSync(file).isFile() || fs.statSync(file).size > maximum) fail('PLUGIN_CONFIG_INVALID')
-    const value = JSON.parse(fs.readFileSync(file, 'utf8'))
+    let value
+    try { value = JSON.parse(fs.readFileSync(file, 'utf8')) } catch { fail('PLUGIN_CONFIG_INVALID') }
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail('PLUGIN_CONFIG_INVALID')
     return value
   }
@@ -1078,8 +1085,9 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
    */
   function repair() {
     // 切换、回退和中断恢复都走同一个入口。非当前宿主的依赖不能在修复时被改接。
+    // 只要 store-v1.json 存在（即便 copies 为空）就先 sync 对齐 active，防止切换宿主后商店永久卡死。
+    if (exists(path.join(home, 'store-v1.json'))) pluginStore().sync()
     const managed = storeCopies()
-    if (managed.length) pluginStore().sync()
     const reserved = new Set(managed.map(row => row.transaction))
     const summary = { versions: 0, scanned: 0, linked: 0, unchanged: 0, versionMismatch: 0, failed: 0, refused: 0, plugins: 0, relinked: 0, missing: 0 }
     // 版本目录可能整个不存在（从没装过插件）：那不是失败，插件接回的判定照样要走一遍。
@@ -1479,7 +1487,8 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     if (!exists(overrideFile)) return []
     safe(overrideFile)
     if (!fs.lstatSync(overrideFile).isFile() || fs.statSync(overrideFile).size > 65536) fail('PLUGIN_CONFIG_INVALID')
-    const rows = JSON.parse(fs.readFileSync(overrideFile, 'utf8'))
+    let rows
+    try { rows = JSON.parse(fs.readFileSync(overrideFile, 'utf8')) } catch { fail('PLUGIN_CONFIG_INVALID') }
     if (!Array.isArray(rows) || rows.length > 512 || rows.some(row => !entryId(row.id) || typeof row.disabled !== 'boolean' || Object.keys(row).some(key => !['id', 'disabled'].includes(key)))) fail('PLUGIN_CONFIG_INVALID')
     return rows
   }
@@ -1632,8 +1641,8 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
   async function manageStore(op, id, version, host, expectedActive = runtimeDshVersion()) {
     if (runtimeDshVersion() !== expectedActive) fail('PLUGIN_STORE_STALE')
     recover()
-    await pluginStore().action(op, id, version, host)
-    return list()
+    const lock = await pluginStore().action(op, id, version, host)
+    return { ...list(), ...(lock ? { lock } : {}) }
   }
   function list() {
     const result = catalog()
@@ -1653,13 +1662,14 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
       if (installed === null) fail('PLUGIN_NOT_FOUND', id)
       const pkg = read(path.join(installed, 'package.json'))
       const range = pkg.dsh?.engines?.dsh
-      if (range !== undefined && (typeof range !== 'string' || range.length > 256 || !satisfiesRange(current, range))) fail('PLUGIN_ENGINE_UNSUPPORTED', id)
+      if (range !== undefined && (typeof range !== 'string' || range.length > 256 || !satisfiesRange(current, range, { includePrerelease: true }))) fail('PLUGIN_ENGINE_UNSUPPORTED', id)
       const declared = bundlePatchFiles(pkg)
       if (declared === null) fail('PLUGIN_CONFIG_INVALID', id)
+      const installedReal = fs.realpathSync(safe(installed))
       for (const relative of declared) {
         const patch = path.resolve(installed, relative)
-        if (!within(installed, patch)) fail('PLUGIN_PATH_INVALID')
-        loadPatches(safe(patch))
+        if (!within(installed, patch) || !within(installedReal, fs.realpathSync(safe(patch)))) fail('PLUGIN_PATH_INVALID')
+        loadPatches(patch)
       }
       checked += 1
     }
@@ -1724,9 +1734,12 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
           }
           const destination = path.join(target, 'node_modules', name)
           fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 })
-          if (name.startsWith(RUNTIME_SCOPE)) {
+          if (protectedPackage(name)) {
             const runtime = resolvePackage(name)
-            if (runtime === null) fail('PLUGIN_DEPENDENCY_UNSUPPORTED', name)
+            if (runtime === null) {
+              if (pkg.optionalDependencies?.[name] || pkg.peerDependencies?.[name]) continue
+              fail('PLUGIN_DEPENDENCY_UNSUPPORTED', name)
+            }
             fs.symlinkSync(runtime, destination, 'junction')
           } else copyPackage(dependency, destination)
         }
@@ -1839,7 +1852,8 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
   /** 回滚未提交的安装事务：按恢复记录把备份换回原位，然后删掉记录（=事务结束）。 */
   function recoverJournal() {
     if (!exists(journal)) return false
-    const transaction = read(journal)
+    let transaction
+    try { transaction = read(journal) } catch { fail('PLUGIN_RECOVERY_FAILED') }
     if (!Array.isArray(transaction.entries) || transaction.entries.length > 256) fail('PLUGIN_RECOVERY_FAILED')
     // 先校验整个事务，避免篡改的恢复记录触碰管理范围之外的文件。
     const entries = transaction.entries.map(entry => {
@@ -1985,9 +1999,18 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
       // staging 顶层已有的名字一律不动：那是 npm 的解析结果，必须原样保留。
       if (present.has(name)) continue
       const target = path.join(stageModules, name)
-      if (exists(target)) continue
       const installed = resolvePackage(name)
       if (installed === null) continue
+      if (exists(target)) {
+        // 运行时升级（如 .pnpm -> hoisted）后悬空或过期的软链必须重接，否则未声明的隐式运行时依赖永久断链。
+        try {
+          if (!fs.lstatSync(target).isSymbolicLink()) continue
+          if (fs.existsSync(target) && fs.realpathSync(target) === installed) continue
+          fs.unlinkSync(target)
+        } catch {
+          continue
+        }
+      }
       try {
         fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
         fs.symlinkSync(installed, target, 'junction')
@@ -2070,9 +2093,10 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     const selected = read(path.join(stageModules, id, 'package.json'))
     const declared = bundlePatchFiles(selected)
     if (selected.name !== id || !VERSION.test(selected.version ?? '') || declared === null) fail('PLUGIN_UPDATE_FAILED')
+    const pkgRealDir = fs.realpathSync(safe(path.join(stageModules, id)))
     for (const relative of declared) {
       const patch = path.resolve(stageModules, id, relative)
-      if (!within(path.join(stageModules, id), patch) || !fs.statSync(safe(patch)).isFile()) fail('PLUGIN_UPDATE_FAILED')
+      if (!within(path.join(stageModules, id), patch) || !within(pkgRealDir, fs.realpathSync(safe(patch))) || !fs.statSync(patch).isFile()) fail('PLUGIN_UPDATE_FAILED')
       loadPatches(patch)
     }
     // 解析闭包补全。

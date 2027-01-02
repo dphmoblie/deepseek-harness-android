@@ -23,6 +23,7 @@ internal object BundledPluginInventory {
         val profile = profiles.resolve("web/package.json")
         if (lock.toRealPath() != lock || !Files.isRegularFile(lock, NOFOLLOW_LINKS) || profile.toRealPath() != profile) return null
         if (!Files.notExists(home.resolve("transaction.json"), NOFOLLOW_LINKS)) return null
+        if (!Files.notExists(home.resolve("store-v1.json"), NOFOLLOW_LINKS)) return null
         val versions = home.resolve("versions")
         if (!Files.notExists(versions, NOFOLLOW_LINKS) &&
             (!Files.isDirectory(versions, NOFOLLOW_LINKS) ||

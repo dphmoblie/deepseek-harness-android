@@ -39,7 +39,8 @@ function fixture(t, opts = {}) {
   const archives = new Map()
   const releases = ['1.0.0', '2.0.0', '3.0.0'].map((version, i) => {
     write('package/package.json', { name: id, version, engines: { dsh: opts.range ?? '>=0.2.2-rc.1 <0.5.0-0' },
-      dsh: { bundle: { patch: './cordis.patch.json' } }, peerDependencies: { '@deepseek-ai/dsh': '>=0.2.2-rc.1' } })
+      dsh: { ...(opts.dshEngine ? { engines: { dsh: opts.dshEngine } } : {}), bundle: { patch: './cordis.patch.json' } },
+      peerDependencies: { '@deepseek-ai/dsh': '>=0.2.2-rc.1' } })
     write('package/cordis.patch.json', [])
     const file = path.join(root, 'archive.tgz')
     tar.c({ cwd: root, file, gzip: true, sync: true }, ['package/package.json', 'package/cordis.patch.json'])
@@ -179,4 +180,43 @@ test('切换时写索引失败，恢复链接和清单，损坏的索引禁止�
   assert.equal(fs.existsSync(path.join(home, 'transaction.json')), false)
   fs.writeFileSync(index, '{}')
   assert.throws(() => manager().pruneVersions(), /PLUGIN_CONFIG_INVALID/)
+})
+
+test('首次商店安装写索引失败后不残留空索引与孤儿目录，切换宿主后商店仍可用', async t => {
+  const { run, manager, home, host } = fixture(t)
+  const index = path.join(home, 'store-v1.json')
+  const rename = fs.renameSync
+  let once = true
+  const mock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (once && to === index) { once = false; throw new Error('首装中断') }
+    return rename(from, to)
+  })
+  await assert.rejects(run('install', 1), /首装中断/)
+  mock.mock.restore()
+  assert.equal(fs.existsSync(path.join(home, 'transaction.json')), false)
+  assert.equal(fs.existsSync(index), false)
+  assert.deepEqual(fs.existsSync(path.join(home, 'versions')) ? fs.readdirSync(path.join(home, 'versions')) : [], [])
+  host(b)
+  manager().repair()
+  await run('install', 2, b)
+  assert.equal(manager().list().plugins[0].version, '2.0.0')
+})
+
+test('预发布宿主上 ^ / ~ 范围兼容校验不误杀且快照令牌过期时回滚不死锁', async t => {
+  const { run, manager, home } = fixture(t, { range: '^0.2.2-rc.1', dshEngine: '^0.2.2-rc.1' })
+  await run('install', 1)
+  // 模拟 dsh.engines.dsh 声明 ^0.2.2-rc.1 的已启用插件通过 checkCompatibility 门禁。
+  assert.equal(manager().checkCompatibility().checked, 1)
+  // 模拟事务中断后又经历运行盘重建（profiles/web/package.json 丢失 stateToken）：recover 不得因 refreshState 失败而死锁。
+  const index = JSON.parse(fs.readFileSync(path.join(home, 'store-v1.json'), 'utf8'))
+  const profilePath = path.resolve(home, '../../.dsh/profiles/web/package.json')
+  const pkg = JSON.parse(fs.readFileSync(profilePath, 'utf8'))
+  delete pkg.dshMobile.stateToken
+  fs.writeFileSync(profilePath, JSON.stringify(pkg, null, 2))
+  fs.writeFileSync(
+    path.join(home, 'transaction.json'),
+    JSON.stringify({ store: { index, rows: [{ id, position: 0, enabled: true }], hadIndex: true }, entries: [] }),
+  )
+  manager().recover()
+  assert.equal(fs.existsSync(path.join(home, 'transaction.json')), false)
 })
