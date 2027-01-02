@@ -72,6 +72,7 @@
     {
       "id": "@eduwork/dsh-side-chat",
       "version": "0.1.5",
+      "node": ">=24.22.1",
       "integrity": "sha512-gNppcJW5OP+h3ljpDZolG3HLqWMUD2tvexeZg1koC2xnVkjV/GGouAyYk2e80wWOCQLwG2PIRUYqMWzS+Kddjg==",
       "bytes": 27118,
       "license": "MulanPSL-2.0 AND MIT",
@@ -85,6 +86,7 @@
     {
       "id": "@eduwork/dsh-side-chat",
       "version": "0.1.4",
+      "node": ">=24.22.1",
       "integrity": "sha512-h5b5KXE+Tm14O/eRoRndOaeV2sAqGPkZ3z4ERI1QN03UWDUIN5ddIfzygT05BzDK9nRuudOjJMa5IPCn5QKN9A==",
       "bytes": 27118,
       "license": "MulanPSL-2.0 AND MIT",

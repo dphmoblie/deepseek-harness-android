@@ -1643,6 +1643,8 @@ function createManager(rootDirectory, installPackage, parseYaml, probeGit, { pre
     const result = catalog()
     if (exists(path.join(home, 'store-v1.json')) || exists(path.join(home, 'archives'))) result.store = pluginStore().summary()
     else result.store = { host: runtimeDshVersion(), copies: [], downloads: [] }
+    // 不同独立 Harness 共用当前 Ubuntu 的 Node，直接使用运行管理器的解释器版本。
+    result.store.node = process.versions.node
     // 独立版可能沿用内置 React。只回传版本号，不能从 DSH 版本推断实际同级依赖。
     const react = lockLocation('react')
     if (react) {

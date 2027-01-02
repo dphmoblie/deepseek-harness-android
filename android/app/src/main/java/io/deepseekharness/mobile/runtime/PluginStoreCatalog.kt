@@ -14,7 +14,7 @@ internal enum class StoreAction(val wire: String) {
 internal data class StoreRelease(
     val id: String, val version: String, val hosts: Set<String>, val author: String,
     val license: String, val bytes: Long, val integrity: String,
-    val repository: String, val react: String?, val dependencies: Set<String>,
+    val repository: String, val react: String?, val dependencies: Set<String>, val minimumNode: String?,
 )
 
 internal data class PluginStoreRequest(
@@ -115,12 +115,18 @@ internal class PluginStoreCatalog private constructor(
                     require(deps.size == required.length() && sizes.keys.containsAll(deps))
                     val repo = sources.getJSONObject(id).getString("repository")
                     require(repository.matches(repo) && ".." !in repo)
+                    // 仅预筛精确的 Node 下界，不将复杂的版本范围猜成下界。
+                    val minimumNode = if (item.has("node")) {
+                        val range = item.getString("node")
+                        require(range.startsWith(">=") && validVersion(range.drop(2)) && '-' !in range)
+                        range.drop(2)
+                    } else null
                     // 界面仅预筛目录中明确的 React 主版本范围；真正生效前访客会逐项核对包声明。
                     val react = if (item.has("react")) item.getString("react") else null
                     require(react == null || (react.startsWith("^") && validVersion(react.drop(1)) &&
                         '-' !in react && !react.startsWith("^0.")))
                     StoreRelease(id, item.getString("version"), hosts, item.getString("author"), item.getString("license"),
-                        item.getLong("bytes"), item.getString("integrity"), repo, react, deps).also {
+                        item.getLong("bytes"), item.getString("integrity"), repo, react, deps, minimumNode).also {
                         require(listOf(it.author, it.license).all { s -> s.length in 1..96 && s.none(Char::isISOControl) })
                     }
                 }

@@ -153,6 +153,7 @@ function createStore(ctx, options = {}) {
     if (pkg.dsh?.engines?.dsh !== undefined) ranges.push(pkg.dsh.engines.dsh)
     if (!ranges.length || !ranges.every(r => matches(row.host, r)) || pkg.engines?.node && !matches(process.versions.node, pkg.engines.node)) fail('PLUGIN_ENGINE_UNSUPPORTED', row.id)
     const selected = release(row.id, row.version, row.host)
+    if (selected.node && selected.node !== pkg.engines?.node) fail('PLUGIN_STORE_INTEGRITY', row.id)
     if (selected.react && selected.react !== pkg.peerDependencies?.react) fail('PLUGIN_STORE_INTEGRITY', row.id)
     const pinned = packages(selected).slice(1)
     // 只补收录时核对过的服务端导入。不可扫描插件数据猜依赖，更不能链接另一个插件的私有副本。
@@ -340,6 +341,10 @@ function createStore(ctx, options = {}) {
   async function action(op, id, version, host) {
     const pkg = release(id, version, host)
     if (op === 'download') return fetchRelease(pkg)
+    // 切换独立 Harness 不会更换 Node。仅下载可以留给以后的 Ubuntu 运行时使用。
+    if (op === 'install' && pkg.node && !(options.semver ?? npm('semver')).satisfies(process.versions.node, pkg.node, { includePrerelease: true })) {
+      fail('PLUGIN_ENGINE_UNSUPPORTED', id)
+    }
     const before = index()
     const next = structuredClone(before)
     const active = runtimeDshVersion()

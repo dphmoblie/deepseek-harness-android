@@ -65,6 +65,7 @@ private fun JSONObject?.rows(key: String, limit: Int): List<JSONObject> {
 internal class StoreInventory(payload: JSONObject?, private val catalog: PluginStoreCatalog) {
     private val info = payload?.optJSONObject("store")
     val active = info?.optString("host")?.takeIf { it.length <= 64 && HarnessPackageCatalog.VERSION.matches(it) }
+    val node = info?.optString("node")?.takeIf { it.length <= 64 && HarnessPackageCatalog.VERSION.matches(it) }
     val react = info?.optString("react")?.takeIf { it.length <= 64 && HarnessPackageCatalog.VERSION.matches(it) }
     private val copies = info.rows("copies", 64)
     private val downloads = info.rows("downloads", 128)
@@ -78,6 +79,9 @@ internal class StoreInventory(payload: JSONObject?, private val catalog: PluginS
         ?.takeIf { it.length <= 64 && HarnessPackageCatalog.VERSION.matches(it) }
     fun canBind(row: StoreRelease, host: String): Boolean {
         if (host !in row.hosts) return false
+        // 浏览其他 Harness 仍共用当前 Ubuntu 的 Node；未安装运行时时允许离线浏览目录。
+        if (active != null && row.minimumNode != null &&
+            (node == null || HarnessPackageCatalog.compareVersions(node, row.minimumNode) < 0)) return false
         val minimum = row.react?.removePrefix("^") ?: return true
         // 预览不能借用当前宿主的 React；切换到目标环境时由访客按实际安装树再次核对。
         if (host != active) return true
@@ -113,6 +117,7 @@ private fun DownloadChoice(row: StoreRelease, checked: Boolean, onChange: (Boole
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text("v${row.version} · ${(row.bytes + 1023) / 1024} KiB", color = palette.ink, fontWeight = FontWeight.SemiBold)
             Text("DSH ${row.hosts.joinToString(" · ")}", color = palette.muted, fontSize = 12.sp)
+            row.minimumNode?.let { Text("Node.js ≥ $it", color = palette.muted, fontSize = 12.sp) }
             row.react?.let { Text("React $it", color = palette.muted, fontSize = 12.sp) }
         }
     }
@@ -343,6 +348,10 @@ internal fun NativePluginStorePanel(
             HorizontalDivider(color = palette.line)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("v${row.version}", fontWeight = FontWeight.Bold)
+                row.minimumNode?.let { minimum ->
+                    val current = if (active != null) " · ${tr("当前使用")} ${inventory.node ?: "—"}" else ""
+                    Text("Node.js ≥ $minimum$current", fontSize = 12.sp, color = if (compatible) palette.muted else palette.amberText)
+                }
                 row.react?.let { requirement ->
                     val current = if (host == active) " · ${tr("当前使用")} ${inventory.react ?: "—"}" else ""
                     Text("React $requirement$current", fontSize = 12.sp, color = if (compatible) palette.muted else palette.amberText)

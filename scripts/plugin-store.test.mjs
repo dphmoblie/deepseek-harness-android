@@ -42,7 +42,7 @@ function fixture(t, opts = {}) {
   host(a)
   const archives = new Map()
   const releases = ['1.0.0', '2.0.0', '3.0.0'].map((version, i) => {
-    write('package/package.json', { name: id, version, engines: { dsh: opts.range ?? '>=0.2.2-rc.1 <0.5.0-0' },
+    write('package/package.json', { name: id, version, engines: { dsh: opts.range ?? '>=0.2.2-rc.1 <0.5.0-0', node: opts.engineNode },
       dsh: { bundle: { patch: './cordis.patch.json' }, engines: { dsh: opts.nested ?? '*' } },
       peerDependencies: { '@deepseek-ai/dsh': '>=0.2.2-rc.1', ...opts.peers } })
     write('package/cordis.patch.json', [])
@@ -50,7 +50,7 @@ function fixture(t, opts = {}) {
     tar.c({ cwd: root, file, gzip: true, sync: true }, ['package/package.json', 'package/cordis.patch.json'])
     const bytes = fs.readFileSync(file)
     archives.set(version, bytes)
-    return { id, version, hosts: [a, b, c].slice(0, i + 1), dependencies: [], bytes: bytes.length,
+    return { id, version, hosts: [a, b, c].slice(0, i + 1), dependencies: [], bytes: bytes.length, node: opts.node,
       integrity: 'sha512-' + crypto.createHash('sha512').update(bytes).digest('base64') }
   })
   let downloads = 0
@@ -82,9 +82,27 @@ test('商店目录每个版本有唯一标识、固定摘要、明确宿主和�
       assert.match(meta.repository, /^[a-z0-9-]+\/[a-z0-9_.-]+$/i)
       for (const name of meta.serverImports) assert.match(name, /^@deepseek-ai\/(?:dsh-[a-z0-9-]+|cordis)$/)
       if (r.react) assert.ok(semver.validRange(r.react))
+      if (r.node) assert.ok(semver.validRange(r.node))
       for (const name of r.dependencies) assert.equal(catalog.dependencies.filter(d => d.id === name).length, 1)
     }
   }
+})
+
+test('Node 下界不符时安装不发请求，仍可预下载；实际声明必须与目录一致', async t => {
+  const high = '>=999.0.0'
+  const old = fixture(t, { node: high, engineNode: high })
+  assert.equal(old.manager().list().store.node, process.versions.node)
+  await assert.rejects(old.run('install', 2, b), /PLUGIN_ENGINE_UNSUPPORTED/)
+  assert.equal(old.downloads(), 0)
+  await old.run('download', 2, b)
+  assert.equal(old.manager().list().store.downloads.length, 1)
+  assert.equal(old.manager().list().plugins.length, 0)
+  const mismatched = fixture(t, { node: '>=20.0.0', engineNode: '>=21.0.0' })
+  await assert.rejects(mismatched.run('install', 1), /PLUGIN_STORE_INTEGRITY/)
+  assert.equal(mismatched.manager().list().plugins.length, 0)
+  const compatible = fixture(t, { node: '>=20.0.0', engineNode: '>=20.0.0' })
+  await compatible.run('install', 1)
+  assert.equal(compatible.manager().checkCompatibility().checked, 1)
 })
 
 test('预下载不改当前清单，三个宿主往返加载各自的版本，清理不会误删', async t => {

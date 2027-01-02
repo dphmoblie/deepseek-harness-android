@@ -40,6 +40,21 @@ class NativePluginStoreTest {
         assertNull(StoreInventory(null, catalog).active)
     }
 
+    @Test fun `侧聊按实际 Node 下界筛选且旧运行时仍可预下载`() {
+        val id = "@eduwork/dsh-side-chat"
+        fun inventory(node: String) = StoreInventory(JSONObject().put("store", JSONObject().put("host", a).put("node", node)), catalog)
+        val group = catalog.forHost(b).getValue(id)
+        for (node in listOf("24.19.0", "24.22.1-rc.1", "未知")) {
+            val old = inventory(node)
+            assertNull(old.recommended(group, a))
+            assertNull(old.recommended(group, b))
+            assertEquals(group.size, old.pendingDownloads(id, b).size)
+        }
+        assertEquals(group.first(), inventory("24.22.1").recommended(group, a))
+        assertEquals(group.first(), inventory("24.23.0").recommended(group, b))
+        assertEquals(group.first(), StoreInventory(null, catalog).recommended(group, b))
+    }
+
     @Test fun `独立版按实际 React 选看板版本且预览不借用当前依赖`() {
         val board = "@linxin666/dsh-client-ui-task-board"
         val group = catalog.forHost(b).getValue(board)
